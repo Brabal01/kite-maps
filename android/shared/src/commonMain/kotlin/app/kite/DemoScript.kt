@@ -47,13 +47,13 @@ object DemoScript {
         address = "123 Long Address Road, Somewhere Quite Far Away, Reading")
 
     /** Moves the car along the drive's current route (a new one after a reroute) at town speed. */
-    private suspend fun drive(model: AppModel, leaveAt: Double?) {
+    private suspend fun drive(model: AppModel, leaveAt: Double?, speed0: Double = 14.0, maxSeconds: Int = 900, realistic: Boolean = false) {
         var pos = LocationService.last?.coord ?: return
         LocationService.simulating = true
-        val speed = 14.0
         var off = 0
         var offBearing = 0.0
-        for (t in 0 until 900) {
+        var speed = if (realistic) 3.0 else speed0
+        for (t in 0 until maxSeconds) {
             val nav = model.nav ?: break
             if (nav.arrived) break
             val line = nav.route.polyline
@@ -61,6 +61,11 @@ object DemoScript {
             val cum = Geo.cumulative(line)
             val total = cum.last()
             val along = Geo.project(pos, line, cum).along
+            if (realistic) {
+                // Speed up at about 2 m/s² and slow down as the road asks.
+                val want = targetSpeed(nav, along, speed0)
+                speed = if (want > speed) kotlin.math.min(want, speed + 2.0) else kotlin.math.max(want, speed - 3.0)
+            }
             if (leaveAt != null && off == 0 && along / total > leaveAt) {
                 off = 1
                 val ahead = Geo.point(line, kotlin.math.min(along + 30, total), cum)
@@ -77,6 +82,90 @@ object DemoScript {
             delay(1000)
         }
         klog("KiteTrace", "test drive over: ${if (model.nav == null) "arrived" else "still driving"}")
+    }
+
+    /**
+     * Long test drives for a bug hunt ("-demo long:m3"): the car starts at a real spot and drives the
+     * whole route in real time, at the road's speed limit, slowing for turns and roundabouts, with
+     * everything Kite shows and would say written to the log ("KiteTrace").
+     * Flags after the name: ":off" leaves the route halfway (rerouting), ":km" kilometres, ":waze" road
+     * alerts on, ":dark" dark theme, ":sat" satellite map, ":flat" the same speed the whole way.
+     */
+    private class TestDrive(val start: LatLng, val to: Place, val mode: TravelMode = TravelMode.DRIVE)
+
+    private val longDrives = mapOf(
+        // Southampton (St Denys) to Heathrow: town, M27/M3/M25 junctions, motorway merges.
+        "m3" to TestDrive(LatLng(50.9228, -1.3851), Place("demo-lhr", "Heathrow Terminal 5", LatLng(51.4723, -0.4900), "demo")),
+        // Southampton city centre to the General Hospital: roundabouts, traffic lights, close turns.
+        "town" to TestDrive(LatLng(50.9049, -1.4043), Place("demo-sgh", "Southampton General Hospital", LatLng(50.9330, -1.4339), "demo")),
+        // Southampton to Portsmouth on the M27, ending in Portsmouth's one-way streets.
+        "m27" to TestDrive(LatLng(50.9097, -1.4044), Place("demo-pompey", "Portsmouth Harbour", LatLng(50.7967, -1.1078), "demo")),
+        // Cardiff to Swansea on the M4 (Wales).
+        "wales" to TestDrive(LatLng(51.4816, -3.1791), Place("demo-swansea", "Swansea", LatLng(51.6214, -3.9436), "demo")),
+        // Edinburgh to Glasgow on the M8 (Scotland).
+        "scotland" to TestDrive(LatLng(55.9533, -3.1883), Place("demo-glasgow", "Glasgow Central", LatLng(55.8591, -4.2581), "demo")),
+        // Reading to Oxford on A roads: country roundabouts, villages, speed limit changes.
+        "aroads" to TestDrive(LatLng(51.4543, -0.9731), Place("demo-oxford", "Oxford", LatLng(51.7520, -1.2577), "demo")),
+        // Heathrow into central London: the A4, many lanes, ULEZ and the congestion charge zone.
+        "london" to TestDrive(LatLng(51.4700, -0.4543), Place("demo-tower", "Tower Bridge", LatLng(51.5055, -0.0754), "demo")),
+        // Birmingham: the M6 at Spaghetti Junction into the city centre.
+        "brum" to TestDrive(LatLng(52.5307, -1.8247), Place("demo-bullring", "Bullring", LatLng(52.4774, -1.8936), "demo")),
+        // Bristol: the M32 into town, then over to Clifton.
+        "bristol" to TestDrive(LatLng(51.4935, -2.5611), Place("demo-clifton", "Clifton Suspension Bridge", LatLng(51.4549, -2.6278), "demo")),
+        // Manchester: the M60 ring road to Old Trafford.
+        "manchester" to TestDrive(LatLng(53.4604, -2.1594), Place("demo-oldtrafford", "Old Trafford", LatLng(53.4631, -2.2913), "demo")),
+        // On foot across Southampton: Central station to the Bargate.
+        "walk" to TestDrive(LatLng(50.9077, -1.4134), Place("demo-bargate", "Bargate", LatLng(50.9030, -1.4043), "demo"), TravelMode.WALK),
+        // By bike: Southampton Common to Woolston over the Itchen Bridge.
+        "bike" to TestDrive(LatLng(50.9300, -1.4100), Place("demo-woolston", "Woolston", LatLng(50.8990, -1.3780), "demo"), TravelMode.BIKE),
+    )
+
+    private suspend fun longDrive(model: AppModel, what: String) {
+        val name = what.substringBefore(":")
+        val flags = what.split(":").drop(1).toSet()
+        val d = longDrives[name] ?: run { klog("KiteTrace", "no test drive called $name"); return }
+        val st = AppSettings
+        st.units = if ("km" in flags) UnitsMode.METRIC else UnitsMode.YARDS
+        st.theme = if ("dark" in flags) ThemeMode.DARK else ThemeMode.LIGHT
+        st.satellite = "sat" in flags
+        st.waze = "waze" in flags
+        LocationService.simulating = true
+        LocationService.inject(Fix(d.start.lat, d.start.lng, 5.0, 0.0, 0.0, 0.0, nowMillis()))
+        center(model, d.start.lat, d.start.lng, 15.0)
+        delay(3000)
+        model.select(d.to); delay(2000)
+        model.openDirections(d.to)
+        delay(1000)
+        if (d.mode != TravelMode.DRIVE) model.setMode(d.mode)
+        for (i in 0 until 60) { if (model.directions?.route != null) break; delay(1000) }
+        val r = model.directions?.route
+        klog("KiteTrace", "test drive $what (${d.mode}): ${r?.let { "${(it.distanceMeters / 1000).toInt()} km, ${(it.durationSeconds / 60).toInt()} min, ${it.maneuvers.size} steps" } ?: "no route: ${model.directions?.errors}"}")
+        if (r == null) return
+        delay(2000)
+        model.startNavigation(); delay(3000)
+        val t0 = nowMillis()
+        val average = r.distanceMeters / r.durationSeconds
+        val flat = when (d.mode) { TravelMode.WALK -> 1.4; TravelMode.BIKE -> 5.0; TravelMode.DRIVE -> (average * 1.05).coerceIn(8.0, 31.0) }
+        drive(model, if ("off" in flags) 0.5 else null, speed0 = flat, maxSeconds = 5 * 3600,
+            realistic = d.mode == TravelMode.DRIVE && "flat" !in flags)
+        klog("KiteTrace", "test drive $what took ${(nowMillis() - t0) / 60_000} min")
+    }
+
+    /** How fast a careful driver goes here: the limit (or the route's average), slower into turns and roundabouts. */
+    private fun targetSpeed(nav: Navigator, along: Double, fallback: Double): Double {
+        val limit = nav.route.speedLimit(along)?.let { it / 3.6 * 0.95 } ?: fallback
+        val next = nav.route.maneuvers.firstOrNull { !it.silent && it.alongMeters > along }
+        val toTurn = next?.let { it.alongMeters - along } ?: Double.MAX_VALUE
+        val slowFor = when (next?.type) {
+            ManeuverType.ROUNDABOUT -> 6.0
+            ManeuverType.TURN_LEFT, ManeuverType.TURN_RIGHT, ManeuverType.SHARP_LEFT, ManeuverType.SHARP_RIGHT, ManeuverType.UTURN -> 5.0
+            ManeuverType.SLIGHT_LEFT, ManeuverType.SLIGHT_RIGHT -> 10.0
+            ManeuverType.RAMP_LEFT, ManeuverType.RAMP_RIGHT, ManeuverType.FORK_LEFT, ManeuverType.FORK_RIGHT -> 20.0
+            else -> null
+        }
+        // Braking gently (about 1.5 m/s²) so the slow-down starts in good time.
+        val brake = slowFor?.let { kotlin.math.sqrt(it * it + 2 * 1.5 * kotlin.math.max(0.0, toTurn - 15)) } ?: Double.MAX_VALUE
+        return kotlin.math.min(limit, brake).coerceIn(3.0, 33.0)
     }
 
     /** Made-up Waze reports around Reading, so the badges and the heat map show even if Waze turns the build away. */
@@ -101,6 +190,7 @@ object DemoScript {
     private suspend fun run(model: AppModel, step: String) {
         val st = AppSettings
         delay(6000)
+        if (step.startsWith("long:")) { longDrive(model, step.removePrefix("long:")); return }
         when (step) {
             "browse", "icons" -> return
             "browse3d", "browse2d" -> {

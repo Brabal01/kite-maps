@@ -19,13 +19,16 @@ object Roundabouts {
     private fun signedGap(a: Double, b: Double) = Geo.signedGap(a, b)
 
     /** Fills in [Maneuver.roundabout] on every roundabout of [route] that OpenStreetMap answers for. */
-    suspend fun apply(route: Route): Route? {
+    suspend fun apply(route: Route): Route? = applyOrFail(route).first
+
+    /** [apply], and whether OpenStreetMap didn't answer at all (worth asking again), as against having nothing. */
+    suspend fun applyOrFail(route: Route): Pair<Route?, Boolean> {
         val spots = route.maneuvers.filter { it.type == ManeuverType.ROUNDABOUT && !it.leavesRoundabout }.map { it.location }
-        if (spots.isEmpty()) return null
-        val data = fetch(spots) ?: return null
+        if (spots.isEmpty()) return null to false
+        val data = fetch(spots) ?: return null to true
         val ways = parse(data)
-        if (ways.isEmpty()) return null
-        return applyWays(route, ways, Geo.drivesOnLeft(spots[0]))
+        if (ways.isEmpty()) return null to false
+        return applyWays(route, ways, Geo.drivesOnLeft(spots[0])) to false
     }
 
     fun applyWays(route: Route, ways: List<Way>, clockwise: Boolean): Route? {
@@ -235,18 +238,21 @@ object Roundabouts {
     }
 
     /** Mini-roundabouts on the route, from OpenStreetMap; each one crossed becomes a roundabout step. */
-    suspend fun addMinis(route: Route): Route? {
-        if (route.mode != TravelMode.DRIVE || route.polyline.size < 2) return null
+    suspend fun addMinis(route: Route): Route? = addMinisOrFail(route).first
+
+    /** [addMinis], and whether OpenStreetMap didn't answer at all (worth asking again). */
+    suspend fun addMinisOrFail(route: Route): Pair<Route?, Boolean> {
+        if (route.mode != TravelMode.DRIVE || route.polyline.size < 2) return null to false
         val line = mutableListOf(route.polyline[0])
         for (p in route.polyline.drop(1)) if (line.last().distanceTo(p) >= 40) line.add(p)
         line.add(route.polyline.last())
         val coords = line.take(3000).joinToString(",") { fmt("%.5f,%.5f", it.lat, it.lng) }
         val q = "[out:json][timeout:25];node[\"highway\"=\"mini_roundabout\"](around:15,$coords)->.m;.m out;" +
             "way(bn.m)[\"highway\"][\"highway\"!~\"^(footway|cycleway|path|pedestrian|steps|bridleway|corridor|construction|proposed|platform)$\"];out geom;"
-        val data = Overpass.query(q) ?: return null
+        val data = Overpass.query(q) ?: return null to true
         val minis = parseNodes(data)
-        if (minis.isEmpty()) return null
-        return withMinis(route, minis, parse(data))
+        if (minis.isEmpty()) return null to false
+        return withMinis(route, minis, parse(data)) to false
     }
 
     fun parseNodes(data: ByteArray): List<Pair<Long, LatLng>> {

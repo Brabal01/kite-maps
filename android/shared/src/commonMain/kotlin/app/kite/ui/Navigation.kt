@@ -319,8 +319,12 @@ object Banner {
         val text = SpokenText.forScreen(m.instruction)
         // A bare "Turn right" when the street is known: name it, like driving does.
         val road = m.road
-        if (road != null && m.type !in setOf(ManeuverType.ROUNDABOUT, ManeuverType.ARRIVE, ManeuverType.DEPART) &&
-            listOf(" onto ", " on ", " toward", " towards ", road).none { text.contains(it) }) return "$text onto $road"
+        // Only for a plain turn: an exit or a slip road's "road" is still the one being left
+        // ("Take exit 42 onto M4" was shown where you leave the M4).
+        val turns = setOf(ManeuverType.TURN_LEFT, ManeuverType.TURN_RIGHT, ManeuverType.SLIGHT_LEFT, ManeuverType.SLIGHT_RIGHT,
+            ManeuverType.SHARP_LEFT, ManeuverType.SHARP_RIGHT)
+        if (road != null && m.type in turns && !text.contains("exit", ignoreCase = true) &&
+            listOf(" onto ", " on ", " toward", " towards ", " at ", road).none { text.contains(it) }) return "$text onto $road"
         return text
     }
 
@@ -349,7 +353,8 @@ fun InstructionBanner(nav: Navigator) {
             Row(Modifier.height(48.dp).glass(CircleShape).padding(horizontal = 16.dp)
                 .clearAndSetSemantics { contentDescription = "In ${Fmt.distance(p.distanceToNext)}, $head" },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Vela.accentText(dark), modifier = Modifier.size(28.dp))
+                if (m?.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(m.roundabout, m.exit ?: 1, Geo.drivesOnLeft(m.location), Modifier.size(32.dp), number = false)
+                else Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Vela.accentText(dark), modifier = Modifier.size(28.dp))
                 Text(Fmt.distance(p.distanceToNext), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
                 if (refs.isNotEmpty()) refs.take(2).forEach { RoadShield(it) }
                 else Text(Banner.split(head)?.second ?: head, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
@@ -377,7 +382,7 @@ fun InstructionBanner(nav: Navigator) {
                     Text(head, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
                 }
                 if (refs.isNotEmpty()) Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { refs.forEach { RoadShield(it) } }
-                else if (m?.type == ManeuverType.ROUNDABOUT) m.road?.let {
+                else if (m?.type == ManeuverType.ROUNDABOUT) m.road?.takeUnless { it.contains("roundabout", ignoreCase = true) }?.let {
                     Text("onto $it", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Vela.muted(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -385,12 +390,18 @@ fun InstructionBanner(nav: Navigator) {
         // No lanes to show: "Then" gets a row of its own under the turn, so the distance and road
         // keep the full width.
         if (lanes == null && nav.thenManeuver != null) Row(Modifier.padding(start = 4.dp)) { ThenView(nav) }
-        if (lanes != null && m != null) {
+        if (lanes != null && m != null) BoxWithConstraints(Modifier.fillMaxWidth()) {
+          // Room for the lanes, their words and "Then" side by side only on a wide screen.
+          val wideBanner = maxWidth >= 440.dp
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 LaneStrip(lanes.first, m.type, m.roundabout?.let { it.exits.getOrNull(it.taken) })
+                // Words never broken mid-word ("Le / ft"): on a narrow phone "Then" moves to its own line.
                 Text(lanes.second, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2, modifier = Modifier.weight(1f))
-                ThenView(nav)
+                if (wideBanner) ThenView(nav)
             }
+            if (!wideBanner && nav.thenManeuver != null) Row(Modifier.padding(start = 4.dp)) { ThenView(nav) }
+          }
         }
     }
 }
@@ -402,7 +413,10 @@ private fun ThenView(nav: Navigator) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         // Big and bold, in the banner's main colour (white at night), so it reads at a glance.
         Text("Then", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
-        Icon(maneuverIcon(then.type), null, tint = primaryText, modifier = Modifier.size(32.dp))
+        // A roundabout drawn the way you'll really go round (clockwise in the UK, out at your exit),
+        // not one fixed "loop left" picture.
+        if (then.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(then.roundabout, then.exit ?: 1, Geo.drivesOnLeft(then.location), Modifier.size(34.dp), number = false)
+        else Icon(maneuverIcon(then.type), null, tint = primaryText, modifier = Modifier.size(32.dp))
         val n = then.exit
         if (then.type == ManeuverType.ROUNDABOUT && n != null) {
             // Which exit, so the next roundabout is known before the banner changes.
@@ -1178,7 +1192,7 @@ fun laneIcon(indication: String): ImageVector = when (indication) {
  * only your way round and out lit up. Without the real layout, the exits are spread evenly.
  */
 @Composable
-fun RoundaboutDiagram(shape: RoundaboutShape?, exit: Int, clockwise: Boolean, modifier: Modifier = Modifier) {
+fun RoundaboutDiagram(shape: RoundaboutShape?, exit: Int, clockwise: Boolean, modifier: Modifier = Modifier, number: Boolean = true) {
     val l = remember(shape, exit, clockwise) {
         if (shape != null && shape.taken in shape.exits.indices) shape else {
             // Evenly spread up to yours, a little short of the full circle.
@@ -1236,7 +1250,8 @@ fun RoundaboutDiagram(shape: RoundaboutShape?, exit: Int, clockwise: Boolean, mo
             close()
         }
         drawPath(head, lit)
-        // The exit number in the middle, as well as "6th exit" beside the picture.
+        // The exit number in the middle, as well as "6th exit" beside the picture (not on the small one).
+        if (!number) return@Canvas
         val t = measurer.measure("$exit", androidx.compose.ui.text.TextStyle(color = ink, fontWeight = FontWeight.ExtraBold, fontFamily = font,
             fontSize = (w * (if (exit >= 10) 0.17f else 0.22f) / density).sp))
         drawText(t, topLeft = Offset(c.x - t.size.width / 2, c.y - t.size.height / 2))

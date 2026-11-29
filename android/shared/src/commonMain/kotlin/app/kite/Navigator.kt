@@ -41,7 +41,18 @@ data class AircraftNear(val aircraft: PoliceAircraft, val meters: Double)
 
 private fun now() = nowMillis()
 private fun since(t: Long) = (now() - t) / 1000.0
-private fun String.lowercasedFirst() = if (isEmpty()) this else substring(0, 1).lowercase() + substring(1)
+/**
+ * "Turn left" becomes "turn left" after "In 600 yards, ", but a street name that starts the line stays
+ * as it is ("Fazeley St turns slightly left", not "fazeley St").
+ */
+private val instructionWords = setOf("turn", "keep", "continue", "take", "head", "at", "merge", "exit", "use", "go", "make",
+    "slight", "sharp", "bear", "enter", "leave", "drive", "walk", "cycle", "cross", "follow", "stay", "you", "your", "the",
+    "then", "straight", "join", "arrive", "destination", "in", "on", "onto", "towards", "toward", "ride", "get", "board")
+private fun String.lowercasedFirst(): String {
+    if (isEmpty()) return this
+    val first = substringBefore(' ').trimEnd(',', '.').lowercase()
+    return if (first in instructionWords) substring(0, 1).lowercase() + substring(1) else this
+}
 
 /**
  * One drive, walk or ride: follows the user along the route, speaks the turns, and reroutes
@@ -51,6 +62,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var route by mutableStateOf(route0); private set
     var progress by mutableStateOf<RouteTracker.Progress?>(null); private set
     var rerouting by mutableStateOf(false); private set
+    private var tracedNext: Int? = -2
     var arrived by mutableStateOf(false); private set
     private var voiceState = mutableStateOf(
         if (!AppSettings.voice) VoiceMode.OFF else if (AppSettings.voiceAlertsOnly) VoiceMode.ALERTS else VoiceMode.ALL)
@@ -355,6 +367,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             reroute(loc)
             return
         }
+        if (DemoScript.active && p.nextIndex != tracedNext) {
+            tracedNext = p.nextIndex
+            val m = p.nextIndex?.let { route.maneuvers.getOrNull(it) }
+            klog("KiteTrace", "banner: ${app.kite.ui.Banner.headline(m)} | type ${m?.type} road ${m?.road} exit ${m?.exit} lanes ${m?.lanes?.size ?: 0} hint ${m?.laneHint} in ${p.distanceToNext.toInt()} m")
+        }
         if (since(tracedAt) >= 3) {
             tracedAt = now()
             klog("KiteTrace", fmt("at %.5f,%.5f along %d off %d next %d in %d offRoute %b speed %d",
@@ -405,11 +422,21 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
         scope.launch {
             var r = start
-            Roundabouts.addMinis(r.deep())?.let { withMinis ->
+            // OpenStreetMap's server can be busy: ask again a little later rather than drive on with
+            // mini-roundabouts missing (a test drive lost two in Southampton that way).
+            suspend fun <T> retried(ask: suspend () -> Pair<T?, Boolean>): T? {
+                for (wait in listOf(0L, 15_000L, 45_000L)) {
+                    if (wait > 0) { delay(wait); if (route.id != r.id) return null }
+                    val (found, failed) = ask()
+                    if (found != null || !failed) return found
+                }
+                return null
+            }
+            retried { Roundabouts.addMinisOrFail(r.deep()) }?.let { withMinis ->
                 if (route.id == r.id) { useSteps(withMinis.maneuvers); r = route }
             }
             if (r.maneuvers.none { it.type == ManeuverType.ROUNDABOUT }) return@launch
-            val drawn = Roundabouts.apply(r.deep()) ?: return@launch
+            val drawn = retried { Roundabouts.applyOrFail(r.deep()) } ?: return@launch
             if (route.id != r.id || route.maneuvers.size != drawn.maneuvers.size) return@launch
             val steps = route.maneuvers.mapIndexed { i, m -> m.copy(roundabout = drawn.maneuvers[i].roundabout) }.toMutableList()
             // Only the pictures change, not the steps: the tracker keeps its place on the route,
@@ -547,7 +574,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val limit = if (cam.kind == RoadCamera.Kind.SPEED) (cam.maxspeedKmh ?: route.speedLimit(meters[i])) else null
         cameraAhead = CameraAlert(cam.kind, ahead, max(ahead, 1.0), limit)
         cameraAheadAt = meters[i]
-        val repeatRun = since(cameraSpokenAt) < 150 && limit == cameraSpokenLimit
+        // The same posted limit, not the same figure (a camera's own 70 mph and the road's mapped 70 can differ
+        // by a fraction of a km/h), so a row of M3 cameras was said 10 times in 9 minutes.
+        val repeatRun = since(cameraSpokenAt) < 150 && limit?.let { Fmt.spokenSpeed(it) } == cameraSpokenLimit?.let { Fmt.spokenSpeed(it) }
         if (AppSettings.cameraWarnings && cam.kind == RoadCamera.Kind.SPEED && !cam.quiet) {
             chime()
             if (!repeatRun) {
@@ -1020,6 +1049,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     fun say(text: String) = speak(text)
 
     private fun speak(text: String, urgent: Boolean = false, alert: Boolean = false) {
+        // Test drives: everything Kite would say goes in the log, even with the voice off.
+        if (DemoScript.active) klog("KiteTrace", "say: $text")
         if (stopped || !(voiceMode == VoiceMode.ALL || (voiceMode == VoiceMode.ALERTS && alert))) return
         speakingAlert = alert
         Voice.say(text, urgent)
@@ -1066,6 +1097,6 @@ object LaneGuide {
 val Maneuver.spokenWords: String
     get() {
         val r = road?.trim()
-        if (type != ManeuverType.ROUNDABOUT || leavesRoundabout || r.isNullOrEmpty() || instruction.contains(" onto ") || instruction.contains(" toward")) return instruction
+        if (type != ManeuverType.ROUNDABOUT || leavesRoundabout || r.isNullOrEmpty() || r.contains("roundabout", ignoreCase = true) || instruction.contains(" onto ") || instruction.contains(" toward")) return instruction
         return "$instruction onto $r"
     }
