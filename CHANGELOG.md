@@ -3,6 +3,17 @@
 Every version of Kite Maps, newest first. The small number goes up for fixes and polish, and
 the middle number for big milestones.
 
+## 0.8.2 (iPhone and Android)
+
+A tidier Settings page. Every switch still works the same; only where things sit has changed.
+
+- **Two groups:** "While driving" (Driving, Cameras, Road alerts, Live cameras) comes first, then
+  "The app" (Map, Home and work, Privacy, About). Shorter names and descriptions, bigger text.
+- **Driving:** the voice switch moved from the top to the bottom of the page.
+- **About:** just the version, GitHub, Share diagnostics and a new **Credits and licences** page,
+  where all the thanks now live. Vela is one line there, for the parts of Kite still built on its code.
+- **Road alerts:** the green "is Waze working" lines moved to About › Diagnostics.
+
 ## 0.8.1 (iPhone and Android)
 
 Fixes from long test drives on both phones (Southampton, the M27, the M3 to Heathrow, A roads to

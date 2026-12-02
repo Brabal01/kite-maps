@@ -192,11 +192,11 @@ private fun SavedRow(p: Place, icon: ImageVector, color: Color, distance: String
 // Settings
 
 private enum class SettingsScreen(val title: String) {
-    MENU("Settings"), DRIVING("Voice & driving"), CAMERAS("Cameras & speed"), WAZE("Road alerts"), LIVECAMS("Live cameras"), MAP("Map & display"),
-    PLACES("My places"), PRIVACY("Privacy"), ABOUT("About"), DIAGNOSTICS("Diagnostics");
+    MENU("Settings"), DRIVING("Driving"), CAMERAS("Cameras"), WAZE("Road alerts"), LIVECAMS("Live cameras"), MAP("Map"),
+    PLACES("Home and work"), PRIVACY("Privacy"), ABOUT("About"), DIAGNOSTICS("Diagnostics"), CREDITS("Credits and licences");
 
     /** Where the back button goes. */
-    val parent: SettingsScreen get() = if (this == DIAGNOSTICS) ABOUT else MENU
+    val parent: SettingsScreen get() = if (this == DIAGNOSTICS || this == CREDITS) ABOUT else MENU
 }
 
 /** The Settings page of the dock: a short menu like Waze's, each row opening a page with its switches. */
@@ -237,7 +237,8 @@ fun SettingsPage(model: AppModel) {
                         SettingsScreen.MAP -> MapSettings()
                         SettingsScreen.PLACES -> PlacesSettings(model)
                         SettingsScreen.PRIVACY -> PrivacySettings()
-                        SettingsScreen.ABOUT -> AboutSettings { screen = SettingsScreen.DIAGNOSTICS }
+                        SettingsScreen.ABOUT -> AboutSettings({ screen = SettingsScreen.DIAGNOSTICS }, { screen = SettingsScreen.CREDITS })
+                        SettingsScreen.CREDITS -> CreditsSettings()
                         SettingsScreen.DIAGNOSTICS -> DiagnosticsSettings(model)
                     }
                 }
@@ -309,32 +310,35 @@ private fun RowDivider() = HorizontalDivider(Modifier.padding(start = 55.dp))
 @Composable
 private fun SettingsMenu(open: (SettingsScreen) -> Unit) {
     val s = AppSettings
-    SettingsGroup {
-        @Composable
-        fun item(sc: SettingsScreen, detail: String, value: String?, icon: ImageVector, color: Long, last: Boolean = false) {
-            Row(Modifier.fillMaxWidth().tap { open(sc) }.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(hex(color)), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(sc.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
-                    Text(detail, fontSize = KType.subheadline, color = secondaryText)
-                }
-                if (value != null) Text(value, color = secondaryText)
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText)
+    @Composable
+    fun item(sc: SettingsScreen, detail: String?, value: String?, icon: ImageVector, color: Long, last: Boolean = false) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).tap { open(sc) }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(hex(color)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
             }
-            if (!last) HorizontalDivider(Modifier.padding(start = 64.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(sc.title, fontSize = KType.body, fontWeight = FontWeight.Bold, color = primaryText)
+                if (detail != null) Text(detail, fontSize = KType.subheadline, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (value != null) Text(value, fontSize = KType.subheadline, color = secondaryText)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText)
         }
-        item(SettingsScreen.DRIVING, "Voice, travel mode, avoid tolls and ${Fmt.motorways}", null, Icons.AutoMirrored.Filled.VolumeUp, 0x0F766E)
-        item(SettingsScreen.CAMERAS, "Camera warnings, speeding alert", null, Icons.Filled.PhotoCamera, 0xDC2626)
-        item(SettingsScreen.WAZE, if (WazeAlert.Kind.POLICE in Waze.shares) "Police, crashes, closures" else "Closures, police aircraft",
+        if (!last) HorizontalDivider(Modifier.padding(start = 64.dp))
+    }
+    // Things for the drive first, the app's own bits after.
+    SettingsGroup("While driving") {
+        item(SettingsScreen.DRIVING, "Routes, tolls, clean air", null, Icons.Filled.DirectionsCar, 0x0F766E)
+        item(SettingsScreen.CAMERAS, "Warnings and map", null, Icons.Filled.PhotoCamera, 0xDC2626)
+        item(SettingsScreen.WAZE, if (WazeAlert.Kind.POLICE in Waze.shares) "Police, crashes" else "Closures, aircraft",
             if (s.wazeOn) "On" else "Off", Icons.Filled.Warning, 0x7C3AED)
-        item(SettingsScreen.LIVECAMS, "Road camera photos and scenic webcams", if (s.liveCams) "On" else "Off", Icons.Filled.Videocam, 0x0284C7)
-        item(SettingsScreen.MAP, "Theme, units, map zoom, parking button", null, Icons.Filled.Contrast, 0x334155)
-        item(SettingsScreen.PLACES, "Home and work", null, Icons.Filled.Home, 0x16A34A)
-        item(SettingsScreen.PRIVACY, "Use Kite without Google", if (s.noGoogle) "On" else null, Icons.Filled.Lock, 0x475569)
-        item(SettingsScreen.ABOUT, "Version ${Phone.appVersion.substringBefore(" (")}", null, Icons.Filled.Info, 0x64748B, last = true)
+        item(SettingsScreen.LIVECAMS, "Road photos", if (s.liveCams) "On" else "Off", Icons.Filled.Videocam, 0x0284C7, last = true)
+    }
+    SettingsGroup("The app") {
+        item(SettingsScreen.MAP, "Theme, units, zoom", null, Icons.Filled.Map, 0x334155)
+        item(SettingsScreen.PLACES, null, null, Icons.Filled.Home, 0x16A34A)
+        item(SettingsScreen.PRIVACY, null, if (s.noGoogle) "No Google" else null, Icons.Filled.Lock, 0x475569)
+        item(SettingsScreen.ABOUT, Phone.appVersion.substringBefore(" ("), null, Icons.Filled.Info, 0x64748B, last = true)
     }
 }
 
@@ -342,11 +346,6 @@ private fun SettingsMenu(open: (SettingsScreen) -> Unit) {
 private fun DrivingSettings() {
     val s = AppSettings
     SettingsGroup {
-        ToggleRow("Voice guidance", Icons.AutoMirrored.Filled.VolumeUp, 0x0F766E, s.voice) {
-            // Switched here it means everything or nothing: "Alerts only" is the drive screen's button.
-            s.voice = it; s.voiceAlertsOnly = false
-        }
-        RowDivider()
         PickRow("Default travel mode", Icons.Filled.DirectionsCar, 0x2563EB, s.defaultMode, TravelMode.entries.toList(), { it.label }) { s.defaultMode = it }
     }
     SettingsGroup("Routes") {
@@ -360,6 +359,12 @@ private fun DrivingSettings() {
         "with cameras, the speed limit and the road's name. It goes back to the map after a couple of minutes parked. " +
         "Turn this off if you're often a passenger.") {
         ToggleRow("Driving view when I set off", Icons.Filled.DirectionsCar, 0x0F766E, s.autoDrive) { s.autoDrive = it }
+    }
+    SettingsGroup("Voice") {
+        ToggleRow("Voice guidance", Icons.AutoMirrored.Filled.VolumeUp, 0x0F766E, s.voice) {
+            // Switched here it means everything or nothing: "Alerts only" is the drive screen's button.
+            s.voice = it; s.voiceAlertsOnly = false
+        }
     }
 }
 
@@ -469,12 +474,14 @@ private fun PrivacySettings() {
 }
 
 @Composable
-private fun AboutSettings(openDiagnostics: () -> Unit) {
-    val ctx = Phone
+private fun AboutSettings(openDiagnostics: () -> Unit, openCredits: () -> Unit) {
     val dark = LocalDark.current
     @Composable
-    fun link(text: String, url: String) {
-        Text(text, fontSize = KType.body, color = Vela.accentText(dark), modifier = Modifier.fillMaxWidth().tap { ctx.open(url) }.padding(horizontal = 14.dp, vertical = 14.dp))
+    fun next(title: String, icon: ImageVector, color: Long, go: () -> Unit) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).tap(go).padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            SettingLabel(title, icon, color, Modifier.weight(1f))
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText)
+        }
     }
     SettingsGroup {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp)) {
@@ -482,43 +489,44 @@ private fun AboutSettings(openDiagnostics: () -> Unit) {
             Text(Phone.appVersion.substringBefore(" ("), color = secondaryText)
         }
         HorizontalDivider()
-        link("Kite Maps on GitHub", "https://github.com/matteofx1/kite-maps")
-        HorizontalDivider()
-        link("Based on Vela Maps for Android", "https://github.com/PimpinPumpkin/Vela")
-        HorizontalDivider()
-        link("Live Waze reports the way SABRE Plus gets them (MIT)", "https://github.com/nicglazkov/highway-radar-sabre-plus")
-        HorizontalDivider()
-        Text("Free software under the GPL-3.0. Map © OpenFreeMap, OpenMapTiles, OpenStreetMap contributors. Routing © FOSSGIS OSRM. Imagery © Esri.",
-            fontSize = KType.caption, color = secondaryText, modifier = Modifier.padding(14.dp))
+        Text("Kite Maps on GitHub", fontSize = KType.body, color = Vela.accentText(dark),
+            modifier = Modifier.fillMaxWidth().tap { Phone.open("https://github.com/matteofx1/kite-maps") }.padding(horizontal = 14.dp, vertical = 14.dp))
     }
-    SettingsGroup(footer = "Makes a small file to send with a bug report.") {
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).tap(openDiagnostics).padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            SettingLabel("Share diagnostics", Icons.Filled.BugReport, 0x64748B, Modifier.weight(1f))
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText)
-        }
+    SettingsGroup(footer = "Diagnostics makes a small file to send with a bug report.") {
+        next("Share diagnostics", Icons.Filled.BugReport, 0x64748B, openDiagnostics)
+        RowDivider()
+        next("Credits and licences", Icons.Filled.Info, 0x475569, openCredits)
     }
-    SettingsGroup("Thanks to") {
-        link("Surveillance cameras, saved-place matching, GPS warnings and diagnostics from Ausbloke's Kite fork", "https://github.com/NotDiscordOfficial/kite-maps")
+}
+
+/** Settings › About › Credits and licences: who Kite's maps, data and code come from. */
+@Composable
+private fun CreditsSettings() {
+    val dark = LocalDark.current
+    @Composable
+    fun link(text: String, url: String) {
+        Text(text, fontSize = KType.body, color = Vela.accentText(dark), modifier = Modifier.fillMaxWidth().tap { Phone.open(url) }.padding(horizontal = 14.dp, vertical = 14.dp))
+    }
+    SettingsGroup("Maps and data") {
+        Text("Map \u00A9 OpenFreeMap, OpenMapTiles, OpenStreetMap contributors. Routing \u00A9 FOSSGIS OSRM. Imagery \u00A9 Esri.",
+            fontSize = KType.subheadline, color = primaryText, modifier = Modifier.padding(14.dp))
         HorizontalDivider()
         link("UK road camera list from OpenHighways (MIT)", "https://github.com/JamesDillonDev/openhighways")
         HorizontalDivider()
         link("Webcams provided by Windy.com", "https://www.windy.com/webcams")
     }
+    SettingsGroup("Code", footer = "Kite is free software under the GPL-3.0.") {
+        link("Live Waze reports the way SABRE Plus gets them (MIT)", "https://github.com/nicglazkov/highway-radar-sabre-plus")
+        HorizontalDivider()
+        link("Ideas from Ausbloke's Kite fork", "https://github.com/NotDiscordOfficial/kite-maps")
+        HorizontalDivider()
+        link("Google search and route reading built on Vela Maps (GPL-3.0)", "https://github.com/PimpinPumpkin/Vela")
+    }
 }
 
-/** Settings › Road alerts: which live Waze reports to show and warn about, the police heat map and police aircraft. */
+/** Is Waze answering? Two coloured lines, shown on Settings › About › Diagnostics. */
 @Composable
-private fun WazeSettings() {
-    val s = AppSettings
-    var remembered by remember { mutableIntStateOf(WazeHistory.all.size) }
-    var confirmClear by remember { mutableStateOf(false) }
-    val kinds = listOf(
-        WazeAlert.Kind.POLICE to "Police and mobile speed traps", WazeAlert.Kind.ACCIDENT to "Crashes",
-        WazeAlert.Kind.HAZARD to "Hazards (stopped cars, objects, potholes)", WazeAlert.Kind.WEATHER to "Weather (fog, ice, flooding)",
-        WazeAlert.Kind.ROADWORKS to "Roadworks", WazeAlert.Kind.CLOSURE to "Road closures", WazeAlert.Kind.JAM to "Traffic jams reported by drivers",
-    )
-    val ages = listOf(30 to "30 minutes", 60 to "1 hour", 120 to "2 hours", 240 to "4 hours", 0 to "Keep them all")
+fun WazeConnectionGroup() {
     fun whenText(at: Long): String { val m = ((nowMillis() - at) / 60_000).toInt(); return if (m < 1) "just now" else "$m min ago" }
     val connection: Pair<String, Color> = Waze.lastStatus?.let { st ->
         val w = whenText(st.atMillis)
@@ -541,28 +549,41 @@ private fun WazeSettings() {
             else -> "Driver reports: Waze error ${st.code} ($w)" to hex(0xF59E0B)
         }
     } ?: ("Driver reports: checked once you open the map at city zoom" to Color.Gray)
+    // What the hidden live map page saw, to send to whoever looks into it.
+    SettingsGroup("Waze connection", footer = Waze.lastStatus?.takeIf { it.code != 200 }?.let { "Details: " + WazeWeb.note }) {
+        for ((text, color) in listOf(connection, live)) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+                Text(text, fontSize = KType.subheadline, color = primaryText)
+            }
+        }
+        Waze.lastStatus?.takeIf { it.code == 200 }?.let { st ->
+            // What Waze actually sent, so it's easy to see if a kind has gone missing.
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Text("Closures, last answer", fontSize = KType.subheadline, color = primaryText, modifier = Modifier.weight(1f))
+                Text(st.summary, fontSize = KType.subheadline, color = secondaryText)
+            }
+        }
+    }
+}
 
+/** Settings › Road alerts: which live Waze reports to show and warn about, the police heat map and police aircraft. */
+@Composable
+private fun WazeSettings() {
+    val s = AppSettings
+    var remembered by remember { mutableIntStateOf(WazeHistory.all.size) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val kinds = listOf(
+        WazeAlert.Kind.POLICE to "Police and mobile speed traps", WazeAlert.Kind.ACCIDENT to "Crashes",
+        WazeAlert.Kind.HAZARD to "Hazards (stopped cars, objects, potholes)", WazeAlert.Kind.WEATHER to "Weather (fog, ice, flooding)",
+        WazeAlert.Kind.ROADWORKS to "Roadworks", WazeAlert.Kind.CLOSURE to "Road closures", WazeAlert.Kind.JAM to "Traffic jams reported by drivers",
+    )
+    val ages = listOf(30 to "30 minutes", 60 to "1 hour", 120 to "2 hours", 240 to "4 hours", 0 to "Keep them all")
     SettingsGroup(footer = if (s.noGoogle) "Off while \"Use Kite without Google\" is on, since Waze belongs to Google."
         else "Kite asks Waze for drivers' reports the way the Waze app does, for the map on screen and along your route, with an anonymous account Waze makes for it (no name, email or phone). Closures also come from the Waze live map. Waze sees roughly where you are, anonymously. It doesn't allow other apps to do this, so it may stop working one day.") {
         ToggleRow("Use Waze reports", null, 0, s.waze, enabled = !s.noGoogle) { s.waze = it }
     }
     if (s.wazeOn) {
-        // What the hidden live map page saw, to send to whoever looks into it.
-        SettingsGroup("Connection", footer = Waze.lastStatus?.takeIf { it.code != 200 }?.let { "Details: " + WazeWeb.note }) {
-            for ((text, color) in listOf(connection, live)) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(color))
-                    Text(text, fontSize = KType.subheadline, color = primaryText)
-                }
-            }
-            Waze.lastStatus?.takeIf { it.code == 200 }?.let { st ->
-                // What Waze actually sent, so it's easy to see if a kind has gone missing.
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    Text("Closures, last answer", fontSize = KType.subheadline, color = primaryText, modifier = Modifier.weight(1f))
-                    Text(st.summary, fontSize = KType.subheadline, color = secondaryText)
-                }
-            }
-        }
         SettingsGroup("Show and warn about") {
             // Only what Waze still shares: no switches that can't do anything.
             kinds.filter { it.first in Waze.shares }.forEachIndexed { i, (k, label) ->

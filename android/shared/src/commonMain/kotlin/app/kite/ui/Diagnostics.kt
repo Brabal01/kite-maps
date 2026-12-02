@@ -83,7 +83,8 @@ fun DiagnosticsSettings(model: AppModel) {
                 Text("Share diagnostics", fontSize = KType.body, color = Vela.accentText(dark))
             }
         }
-    }
+    }    // Moved here from Road alerts: whether Waze is answering, for bug reports.
+    if (AppSettings.wazeOn) WazeConnectionGroup()
 }
 
 private suspend fun runDiagnostics(model: AppModel, includeMap: Boolean, progress: (String, Boolean?) -> Unit): String? {
