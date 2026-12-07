@@ -281,5 +281,3 @@ Regression: plan “My location → place” after a clean start, walk, look aro
 - Local evidence: **220 core tests, 0 failures**, common metadata compile, iOS simulator Kotlin compile, Swift 6.4.3 syntax parse, `git diff --check`. The Xcode/MapKit type check and IPA packaging must come from GitHub Actions.
 - Fast workflow for the final commit: <https://github.com/Brabal01/kite-maps/actions/workflows/fast-ipa.yml>. It runs `:core:jvmTest`, builds the Release XCFramework, runs `xcodegen`, builds generic iOS arm64 and uploads `Aurora-Kite-iOS-Fast`. The baseline runner `macos-26-intel` produced a successful IPA for `32cfc63`; the final run result is recorded in the workflow run, not claimed before it finishes.
 - **No physical iPhone test was run by the agent.** The manual checklist remains §10.
-
-
