@@ -132,7 +132,7 @@ class AppModel {
     /** Instruction preview opened by swiping the navigation banner; null = live guidance. */
     var previewIndex by mutableStateOf<Int?>(null); private set
     var previewRouteId by mutableStateOf<String?>(null); private set
-    /** The user panned/pinched during a preview: further swipes must keep their chosen framing. */
+    /** A hand-moved preview stays put until the next explicit step swipe or "Recentre preview". */
     var previewManual by mutableStateOf(false); private set
     /** Two-point distance measurement (browse map), independent of routing and GPS. */
     var measure by mutableStateOf<MapMeasure?>(null)
@@ -1096,8 +1096,10 @@ class AppModel {
         if (next == live && previewIndex == null) return
         previewIndex = steps[next]
         previewRouteId = n.route.id
+        previewManual = false
         n.following = false
-        if (previewManual) panPreview(n, steps[next]) else framePreview(n, steps[next])
+        // A step swipe is explicit: it ends a hand-rotated view and applies the new approach heading.
+        framePreview(n, steps[next])
     }
 
     /** Recenter the previewed junction without leaving the preview. */
@@ -1121,7 +1123,7 @@ class AppModel {
         previewManual = false
     }
 
-    /** The user moved the map during a preview: keep their scale on later preview swipes. */
+    /** The user moved the map during a preview: a stale camera command must not pull it back. */
     fun onPreviewGesture() {
         if (previewIndex != null) {
             previewManual = true
@@ -1148,32 +1150,51 @@ class AppModel {
         }
     }
 
+    /**
+     * Native-style preview: the direction of arrival points up, the junction sits in the centre of
+     * the free viewport and the approach/exit are fitted inside the measured top/bottom insets.
+     * The bearing is one camera value, applied with the padding, so a later heading change cannot
+     * silently reset or double the inset.
+     */
     private fun framePreview(n: Navigator, index: Int) {
-        val m = nav?.route?.maneuvers?.getOrNull(index) ?: return
+        val mapHandle = map ?: return
+        val m = n.route.maneuvers.getOrNull(index) ?: return
         val line = n.route.polyline
         if (line.size < 2) return
+        val (anchorAlong, anchor) = previewAnchor(n, index) ?: return
         val cum = Geo.cumulative(line)
         val total = cum.last()
-        // The provider's alongMeters is the junction's kilometrage. If its location projects onto a
-        // different part of a self-crossing or parallel geometry, prefer the local branch only.
-        val projected = Geo.projectNear(m.location, line, cum, m.alongMeters, 90.0)
-        val anchor = (if (projected.offset <= 35.0) projected.along else m.alongMeters).coerceIn(0.0, total)
         // Roundabout: keep the entry, the circulating part and the requested exit in one frame.
         val exit = if (m.type == ManeuverType.ROUNDABOUT && m.leavesRoundabout.not()) {
-            n.route.maneuvers.drop(index + 1).firstOrNull { it.leavesRoundabout && it.alongMeters > anchor }
+            n.route.maneuvers.drop(index + 1).firstOrNull { it.leavesRoundabout && it.alongMeters > anchorAlong }
         } else null
         val after = when {
             exit != null -> min(total, exit.alongMeters + 45.0)
-            m.type == ManeuverType.ARRIVE -> min(total, anchor + 120.0)
-            else -> min(total, anchor + 150.0)
+            m.type == ManeuverType.ARRIVE -> min(total, anchorAlong + 120.0)
+            else -> min(total, anchorAlong + 150.0)
         }
-        val piece = Geo.slice(line, max(0.0, anchor - 90.0), after, cum)
-        if (piece.size >= 2) {
-            // The real header and the animated sheet decide the free map area: no fixed 210/0.5 guess.
-            // A manual preview pan was already handled: this is only the automatic/manual-recentre path.
-            frame(piece, top = (navHeaderHeightDp + 12f).toInt(),
-                bottom = (navPanelHeightDp + 62f).toInt())
-        }
+        val piece = Geo.slice(line, max(0.0, anchorAlong - 90.0), after, cum)
+        if (piece.size < 2) return
+        val top = (navHeaderHeightDp + 12f).toInt()
+        val bottom = (navPanelHeightDp + 62f).toInt()
+        val freeHeight = (mapHeightDp - top - bottom).coerceAtLeast(160f)
+        val current = mapHandle.cameraPosition
+        val bearing = PreviewCamera.arrivalBearing(line, anchorAlong, m.bearingBefore) ?: current.bearing
+        val frame = PreviewCamera.frame(piece, anchor, bearing, mapWidthDp, freeHeight)
+        // Every explicit swipe/recentre invalidates the previous fit; a new camera animation also
+        // cancels the old one inside the renderer.
+        fitGeneration++
+        MapCam.animate(
+            mapHandle,
+            CameraPosition.Builder()
+                .target(frame.target)
+                .zoom(frame.zoom)
+                .bearing(frame.bearing)
+                .tilt(0.0)
+                .padding(0.0, top.toDouble(), 0.0, bottom.toDouble())
+                .build(),
+            ms = 600,
+        )
     }
 
     /** The same local junction anchor for the camera and the highlighted line, never a parallel branch. */
@@ -1186,20 +1207,6 @@ class AppModel {
         val projected = Geo.projectNear(m.location, line, cum, m.alongMeters, 90.0)
         val along = (if (projected.offset <= 35.0) projected.along else m.alongMeters).coerceIn(0.0, total)
         return along to Geo.point(line, along, cum)
-    }
-
-    /** Later preview swipes after a manual pinch/rotate: move to the junction, keep the user's scale. */
-    private fun panPreview(n: Navigator, index: Int) {
-        val m = map ?: return
-        val point = previewAnchor(n, index)?.second ?: return
-        fitGeneration++
-        val now = m.cameraPosition
-        MapCam.animate(
-            m,
-            CameraPosition.Builder(now).target(point).build(),
-            padding = intArrayOf(0, (navHeaderHeightDp + 12f).toInt(), 0, (navPanelHeightDp + 62f).toInt()),
-            ms = 500,
-        )
     }
 
     fun recenterNav() {

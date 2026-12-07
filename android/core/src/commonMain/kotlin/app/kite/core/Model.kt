@@ -107,6 +107,9 @@ data class Maneuver(
     var silent: Boolean = false,
     /** A slip road Google names without saying which side it leaves on. */
     var sideUnknown: Boolean = false,
+    /** Valhalla's provider bearing on the approach / after the maneuver, when it sent one. */
+    var bearingBefore: Double? = null,
+    var bearingAfter: Double? = null,
 )
 
 /** The posted limit from [startMeters] on, in km/h; null where it isn't mapped. */

@@ -114,6 +114,8 @@ object ValhallaRouting {
                     lanes = lanes,
                     exit = exit,
                     silent = false,
+                    bearingBefore = raw["bearing_before"]?.num(),
+                    bearingAfter = raw["bearing_after"]?.num(),
                 )
             }
             legStartMeters += legCum.last()
