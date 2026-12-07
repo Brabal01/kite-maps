@@ -6,7 +6,7 @@ This report separates **implemented**, **verified automatically**, **verified ag
 
 ## 0. Second field-test batch (after `c4a98cd`)
 
-Work commits: `f66e928` (Apple line, native puck, viewport feeds, places preference), `f8f192d` (alternative-route decision, GPS filter), `d232b42` (trip sheet, preview fit, slow-mode zoom), `23f2362` (settled follow anchor and report), `0ddc8f4` (optional geometry refresh and Waze/toast collision). The final docs commit is the one that contains this report. Fast runs are listed in §11.
+Work commits: `f66e928` (Apple line, native puck, viewport feeds, places preference), `f8f192d` (alternative-route decision, GPS filter), `d232b42` (trip sheet, preview fit, slow-mode zoom), `23f2362` (settled follow anchor and report), `0ddc8f4` (optional geometry refresh and Waze/toast collision), `ac5892a` (projected preview highlight and current alternative corridor). The final docs commit is the one that contains this report. Fast runs are listed in §11.
 
 ### 0.1 Line roles measured from the source
 
@@ -213,7 +213,7 @@ Regression: plan “My location → place” after a clean start, walk, look aro
 
 ## 11. Fast artifact status
 
-- Final code commit before this report: `0ddc8f4`.
+- Final code commit before this report: `ac5892a`.
 - The earlier push run `47846621885` and the manual dispatch `47848226860` stayed queued on the `xcode-27` hosted runner; the push runner was replaced by a manual dispatch under the workflow's `cancel-in-progress` concurrency rule.
 - The final Fast run is dispatched for the branch head that contains this report. The final response links the exact run, SHA and artifact; the IPA is not claimed until that run completes.
 - Physical iPhone checks remain pending as listed in §10.
