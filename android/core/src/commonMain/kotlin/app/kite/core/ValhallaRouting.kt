@@ -20,9 +20,17 @@ object ValhallaRouting {
     suspend fun routes(
         a: LatLng, b: LatLng, mode: TravelMode,
         avoidHighways: Boolean, avoidTolls: Boolean,
-        via: List<LatLng>, alternatives: Boolean,
+        via: List<LatLng>, alternatives: Boolean, heading: Double? = null,
     ): List<Route>? {
-        val locations = (listOf(a) + via + b).map { mapOf("lat" to it.lat, "lon" to it.lng, "type" to "break") }
+        val first = LinkedHashMap<String, Any?>()
+        first["lat"] = a.lat
+        first["lon"] = a.lng
+        first["type"] = "break"
+        if (heading != null && mode == TravelMode.DRIVE) {
+            first["heading"] = heading
+            first["heading_tolerance"] = 60
+        }
+        val locations = listOf<Map<String, Any?>>(first) + (via + b).map { mapOf("lat" to it.lat, "lon" to it.lng, "type" to "break") }
         val body = LinkedHashMap<String, Any?>()
         body["locations"] = locations
         body["costing"] = costing(mode)

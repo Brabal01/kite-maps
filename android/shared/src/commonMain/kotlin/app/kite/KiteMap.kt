@@ -74,6 +74,7 @@ class KiteMap(private val model: AppModel) {
     private val cameras = mutableMapOf<Long, RoadCamera>()
     private val cameraCells = mutableSetOf<String>()
     private var cameraFetch: Job? = null
+    private var cameraRetryAt = 0L
     /** Bumped whenever the shared camera store changes, so the Apple snapshot redraws. */
     var cameraVersion by mutableIntStateOf(0); private set
     /** Bumped whenever viewport Waze alerts change, so the Apple snapshot redraws. */
@@ -881,13 +882,14 @@ class KiteMap(private val model: AppModel) {
     /** Ask Overpass for the cameras in view, a few 0.1° cells at a time, each cell once. */
     fun loadCameras(m: MapHandle) {
         val s = model.settings
-        if (!(s.speedCameras || s.plateCameras) || m.cameraPosition.zoom < 12 || cameraFetch != null) return
+        if (!(s.speedCameras || s.plateCameras) || m.cameraPosition.zoom < 12 || cameraFetch != null || now() < cameraRetryAt) return
         val missing = cells(m, cameraCells) ?: return
         val ys = missing.map { it.first }; val xs = missing.map { it.second }; val cell = 0.1
         cameraFetch = scope.launch {
             val found = runCatching { Overpass.cameras(ys.min() * cell, xs.min() * cell, (ys.max() + 1) * cell, (xs.max() + 1) * cell, true, true) }.getOrNull()
             cameraFetch = null
             if (found == null) {
+                cameraRetryAt = now() + 30_000
                 delay(30_000)
                 if (map != null || model.map === m) loadCameras(m)
                 return@launch

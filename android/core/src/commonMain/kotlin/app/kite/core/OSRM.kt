@@ -483,7 +483,7 @@ object Directions {
         // Off the main thread: fitting the open router's steps onto a long route (a drive across the
         // country) is millions of sums, enough to freeze the screen for seconds.
         if (router != RouterChoice.OSRM) {
-            val valhalla = ValhallaRouting.routes(a, b, mode, avoidHighways, avoidTolls, via, alternatives)
+            val valhalla = ValhallaRouting.routes(a, b, mode, avoidHighways, avoidTolls, via, alternatives, heading)
             if (valhalla != null && valhalla.isNotEmpty()) return@withContext Result(valhalla)
             if (router == RouterChoice.VALHALLA) {
                 return@withContext Result(

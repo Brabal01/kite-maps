@@ -635,10 +635,10 @@ class AppModel {
         frameRoute()
     }
 
-    fun reloadRoutes() {
+    fun reloadRoutes(fit: Boolean = true) {
         if (directions == null) return
         edit { it.copy(routes = emptyMap(), errors = emptyMap(), selected = 0, avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null) }
-        plannerFitAllowed = true
+        if (fit) plannerFitAllowed = true
         loadAllModes()
     }
 
@@ -713,6 +713,7 @@ class AppModel {
             if (directions?.mode != TravelMode.DRIVE) return@launch
             edit { it.copy(beforeAvoid = it.beforeAvoid ?: it.routes[TravelMode.DRIVE], avoid = points, avoidNames = it.avoidNames + name,
                 routes = it.routes + (TravelMode.DRIVE to listOf(found)), selected = 0) }
+            plannerFitAllowed = true
             frameRoute()
         }
     }
@@ -721,6 +722,7 @@ class AppModel {
     fun undoAvoid() {
         val before = directions?.beforeAvoid ?: return
         edit { it.copy(routes = it.routes + (TravelMode.DRIVE to before), avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null, selected = 0) }
+        plannerFitAllowed = true
         frameRoute()
     }
 
@@ -763,7 +765,8 @@ class AppModel {
                         pendingPlanJob = null
                         pendingPlanIntent = null
                         // Re-enter the normal path exactly once, with the fix now present.
-                        reloadRoutes()
+                        // A user who panned during the wait keeps their view; no late fit.
+                        reloadRoutes(fit = plannerFitAllowed)
                     } else {
                         val next = when {
                             location.denied -> LOCATION_OFF_TEXT
