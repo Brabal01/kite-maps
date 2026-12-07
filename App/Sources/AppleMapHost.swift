@@ -305,7 +305,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             present.insert(item.id)
             let sig = "\(item.lat),\(item.lng)|\(item.title)|\(item.subtitle)|\(item.kind)|\(item.selected)|\(item.colorHex)"
             if let existing = renderedPinAnnotations[item.id] {
-                let stillOnMap = mapView.annotations.contains { ($0 as AnyObject?) === existing }
+                let stillOnMap = mapView.annotations.contains { ($0 as AnyObject) === existing }
                 if renderedPinSignatures[item.id] == sig && stillOnMap { continue }
                 // Stable id: move/restyle in place, which keeps a selected detail and its tap target.
                 existing.coordinate = CLLocationCoordinate2D(latitude: item.lat, longitude: item.lng)

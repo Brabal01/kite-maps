@@ -162,6 +162,9 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         )
         val sheet = with(density) { animatedPx.toDp() }
         val panelLift = sheet + navInset + 10.dp
+        // A tapped Waze report sits between the sheet and these controls: move them above it so
+        // both remain readable and tappable.
+        val controlsLift = panelLift + if (model.wazeInfo != null) 92.dp else 0.dp
         // On a short/partly open screen the panel owns the room: the rail keeps one primary control
         // and the secondary map/voice choices move into the sheet's action grid.
         val tight = sheet > h * 0.40f
@@ -171,6 +174,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             model.navPanelHeightDp = (sheet + navInset + 8.dp).value
         }
         LaunchedEffect(confirmEnd, offer?.untilMillis) { if (confirmEnd || offer != null) expanded = true }
+        LaunchedEffect(nav.route.id) {
+            // A reroute or an accepted alternative ends the old end-trip question.
+            confirmEnd = false
+        }
         // One camera-anchor update after the sheet settles, never one per drag frame.
         LaunchedEffect(expanded, sheet) {
             if (dragging) return@LaunchedEffect
@@ -287,7 +294,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
 
         // Right rail: layers, 3D/2D/north, voice. It rides on the actual sheet edge plus ~10 pt.
         Column(
-            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp).padding(bottom = panelLift),
+            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp).padding(bottom = controlsLift),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -320,7 +327,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         }
         // Speed is the one left-hand number, kept clear of the panel and the arrow.
         if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight) {
-            Box(Modifier.align(Alignment.BottomStart).padding(start = 16.dp).padding(bottom = panelLift)) {
+            Box(Modifier.align(Alignment.BottomStart).padding(start = 16.dp).padding(bottom = controlsLift)) {
                 SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitDropAhead)
             }
         }
@@ -328,7 +335,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             AuroraPrimaryButton(
                 title = if (previewing) "Back to navigation" else "Re-centre",
                 icon = Icons.Filled.NearMe,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = panelLift),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = controlsLift),
                 height = 48.dp,
                 onClick = { if (previewing) model.endManeuverPreview(true) else model.recenterNav() },
             )

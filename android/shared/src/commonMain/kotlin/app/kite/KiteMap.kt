@@ -956,7 +956,8 @@ class KiteMap(private val model: AppModel) {
         else if (d != null) { main = d.route; alts = d.current.filter { it.id != main?.id } }
         val trip = if (n == null) d?.pickedTrip else null
         val key = (if (n == null) "" else "nav") + (trip?.id ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
-            (n?.nextManeuver?.alongMeters ?: "") + (main?.trafficSpans?.size ?: 0) + (n?.fasterOffer?.signature ?: "")
+            (n?.nextManeuver?.alongMeters ?: "") + (main?.trafficSpans?.size ?: 0) +
+            (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L)
         if (key == lastRouteKey) return
         lastRouteKey = key
         // While choosing, the picked route gets a dark edge so it sits clearly on top; driving keeps the plain line.

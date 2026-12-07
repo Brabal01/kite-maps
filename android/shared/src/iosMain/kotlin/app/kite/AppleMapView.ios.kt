@@ -308,6 +308,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.nav?.route?.id
             model.nav?.progress?.alongMeters
             model.nav?.arrived
+            model.nav?.fasterOffer
             model.previewIndex
             model.openNowOnly
             model.rating4Only
