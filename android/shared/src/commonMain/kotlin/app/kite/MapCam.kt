@@ -41,6 +41,10 @@ object MapCam {
             return
         }
         scope.launch {
+            if (!valid()) return@launch
+            // Apple applies the computed rect natively with the real insets exactly once. The old
+            // cameraFor -> zoom -> new MKMapCamera conversion could lose the asymmetric fit.
+            if (m.isReady && m.fitBounds(b, padding, ms)) return@launch
             val pos = m.cameraFor(b, padding) ?: return@launch
             // A newer swipe, reroute, rotation or user gesture owns the map now.
             if (!valid()) return@launch

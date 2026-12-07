@@ -126,6 +126,51 @@ object Geo {
     }
 
     /**
+     * Where [p] falls on the part of [line] around [nearAlong]. A route that crosses itself, a bridge
+     * or a parallel carriageway can have two geometrically nearby branches; previewing a maneuver
+     * must follow the branch its own kilometrage identifies, never the globally nearest one.
+     */
+    fun projectNear(
+        p: LatLng,
+        line: List<LatLng>,
+        cum: DoubleArray? = null,
+        nearAlong: Double,
+        windowMeters: Double = 90.0,
+    ): Projection {
+        if (line.size < 2) return Projection(0.0, line.firstOrNull()?.let { p.distanceTo(it) } ?: Double.MAX_VALUE)
+        val c = cum ?: cumulative(line)
+        val total = c[line.size - 1]
+        val from = max(0.0, nearAlong - windowMeters)
+        val to = min(total, nearAlong + windowMeters)
+        val k = cos(p.lat * PI / 180) * 111_320.0
+        var bestAlong = 0.0
+        var bestOff = Double.MAX_VALUE
+        var found = false
+        for (i in 0 until line.size - 1) {
+            if (c[i + 1] < from || c[i] > to) continue
+            val a = line[i]
+            val b = line[i + 1]
+            val ax = (a.lng - p.lng) * k
+            val ay = (a.lat - p.lat) * 110_540
+            val bx = (b.lng - p.lng) * k
+            val by = (b.lat - p.lat) * 110_540
+            val dx = bx - ax
+            val dy = by - ay
+            val len2 = dx * dx + dy * dy
+            val t = if (len2 > 0) min(max(-(ax * dx + ay * dy) / len2, 0.0), 1.0) else 0.0
+            val x = ax + t * dx
+            val y = ay + t * dy
+            val d = sqrt(x * x + y * y)
+            if (d < bestOff) {
+                bestOff = d
+                bestAlong = c[i] + t * (c[i + 1] - c[i])
+                found = true
+            }
+        }
+        return if (found) Projection(bestAlong, bestOff) else project(p, line, c)
+    }
+
+    /**
      * Which side of the road [p] is on at the end of [line] ("your destination is on the left"):
      * null when it's on the line itself or behind/past its end.
      */

@@ -399,6 +399,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     /** Marker appearance from its stable annotation, used both on create and on a style-only update. */
     private func configureMarker(_ view: MKAnnotationView, ann: AuroraAnnotation) {
+        if ann.kind == "transit-stop" {
+            view.image = makeTransitStopImage(selected: ann.isSelectedPin)
+            view.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
+            view.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
+            return
+        }
         guard let mv = view as? MKMarkerAnnotationView else { return }
         mv.markerTintColor = uiColor(ann.colorHex)
         mv.glyphTintColor = .white
@@ -588,6 +594,59 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         let zoom = min(min(zX, zY) - 0.35, 17.5)
         let shifted = adjustedCenter(lat: midLat, lng: midLng, zoom: zoom, bearing: 0.0, topPad: topPad, bottomPad: bottomPad)
         return AppleCameraState(lat: shifted.latitude, lng: shifted.longitude, zoom: max(zoom, 2.0), bearing: 0.0, tilt: 0.0)
+    }
+
+    func fitBounds(north: Double, east: Double, south: Double, west: Double, leftPad: Double, topPad: Double, rightPad: Double, bottomPad: Double, animated: Bool) {
+        onMain { [weak self] in
+            guard let self, self.mapView.bounds.width > 1, self.mapView.bounds.height > 1 else { return }
+            let nw = MKMapPoint(CLLocationCoordinate2D(latitude: north, longitude: west))
+            let se = MKMapPoint(CLLocationCoordinate2D(latitude: south, longitude: east))
+            var rect = MKMapRect(
+                x: min(nw.x, se.x),
+                y: min(nw.y, se.y),
+                width: max(abs(se.x - nw.x), 1.0),
+                height: max(abs(se.y - nw.y), 1.0)
+            )
+            // A very short/vertical maneuver must not make MapKit jump to a few houses. Expand the
+            // native rect around its centre; long routes and roundabout entry–exit are unchanged.
+            let midLat = (north + south) * 0.5
+            let metersPerPoint = MKMetersPerMapPointAtLatitude(midLat)
+            let minWidthMeters = 120.0
+            let minHeightMeters = 180.0
+            let widthMeters = rect.size.width * metersPerPoint
+            let heightMeters = rect.size.height * metersPerPoint
+            if widthMeters < minWidthMeters {
+                let extra = (minWidthMeters / max(metersPerPoint, 1e-9) - rect.size.width) * 0.5
+                rect = MKMapRect(x: rect.origin.x - extra, y: rect.origin.y, width: rect.size.width + extra * 2, height: rect.size.height)
+            }
+            if heightMeters < minHeightMeters {
+                let extra = (minHeightMeters / max(metersPerPoint, 1e-9) - rect.size.height) * 0.5
+                rect = MKMapRect(x: rect.origin.x, y: rect.origin.y - extra, width: rect.size.width, height: rect.size.height + extra * 2)
+            }
+            // The preview fit is a flat, readable frame. A pitched camera would make MapKit fit the
+            // rect through a trapezoid and the entry/exit would not be at the measured insets.
+            let cam = self.mapView.camera
+            if cam.pitch > 0.01 || abs(cam.heading) > 0.01 {
+                let flat = MKMapCamera(
+                    lookingAtCenter: cam.centerCoordinate,
+                    fromDistance: cam.centerCoordinateDistance,
+                    pitch: 0,
+                    heading: 0
+                )
+                self.mapView.setCamera(flat, animated: false)
+            }
+            // Native application: MapKit owns the map projection; the edge insets are counted once.
+            self.mapView.setVisibleMapRect(
+                rect,
+                edgePadding: UIEdgeInsets(
+                    top: CGFloat(max(topPad, 0.0)),
+                    left: CGFloat(max(leftPad, 0.0)),
+                    bottom: CGFloat(max(bottomPad, 0.0)),
+                    right: CGFloat(max(rightPad, 0.0))
+                ),
+                animated: animated
+            )
+        }
     }
 
     func isReady() -> Bool {
@@ -816,6 +875,30 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             return v
         }
 
+        if ann.kind == "signal" {
+            let id = "aurora.signal"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            v.annotation = ann
+            v.canShowCallout = false
+            v.image = makeTrafficSignalImage()
+            v.centerOffset = CGPoint(x: 0, y: -18)
+            v.displayPriority = .defaultHigh
+            v.zPriority = .defaultUnselected
+            return v
+        }
+
+        if ann.kind == "transit-stop" {
+            let id = "aurora.transit-stop"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            v.annotation = ann
+            v.canShowCallout = false
+            v.image = makeTransitStopImage(selected: ann.isSelectedPin)
+            v.centerOffset = CGPoint(x: 0, y: -10)
+            v.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
+            v.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
+            return v
+        }
+
         let reuseId = "aurora.marker"
         let mv = (mapView.dequeueReusableAnnotationView(withIdentifier: reuseId) as? MKMarkerAnnotationView)
             ?? MKMarkerAnnotationView(annotation: ann, reuseIdentifier: reuseId)
@@ -850,6 +933,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         case "measure-a": return "a.circle.fill"
         case "measure-b": return "b.circle.fill"
         case "preview": return "location.north.circle.fill"
+        case "transit-stop": return "tram.fill"
         default: return "mappin"
         }
     }
@@ -886,6 +970,49 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             UIColor(red: 0.0, green: 0.33, blue: 1.0, alpha: 1.0).setStroke()
             cg.setLineWidth(4)
             cg.strokeEllipse(in: CGRect(x: 4, y: 4, width: 14, height: 14))
+        }
+    }
+
+    /** A readable traffic-light symbol (three recognisable lamps), never a live signal state. */
+    private func makeTrafficSignalImage() -> UIImage {
+        let size = CGSize(width: 26, height: 38)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            let body = UIBezierPath(roundedRect: CGRect(x: 3, y: 2, width: 20, height: 34), cornerRadius: 6)
+            UIColor(red: 0.05, green: 0.07, blue: 0.12, alpha: 1.0).setFill()
+            body.fill()
+            UIColor.white.withAlphaComponent(0.9).setStroke()
+            body.lineWidth = 1.5
+            body.stroke()
+            let lamps: [(CGFloat, UIColor)] = [
+                (10, UIColor(red: 0.95, green: 0.26, blue: 0.26, alpha: 1.0)),
+                (19, UIColor(red: 0.98, green: 0.70, blue: 0.16, alpha: 1.0)),
+                (28, UIColor(red: 0.15, green: 0.80, blue: 0.42, alpha: 1.0)),
+            ]
+            for (y, color) in lamps {
+                color.setFill()
+                cg.fillEllipse(in: CGRect(x: 9, y: y, width: 8, height: 8))
+            }
+        }
+    }
+
+    /** A stop dot; the selected one is a filled Aurora marker, not a hidden state. */
+    private func makeTransitStopImage(selected: Bool) -> UIImage {
+        let size = CGSize(width: 22, height: 22)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            let rect = CGRect(x: 2, y: 2, width: 18, height: 18)
+            UIColor.white.setFill()
+            cg.fillEllipse(in: rect)
+            let blue = UIColor(red: 0.12, green: 0.44, blue: 0.98, alpha: 1.0)
+            if selected {
+                blue.setFill()
+                cg.fillEllipse(in: CGRect(x: 5, y: 5, width: 12, height: 12))
+            } else {
+                blue.setStroke()
+                cg.setLineWidth(3)
+                cg.strokeEllipse(in: CGRect(x: 4.5, y: 4.5, width: 13, height: 13))
+            }
         }
     }
 

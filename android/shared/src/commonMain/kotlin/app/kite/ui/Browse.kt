@@ -88,7 +88,7 @@ fun BrowseOverlay(model: AppModel) {
             SheetDetent.HALF -> full * 0.48f
             SheetDetent.FULL -> minOf(full * 0.94f, full - statusTop - 116.dp)
         }
-        val homeSheetMin = if (wide) 128.dp else 188.dp
+        val homeSheetMin = if (wide) 104.dp else 96.dp
         val homeSheetMax = minOf(full * 0.56f, 430.dp)
         var homeHeightDp by remember(full, wide) { mutableStateOf(homeSheetMin) }
         LaunchedEffect(homeExpanded) {
@@ -96,7 +96,7 @@ fun BrowseOverlay(model: AppModel) {
         }
 
         // Static Aurora atmospheric glow across top ~20% (never intercepts map gestures).
-        AuroraTopVeil(height = statusTop + 132.dp)
+        AuroraTopVeil(height = statusTop + 118.dp)
 
         // Right-edge map controls: layers, parking, 3D/2D/north-up, and my location.
         val controlsBottom = when {
@@ -137,6 +137,18 @@ fun BrowseOverlay(model: AppModel) {
                         LocateButton(model)
                     }
                 }
+            }
+        } else if (!focused) {
+            // A tall place/results sheet: keep the two essential map actions reachable above it
+            // instead of hiding the whole rail. Secondary actions are already inside the sheet.
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding().windowInsetsPadding(sides)
+                    .padding(end = 14.dp).padding(top = 116.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MapFab(Icons.Outlined.Layers) { model.showLayers = true }
+                LocateButton(model)
             }
         }
 
@@ -210,13 +222,9 @@ fun BrowseOverlay(model: AppModel) {
             (if (wide) Modifier.width(minOf(460.dp, maxWidth * 0.6f)) else Modifier.fillMaxWidth())
                 .statusBarsPadding()
                 .windowInsetsPadding(sides)
-                .padding(top = 6.dp),
+                .padding(top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            NovaBrandHeader(
-                compact = wide || hasSheet,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
             SearchBar(
                 model = model,
                 focused = focused,
@@ -372,6 +380,25 @@ private fun AuroraHomeSheet(
                 .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (!expanded) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onToggleExpand(true) }
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Filled.Star, null, tint = Aurora.favoritePink(dark), modifier = Modifier.size(19.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Favorites and recents", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                        Text("Open saved places, or search this area", fontSize = 12.sp, color = secondaryText, maxLines = 1)
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+                }
+            } else {
             // Favorite places header + carousel
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -534,6 +561,7 @@ private fun AuroraHomeSheet(
                 Text("Search this area", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(dark), modifier = Modifier.weight(1f))
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
             }
+        }
         }
     }
 }

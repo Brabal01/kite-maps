@@ -33,6 +33,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -68,7 +69,7 @@ fun DirectionsOverlay(model: AppModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val d = model.directions
         val full = maxHeight
-        AuroraTopVeil(height = statusTop + 144.dp)
+        AuroraTopVeil(height = statusTop + 128.dp)
         Box(Modifier.align(Alignment.BottomCenter)) {
             BottomSheet(model.detent, { model.detent = it }, full, tripPeek(d),
                 topClearance = statusTop + 6.dp + cardHeight + 16.dp,
@@ -78,11 +79,10 @@ fun DirectionsOverlay(model: AppModel) {
             Column(
                 Modifier
                     .statusBarsPadding()
-                    .padding(top = 6.dp)
+                    .padding(top = 8.dp)
                     .onSizeChanged { cardHeight = with(density) { it.height.toDp() } },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                NovaBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 16.dp))
                 val pickedTrip = d.pickedTrip
                 if (d.transit && pickedTrip != null) {
                     TransitHeroBanner(model, d, pickedTrip)
@@ -790,14 +790,15 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
     when {
         trips != null && trips.isNotEmpty() -> {
             Column {
+                val bestSec = trips.minOfOrNull { it.durationSeconds } ?: 0.0
                 trips.forEachIndexed { i, t ->
-                    Box(Modifier.tap { model.selectTrip(i) }) { TripRow(t, t.id == state.pickedTrip?.id) }
+                    Box(Modifier.tap { model.selectTrip(i) }) { TripRow(model, t, t.id == state.pickedTrip?.id, t.durationSeconds <= bestSec + 30) }
                     HorizontalDivider()
                 }
             }
             state.pickedTrip?.let { t ->
                 Text("Steps", fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.padding(top = 6.dp))
-                TransitSteps(t)
+                TransitSteps(model, t)
             }
             Text("Timetables from Transitous", fontSize = KType.caption, color = secondaryText, modifier = Modifier.padding(top = 4.dp))
         }
@@ -810,24 +811,50 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TripRow(trip: TransitTrip, picked: Boolean) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (picked) secondaryText.copy(alpha = 0.14f) else Color.Transparent)
+fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean = false) {
+    val dark = LocalDark.current
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .background(if (picked) secondaryText.copy(alpha = 0.14f) else Color.Transparent)
+        .border(1.dp, if (picked) Aurora.accent(dark) else Color.Transparent, RoundedCornerShape(12.dp))
         .padding(vertical = 10.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val a = trip.depart; val b = trip.arrive
             if (a != null && b != null) Text("${clock(a)} – ${clock(b)}", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText)
             Spacer(Modifier.weight(1f))
+            if (best) {
+                Text("Best", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Color.White,
+                    modifier = Modifier.clip(CircleShape).background(Aurora.accent(dark)).padding(horizontal = 8.dp, vertical = 3.dp))
+                Spacer(Modifier.width(6.dp))
+            }
             Text(Fmt.duration(trip.durationSeconds), fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText)
         }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}", fontSize = KType.caption, color = secondaryText)
+            if (trip.realtime) Text("Live", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Vela.open)
+            else Text("Timetable", fontSize = KType.caption2, color = secondaryText)
+        }
         // Wraps onto more lines for trips with many changes, like Google Maps does.
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             trip.legs.forEachIndexed { i, leg ->
+                val previous = trip.legs.getOrNull(i - 1)
+                val previousArrive = previous?.arrive
+                val depart = leg.depart
+                if (i > 0 && previousArrive != null && depart != null && depart - previousArrive >= 60_000) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Schedule, null, tint = Aurora.violet(dark), modifier = Modifier.size(14.dp))
+                        Text("Wait ${kotlin.math.round((depart - previousArrive) / 60_000.0).toLong()} min",
+                            fontSize = KType.caption2, color = Aurora.violet(dark))
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (i > 0) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(12.dp))
-                    if (leg.isWalk) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (leg.isWalk) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         Icon(Icons.AutoMirrored.Filled.DirectionsWalk, null, tint = secondaryText, modifier = Modifier.size(16.dp))
-                        if (leg.durationSeconds >= 60) Text("${kotlin.math.round(leg.durationSeconds / 60).toLong()}", fontSize = KType.caption2, color = secondaryText)
-                    } else LineChip(leg)
+                        Text("Walk ${kotlin.math.round(leg.durationSeconds / 60).toLong()} min", fontSize = KType.caption2, color = secondaryText)
+                    } else {
+                        Box(Modifier.tap { model.openTransitLine(leg.tripId, trip) }) { LineChip(leg) }
+                        Text("${kotlin.math.round(leg.durationSeconds / 60).toLong()} min", fontSize = KType.caption2, color = secondaryText)
+                    }
                 }
             }
         }
@@ -843,9 +870,129 @@ fun TripRow(trip: TransitTrip, picked: Boolean) {
     }
 }
 
+/** Whole-service detail opened from a plan chip, an itinerary leg or a departure. */
 @Composable
-fun TransitSteps(trip: TransitTrip) {
+fun TransitLineSheet(model: AppModel, state: TransitLineState) {
     val dark = LocalDark.current
+    val trip = state.shownTrip
+    val ride = trip?.rides?.firstOrNull()
+    val stops = trip?.rides?.flatMap { it.stopTimes }.orEmpty()
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        androidx.compose.ui.backhandler.BackHandler { model.closeTransitLine() }
+        val panelHeight = maxHeight * 0.60f
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .padding(bottom = 10.dp)
+                .height(panelHeight)
+                .navigationBarsPadding()
+                .shadow(if (dark) 16.dp else 12.dp, RoundedCornerShape(28.dp))
+                .auroraPanel(RoundedCornerShape(28.dp))
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 4.dp)
+                .size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (ride != null) LineChip(ride)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(if (state.loading && trip == null && ride == null) "Loading line…" else "Line detail",
+                        fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText)
+                    Text(
+                        ride?.let { listOfNotNull(it.headsign?.let { h -> "→ $h" }, it.agencyName).joinToString(" · ") }
+                            ?: state.tripId,
+                        fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(Modifier.size(44.dp).clip(CircleShape).tap { model.closeTransitLine() }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Close, "Close line detail", tint = primaryText, modifier = Modifier.size(22.dp))
+                }
+            }
+            if (state.loading) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text("Loading the whole service…", fontSize = KType.caption, color = secondaryText)
+            }
+            state.error?.let { Text(it, fontSize = KType.caption, color = secondaryText) }
+            if (state.mine != null && state.trip != null && state.mine?.serviceKey != state.trip?.serviceKey) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(true to "Whole service", false to "My section").forEach { (full, label) ->
+                        val active = state.showFull == full
+                        Text(label, fontSize = KType.caption, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) Color.White else primaryText,
+                            modifier = Modifier.clip(CircleShape)
+                                .background(if (active) Aurora.accent(dark) else Vela.chip(dark))
+                                .tap { model.setTransitLineFull(full) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
+                }
+            }
+            ride?.delayMinutes?.takeIf { it != 0 }?.let { late ->
+                Text(
+                    if (late > 0) "$late min late · live" else "${-late} min early · live",
+                    fontSize = KType.caption, fontWeight = FontWeight.SemiBold,
+                    color = if (late > 0) Vela.closed else Vela.open,
+                )
+            }
+            when (ride?.shapeKind) {
+                "stops" -> Text("Stop-to-stop geometry · the provider has no shape for this trip.", fontSize = KType.caption2, color = secondaryText)
+                "straight" -> Text("Straight connector · no shape or intermediate stops available.", fontSize = KType.caption2, color = secondaryText)
+            }
+            if (stops.isNotEmpty()) {
+                LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    items(stops, key = { "${it.id ?: it.name}:${it.sequence}" }) { stop ->
+                        val selected = stop.id != null && stop.id == state.selectedStopId
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Aurora.accent(dark).copy(alpha = 0.13f) else Color.Transparent)
+                                .tap { model.selectTransitStop(stop) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(if (selected) Aurora.accent(dark) else Aurora.mint(dark)))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(stop.name, fontSize = KType.subheadline, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val sub = listOfNotNull(stop.platform?.let { "Platform $it" }, stop.scheduled?.let { "Scheduled ${Fmt.time(it)}" }).joinToString(" · ")
+                                if (sub.isNotEmpty()) Text(sub, fontSize = KType.caption2, color = secondaryText, maxLines = 1)
+                            }
+                            stop.at?.let { at ->
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(Fmt.time(at), fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText)
+                                    stop.delayMinutes?.takeIf { it != 0 }?.let { late ->
+                                        Text(if (late > 0) "+$late" else "$late", fontSize = KType.caption2,
+                                            color = if (late > 0) Vela.closed else Vela.open)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (!state.loading) {
+                Text("No ordered stop list is available from the provider.", fontSize = KType.caption, color = secondaryText)
+            }
+            if (ride?.fromStopId != null || ride?.toStopId != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ride.fromStopId?.let { id -> Text("From stop id preserved", fontSize = KType.caption2, color = secondaryText, modifier = Modifier.weight(1f)) }
+                }
+            }
+            stops.firstOrNull { it.id != null && it.id == state.selectedStopId }?.let { stop ->
+                TextButton(onClick = { model.openStopDepartures(stop) }, modifier = Modifier.align(Alignment.Start)) {
+                    Icon(Icons.Filled.Schedule, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Departures at ${stop.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Text("Transitous · full service from the provider", fontSize = KType.caption2, color = secondaryText)
+        }
+    }
+}
+
+@Composable
+fun TransitSteps(model: AppModel, trip: TransitTrip) {    val dark = LocalDark.current
     fun times(t: Long?, text: String) = t?.let { "${clock(it)}  $text" } ?: text
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         trip.legs.forEachIndexed { idx, leg ->
@@ -863,7 +1010,7 @@ fun TransitSteps(trip: TransitTrip) {
                         Text("${Fmt.duration(leg.durationSeconds)} · ${Fmt.distance(leg.distanceMeters)}", fontSize = KType.caption, color = secondaryText)
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            LineChip(leg)
+                            Box(Modifier.tap { model.openTransitLine(leg.tripId, trip) }) { LineChip(leg) }
                             leg.headsign?.let { Text("→ $it", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

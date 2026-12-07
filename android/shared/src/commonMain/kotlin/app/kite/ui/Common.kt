@@ -73,6 +73,7 @@ fun BottomSheet(
     val dark = LocalDark.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     fun height(d: SheetDetent): Float = with(density) {
         when (d) {
             SheetDetent.PEEK -> peekHeight.toPx()
@@ -130,12 +131,15 @@ fun BottomSheet(
 
     val floating = detent != SheetDetent.FULL
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = if (floating) 28.dp else 0.dp, bottomEnd = if (floating) 28.dp else 0.dp)
+    // `peekHeight` is content height. The bottom safe area is added outside it, so the real
+    // compact panel keeps its Start CTA and still touches the system safe area (photo 2 regression).
+    val panelHeight = minOf(with(density) { current.toDp() } + navInset, containerHeight)
     Column(
         Modifier
             .padding(horizontal = if (floating) 8.dp else 0.dp)
             .padding(bottom = if (floating) 8.dp else 0.dp)
             .fillMaxWidth()
-            .height(with(density) { current.toDp() })
+            .height(panelHeight)
             .shadow(if (dark) 18.dp else 14.dp, shape)
             .auroraPanel(shape)
             .navigationBarsPadding()

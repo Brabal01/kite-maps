@@ -95,6 +95,8 @@ interface MapHandle {
     fun moveCamera(change: CameraChange)
     fun animateCamera(change: CameraChange, ms: Int = 300)
     suspend fun cameraFor(b: LatLngBounds, padding: IntArray): CameraPosition?
+    /** Native fit with [padding] applied once, for renderers that can do it exactly. False = use [cameraFor]. */
+    fun fitBounds(b: LatLngBounds, padding: IntArray, ms: Int): Boolean = false
     fun toScreenLocation(p: LatLng): ScreenPoint?
     fun fromScreenLocation(p: ScreenPoint): LatLng?
     suspend fun queryRenderedFeatures(left: Float, top: Float, right: Float, bottom: Float, vararg layers: String): List<FoundFeature>

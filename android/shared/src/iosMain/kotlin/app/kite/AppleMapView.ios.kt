@@ -48,6 +48,8 @@ interface AppleMapController {
     fun moveCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double)
     fun animateCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double, durationMs: Int)
     fun cameraForBounds(north: Double, east: Double, south: Double, west: Double, leftPad: Double, topPad: Double, rightPad: Double, bottomPad: Double): AppleCameraState?
+    /** Apply a route/junction fit natively: the real MKMapView computes it with these insets once. */
+    fun fitBounds(north: Double, east: Double, south: Double, west: Double, leftPad: Double, topPad: Double, rightPad: Double, bottomPad: Double, animated: Boolean)
     fun getCameraPosition(): AppleCameraState
     fun getVisibleBounds(): AppleBoundsState?
     fun toScreenPoint(lat: Double, lng: Double): AppleScreenPoint?
@@ -104,6 +106,15 @@ private class AppleMapHandle(private val ctrl: AppleMapController) : MapHandle {
             b.latitudeNorth, b.longitudeEast, b.latitudeSouth, b.longitudeWest,
             padding[0].toDouble(), padding[1].toDouble(), padding[2].toDouble(), padding[3].toDouble(),
         )?.let { CameraPosition(LatLng(it.lat, it.lng), it.zoom, it.bearing, it.tilt) }
+
+    override fun fitBounds(b: LatLngBounds, padding: IntArray, ms: Int): Boolean {
+        ctrl.fitBounds(
+            b.latitudeNorth, b.longitudeEast, b.latitudeSouth, b.longitudeWest,
+            padding[0].toDouble(), padding[1].toDouble(), padding[2].toDouble(), padding[3].toDouble(),
+            animated = ms > 0,
+        )
+        return true
+    }
 
     override fun toScreenLocation(p: LatLng): ScreenPoint? =
         ctrl.toScreenPoint(p.lat, p.lng)?.let { ScreenPoint(it.x.toFloat(), it.y.toFloat()) }
@@ -223,6 +234,12 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                             (if (model.nav == null && model.directions == null) model.kiteMap?.browseAlerts().orEmpty() else emptyList())
                         list.firstOrNull { it.id == id }?.let { haptic(); model.wazeInfo = it }
                     }
+                    pinId.startsWith("transit-stop:") -> {
+                        val id = pinId.removePrefix("transit-stop:")
+                        val stop = model.transitLine?.shownTrip?.rides?.flatMap { it.stopTimes }
+                            ?.firstOrNull { (it.id ?: "${it.name}:${it.sequence}") == id }
+                        if (stop != null) { haptic(); model.selectTransitStop(stop) }
+                    }
                 }
             }
 
@@ -319,9 +336,12 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.nav
             model.nav?.route?.id
             model.nav?.progress?.alongMeters
+            model.nav?.routeSignals
             model.nav?.arrived
             model.nav?.fasterOffer
             model.previewIndex
+            model.transitLine
+            model.transitLine?.selectedStopId
             model.openNowOnly
             model.rating4Only
             model.routeReports

@@ -119,7 +119,8 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 s.home, s.work, s.parking, s.saved, LocationService.authorized, model.tab,
                 s.welcomed, s.noGoogle, s.surveillanceCameras,
                 s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports, model.measure,
-                model.measureFirst, model.previewIndex, model.nav?.route?.id, model.nav?.progress?.alongMeters, model.nav?.fasterOffer)
+                model.measureFirst, model.previewIndex, model.nav?.route?.id, model.nav?.progress?.alongMeters, model.nav?.fasterOffer,
+                model.nav?.routeSignals, model.transitLine, model.transitLine?.selectedStopId)
         }.collect { kiteMap.render() }
     }
     // Kept on while driving; once arrived the phone goes in a pocket, so the screen may sleep.
@@ -172,6 +173,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
         if (info != null) {
             WazeInfoToast(model, info, aboveTripBar = nav != null)
         }
+        model.transitLine?.let { TransitLineSheet(model, it) }
         if (model.measureFirst != null && nav == null && model.directions == null && model.tab == AppTab.MAP) {
             MapMeasureHint(model)
         }

@@ -167,7 +167,7 @@ fun PlaceBody(model: AppModel, place: Place) {
         when (tab) {
             1 -> PlaceAbout(place)
             2 -> ReviewsList(place)
-            else -> PlaceOverview(place)
+            else -> PlaceOverview(model, place)
         }
         val attribution = when {
             place.source == "google" -> "Place details from Google · Map: ${AppSettings.mapEngine.label}"
@@ -233,13 +233,13 @@ private fun isStop(p: Place): Boolean {
 }
 
 @Composable
-private fun PlaceOverview(place: Place) {
+private fun PlaceOverview(model: AppModel, place: Place) {
     val ctx = Phone
     var hoursOpen by remember(place.id) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         place.editorialSummary?.let { s -> Copyable(s) { Text(s, color = primaryText) } }
         place.address?.let { a -> Copyable(a) { InfoRow(Icons.Outlined.Place, a) } }
-        if (isStop(place)) DepartureBoard(place)
+        if (isStop(place)) DepartureBoard(model, place)
         if (place.hours.isNotEmpty()) Copyable(place.hours.joinToString("\n"), onClick = { hoursOpen = !hoursOpen }) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
@@ -305,7 +305,7 @@ fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String)
 
 /** Next departures at a stop from Transitous, refreshed every 30 seconds while it's open. */
 @Composable
-fun DepartureBoard(place: Place) {
+fun DepartureBoard(model: AppModel, place: Place) {
     var board by remember(place.id) { mutableStateOf<Transitous.Board?>(null) }
     var loaded by remember(place.id) { mutableStateOf(false) }
     LaunchedEffect(place.id) {
@@ -321,7 +321,7 @@ fun DepartureBoard(place: Place) {
         val b = board
         when {
             b != null -> {
-                for (d in b.departures.take(8)) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (d in b.departures.take(8)) Row(Modifier.fillMaxWidth().tap { model.openTransitLine(d.tripId) }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     LineChip(TransitLeg(isWalk = false, mode = d.mode, line = d.line, color = d.color, textColor = d.textColor))
                     Text(d.headsign, fontSize = KType.subheadline, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Column(horizontalAlignment = Alignment.End) {

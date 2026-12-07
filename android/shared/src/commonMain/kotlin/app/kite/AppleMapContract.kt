@@ -103,6 +103,8 @@ data class MapRenderSnapshot(
     val navigating: Boolean,
     val polylines: List<MapPolylineItem>,
     val pins: List<MapPinItem>,
+    /** Identity of the complete route-signal set, independent of count and first point. */
+    val signalsRevision: Long = 0L,
 )
 
 /** Projects Kite's single [AppModel] + [AppSettings] + [LocationService] state into a renderer-neutral snapshot. */
@@ -113,19 +115,21 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     val navigating = nav != null
     val polylines = mutableListOf<MapPolylineItem>()
     val pins = mutableListOf<MapPinItem>()
+    var signalsRevision = 0L
 
     // Aurora blue is the committed route core in both themes. The lighter #009FF5 stays reserved
     // for the maneuver highlight; a dark/light gradient made the line look cyan in the field test.
     val routeColor = MapLineStyle.ACTIVE_COLOR
     val altColor = if (dark) 0x64748BL else 0x8B97ADL
 
-    // 1. Routes (active navigation, route preview alternatives, or transit trip legs).
-    val pickedTrip = if (nav == null) dir?.pickedTrip else null
-    if (pickedTrip != null) {
-        pickedTrip.legs.forEachIndexed { idx, leg ->
+    // 1. Routes (full transit line detail, active navigation, route preview alternatives, or transit trip legs).
+    val lineTrip = if (nav == null) model.transitLine?.shownTrip else null
+    val pickedTrip = if (nav == null && lineTrip == null) dir?.pickedTrip else null
+    fun addTransitTrip(trip: TransitTrip, prefix: String) {
+        trip.legs.forEachIndexed { idx, leg ->
             if (leg.path.size >= 2) {
                 polylines += MapPolylineItem(
-                    id = "transit-$idx",
+                    id = "$prefix-$idx",
                     coords = leg.path,
                     colorHex = if (leg.isWalk) 0x64748BL else (leg.color ?: 0x009FF5L),
                     width = if (leg.isWalk) 4.5 else 6.5,
@@ -137,6 +141,11 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 )
             }
         }
+    }
+    if (pickedTrip != null) {
+        addTransitTrip(pickedTrip, "transit")
+    } else if (lineTrip != null) {
+        addTransitTrip(lineTrip, "line")
     } else {
         val mainRoute = nav?.route ?: dir?.route
         val alternatives = if (nav == null && dir != null) {
@@ -253,7 +262,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 ?.takeIf { model.previewRouteId == mainRoute.id }
                 ?.let { mainRoute.maneuvers.getOrNull(it) }
             if (previewAt != null) {
-                val projected = Geo.project(previewAt.location, mainRoute.polyline, geo.cum)
+                val projected = Geo.projectNear(previewAt.location, mainRoute.polyline, geo.cum, previewAt.alongMeters, 90.0)
                 val anchor = (if (projected.offset <= 35.0) projected.along else previewAt.alongMeters).coerceIn(0.0, total)
                 val piece = Geo.slice(mainRoute.polyline, max(0.0, anchor - 45.0), min(total, anchor + 70.0), geo.cum)
                 if (piece.size >= 2) {
@@ -272,6 +281,30 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 }
             }
         }
+    }
+
+    // 1b. Every ordered stop of the full service: stable ids, platform and times stay in the model.
+    if (lineTrip != null) {
+        val selectedStop = model.transitLine?.selectedStopId
+        lineTrip.rides.flatMap { it.stopTimes }.distinctBy { it.id ?: "${it.name}:${it.sequence}" }
+            .take(80)
+            .forEach { stop ->
+                val lat = stop.lat ?: return@forEach
+                val lng = stop.lng ?: return@forEach
+                pins += MapPinItem(
+                    id = "transit-stop:${stop.id ?: "${stop.name}:${stop.sequence}"}",
+                    lat = lat,
+                    lng = lng,
+                    title = stop.name,
+                    subtitle = listOfNotNull(
+                        stop.platform?.let { "Platform $it" },
+                        stop.at?.let { Fmt.time(it) },
+                    ).joinToString(" · "),
+                    kind = "transit-stop",
+                    colorHex = 0x1F6FEBL,
+                    selected = selectedStop != null && stop.id == selectedStop,
+                )
+            }
     }
 
     // 2. Selected / destination pin + stops + origin pin.
@@ -425,7 +458,33 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
     }
 
-    // 8. Two-point distance measurement (browse only): its own overlay and ids, never a route.
+    // 8. Route traffic lights from the same Navigator.routeSignals source MapLibre draws.
+    if (navigating && nav != null && cameraZoom >= 14.0 && nav.routeSignals.isNotEmpty()) {
+        val lights = nav.routeSignals.filter { inside(viewport, it) }.take(80)
+        signalsRevision = RouteSignals.revision(lights)
+        val puck = model.glide.displayedCoord
+        val nextTurn = nav.nextManeuver?.location
+        val occupied = pins.filter {
+            it.kind == "camera-speed" || it.kind == "camera-plate" || it.kind == "waze" || it.kind == "preview"
+        }
+        for (p in lights) {
+            if (puck != null && p.distanceTo(puck) < 16.0) continue
+            if (nextTurn != null && p.distanceTo(nextTurn) < 20.0) continue
+            if (occupied.any { LatLng(it.lat, it.lng).distanceTo(p) < 16.0 }) continue
+            pins += MapPinItem(
+                id = RouteSignals.id(p),
+                lat = p.lat,
+                lng = p.lng,
+                title = "Traffic lights",
+                subtitle = "OpenStreetMap",
+                kind = "signal",
+                colorHex = 0xF59E0BL,
+                selected = false,
+            )
+        }
+    }
+
+    // 9. Two-point distance measurement (browse only): its own overlay and ids, never a route.
     if (nav == null && dir == null) {
         model.measure?.let { m ->
             val coords = listOf(m.a, m.b)
@@ -485,6 +544,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         navigating = navigating,
         polylines = polylines,
         pins = pins,
+        signalsRevision = signalsRevision,
     )
 }
 

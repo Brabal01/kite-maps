@@ -201,12 +201,14 @@ class KiteMap(private val model: AppModel) {
     fun gestureStarted(pan: Boolean) {
         if (model.nav?.following == true) model.nav?.following = false
         if (model.nav == null && model.browseFollowing) model.browseFollowing = false
+        model.onPreviewGesture()
         model.onPlanningGesture()
     }
 
     /** Any move of the map by hand while navigating stops following the car. */
     fun gestureMove() {
         model.nav?.let { if (it.following) it.following = false }
+        model.onPreviewGesture()
         model.onPlanningGesture()
     }
 
@@ -744,7 +746,8 @@ class KiteMap(private val model: AppModel) {
 
     private fun renderSignals(style: Style) {
         val lights = model.nav?.routeSignals ?: emptyList()
-        val key = "${lights.size}${lights.firstOrNull()?.lat ?: 0}"
+        // A stable revision of the whole set: size + first latitude missed a changed second light.
+        val key = "${lights.size}:${RouteSignals.revision(lights)}"
         if (key == lastSignalsKey) return
         lastSignalsKey = key
         setShape(style, "vela-signals", lights.map { point(it) })
@@ -949,6 +952,18 @@ class KiteMap(private val model: AppModel) {
         if (n != null && pi != null) n.route.maneuvers.getOrNull(pi)?.let { m ->
             sel.add(point(m.location, mapOf("id" to "preview-turn", "icon" to "pin-selected", "anchor" to "bottom", "label" to "Preview")))
         }
+        model.transitLine?.shownTrip?.rides?.flatMap { it.stopTimes }?.take(80)?.forEach { s ->
+            val lat = s.lat ?: return@forEach
+            val lng = s.lng ?: return@forEach
+            val selected = s.id != null && s.id == model.transitLine?.selectedStopId
+            sel.add(point(LatLng(lat, lng), mapOf(
+                "id" to "transit-stop:${s.id ?: "${s.name}:${s.sequence}"}",
+                "icon" to if (selected) "pin-selected" else "pin-stop",
+                "anchor" to "bottom",
+                "sel" to if (selected) 1 else 0,
+                "label" to s.name,
+            )))
+        }
         setShape(style, "vela-selected", sel)
     }
 
@@ -960,8 +975,9 @@ class KiteMap(private val model: AppModel) {
         val d = model.directions
         if (n != null) { main = n.route; from = n.progress?.alongMeters ?: 0.0 }
         else if (d != null) { main = d.route; alts = d.current.filter { it.id != main?.id } }
-        val trip = if (n == null) d?.pickedTrip else null
-        val key = (if (n == null) "" else "nav") + (trip?.id ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
+        val lineTrip = if (n == null) model.transitLine?.shownTrip else null
+        val trip = if (n == null) d?.pickedTrip ?: lineTrip else null
+        val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
             (n?.nextManeuver?.alongMeters ?: "") + (main?.trafficSpans?.size ?: 0) +
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L)
         if (key == lastRouteKey) return
@@ -1116,6 +1132,15 @@ class KiteMap(private val model: AppModel) {
 
     private suspend fun tapped(m: MapHandle, at: LatLng): Boolean {
         val box = box(m, at) ?: return false
+        if (model.transitLine != null) {
+            val hit = m.at(box, "vela-selected").firstOrNull { str(it, "id")?.startsWith("transit-stop:") == true }
+            val id = hit?.let { str(it, "id") }?.removePrefix("transit-stop:")
+            if (id != null) {
+                val stop = model.transitLine?.shownTrip?.rides?.flatMap { it.stopTimes }
+                    ?.firstOrNull { (it.id ?: "${it.name}:${it.sequence}") == id }
+                if (stop != null) { haptic(); model.selectTransitStop(stop); return true }
+            }
+        }
         if (model.directions != null) {
             val hits = m.at(box, "vela-route-bubble-0", "vela-route-alt", "vela-route-alt-edge")
             hits.firstOrNull { it.has("idx") }?.let { f -> f.number("idx")?.let { model.selectRoute(it.toInt()); return true } }

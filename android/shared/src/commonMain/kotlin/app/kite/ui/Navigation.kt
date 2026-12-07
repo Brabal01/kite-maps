@@ -203,7 +203,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             dragging = false
             dragPx = 0f
         }
-        AuroraTopVeil(height = 154.dp)
+        AuroraTopVeil(height = 132.dp)
         // Standard Aurora navigation arrow while camera follows (used for driving & walking per spec).
         if (model.glide.carOnScreen) {
             val puck = remember(dark) { MapIcons.puck(dark) }
@@ -219,10 +219,9 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         }
         // One column, so however many warnings are up, they push the map buttons down rather than cover them.
         Column(Modifier.fillMaxSize().statusBarsPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.padding(horizontal = 12.dp).padding(top = 4.dp).animateContentSize()
+            Column(Modifier.padding(horizontal = 12.dp).padding(top = 8.dp).animateContentSize()
                 .onSizeChanged { model.navHeaderHeightDp = it.height / density.density + statusInset.value },
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NovaBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 4.dp))
                 if (nav.arrived) {
                     ArrivedCard(nav.destination.name, if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking() }) else null,
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {

@@ -141,6 +141,9 @@ class AppModel {
     /** One-shot camera request waiting for a fresh fix: separate from GPS, routes and style. */
     private val recenterIntent = RecenterIntent()
     private var recenterNoticeJob: Job? = null
+    /** The full-service detail opened from a transit leg, line chip or departure. */
+    var transitLine by mutableStateOf<TransitLineState?>(null)
+    private var transitLineJob: Job? = null
     /** The single waiting plan; a newer intent cancels it instead of stacking a second reload. */
     private var pendingPlanJob: Job? = null
     private var pendingPlanIntent: String? = null
@@ -587,6 +590,7 @@ class AppModel {
 
     fun openDirections(place: Place) {
         if (resumeOffer != null) dismissResume()
+        closeTransitLine()
         cancelPendingRecenter()
         autoStart = false
         directions = DirectionsState(destination = place, mode = settings.defaultMode)
@@ -597,6 +601,7 @@ class AppModel {
     }
 
     fun closeDirections() {
+        closeTransitLine()
         cancelPendingRecenter()
         autoStart = false
         directions = null
@@ -876,9 +881,95 @@ class AppModel {
         }
     }
 
+    /**
+     * Open the whole service for one verified provider trip id. The plan's own leg remains visible
+     * as a fallback while `/api/v1/trip` loads; a failure never invents a different service.
+     */
+    fun openTransitLine(tripId: String?, fallback: TransitTrip? = directions?.pickedTrip) {
+        val id = tripId?.trim().orEmpty()
+        if (id.isEmpty() || nav != null) return
+        val safeFallback = fallback?.takeIf { t -> t.serviceKey == id || t.rides.any { it.tripId == id } }
+        transitLineJob?.cancel()
+        transitLine = TransitLineState(id, safeFallback, mine = safeFallback, loading = true, previousCamera = map?.cameraPosition)
+        transitLineJob = scope.launch {
+            val full = runCatching { Transitous.trip(id) }.getOrNull()
+            if (transitLine?.tripId != id) return@launch
+            transitLine = transitLine?.copy(
+                trip = full ?: safeFallback,
+                loading = false,
+                error = when {
+                    full != null -> null
+                    safeFallback != null -> "Full line unavailable. Showing your section."
+                    else -> Connectivity.explain("Full line unavailable.")
+                },
+            )
+            val path = (transitLine?.shownTrip)?.path.orEmpty()
+            if (path.size >= 2) {
+                plannerFitAllowed = true
+                frame(path, bottomFraction = 0.62f, top = 180)
+            }
+        }
+    }
+
+    fun selectTransitStop(stop: TransitStop) {
+        val state = transitLine ?: return
+        transitLine = state.copy(selectedStopId = stop.id)
+        val lat = stop.lat ?: return
+        val lng = stop.lng ?: return
+        val m = map ?: return
+        val now = m.cameraPosition
+        MapCam.animate(m, CameraPosition.Builder(now).target(LatLng(lat, lng)).zoom(maxOf(now.zoom, 16.5)).build(), ms = 350)
+    }
+
+    fun setTransitLineFull(full: Boolean) {
+        val state = transitLine ?: return
+        if (state.mine == null || state.trip == null) return
+        transitLine = state.copy(showFull = full, selectedStopId = null)
+        val path = transitLine?.shownTrip?.path.orEmpty()
+        if (path.size >= 2) frame(path, bottomFraction = 0.62f, top = 180)
+        mapTick++
+    }
+
+    fun closeTransitLine() {
+        val back = transitLine?.previousCamera
+        transitLineJob?.cancel()
+        transitLineJob = null
+        transitLine = null
+        if (back != null) map?.let { m -> MapCam.animate(m, CameraPosition.Builder(back).build(), ms = 400) }
+        mapTick++
+    }
+
+    /** From a full-line stop to its real departure board, with the provider stop id preserved. */
+    fun openStopDepartures(stop: TransitStop) {
+        val id = stop.id ?: return
+        val lat = stop.lat ?: return
+        val lng = stop.lng ?: return
+        closeTransitLine()
+        pendingPlanJob?.cancel()
+        pendingPlanJob = null
+        pendingPlanIntent = null
+        directions = null
+        showSteps = false
+        browseFollowing = false
+        browseLook = MapLook.NORTH
+        selected = Place(
+            id = "transit:$id",
+            name = stop.name,
+            location = LatLng(lat, lng),
+            source = "transitous",
+            category = "transit",
+            address = stop.platform?.let { "Platform $it" },
+        )
+        detent = SheetDetent.HALF
+        map?.let { m ->
+            MapCam.animate(m, CameraPosition.Builder(m.cameraPosition).target(LatLng(lat, lng))
+                .zoom(maxOf(m.cameraPosition.zoom, 16.0)).tilt(0.0).bearing(0.0).build(), ms = 400)
+        }
+        mapTick++
+    }
+
     /** Explicit "show the whole plan" after the user has looked around. */
-    fun fitPlannedRoute() {
-        if (directions == null) return
+    fun fitPlannedRoute() {        if (directions == null) return
         plannerFitAllowed = true
         frameRoute()
     }
@@ -921,6 +1012,7 @@ class AppModel {
         val d = directions ?: return
         val route = d.route ?: return
         if (d.previewOnly) return
+        closeTransitLine()
         cancelPendingRecenter()
         if (!d.transit) lastMode = d.mode
         endCruise()
@@ -1062,9 +1154,9 @@ class AppModel {
         if (line.size < 2) return
         val cum = Geo.cumulative(line)
         val total = cum.last()
-        // The provider's alongMeters should be the junction itself. If its location projects onto a
-        // different part of the current geometry (a reroute with the same ends), trust the geometry.
-        val projected = Geo.project(m.location, line, cum)
+        // The provider's alongMeters is the junction's kilometrage. If its location projects onto a
+        // different part of a self-crossing or parallel geometry, prefer the local branch only.
+        val projected = Geo.projectNear(m.location, line, cum, m.alongMeters, 90.0)
         val anchor = (if (projected.offset <= 35.0) projected.along else m.alongMeters).coerceIn(0.0, total)
         // Roundabout: keep the entry, the circulating part and the requested exit in one frame.
         val exit = if (m.type == ManeuverType.ROUNDABOUT && m.leavesRoundabout.not()) {
@@ -1078,15 +1170,28 @@ class AppModel {
         val piece = Geo.slice(line, max(0.0, anchor - 90.0), after, cum)
         if (piece.size >= 2) {
             // The real header and the animated sheet decide the free map area: no fixed 210/0.5 guess.
+            // A manual preview pan was already handled: this is only the automatic/manual-recentre path.
             frame(piece, top = (navHeaderHeightDp + 12f).toInt(),
                 bottom = (navPanelHeightDp + 62f).toInt())
         }
     }
 
+    /** The same local junction anchor for the camera and the highlighted line, never a parallel branch. */
+    private fun previewAnchor(n: Navigator, index: Int): Pair<Double, LatLng>? {
+        val m = n.route.maneuvers.getOrNull(index) ?: return null
+        val line = n.route.polyline
+        if (line.size < 2) return null
+        val cum = Geo.cumulative(line)
+        val total = cum.last()
+        val projected = Geo.projectNear(m.location, line, cum, m.alongMeters, 90.0)
+        val along = (if (projected.offset <= 35.0) projected.along else m.alongMeters).coerceIn(0.0, total)
+        return along to Geo.point(line, along, cum)
+    }
+
     /** Later preview swipes after a manual pinch/rotate: move to the junction, keep the user's scale. */
     private fun panPreview(n: Navigator, index: Int) {
         val m = map ?: return
-        val point = n.route.maneuvers.getOrNull(index)?.location ?: return
+        val point = previewAnchor(n, index)?.second ?: return
         fitGeneration++
         val now = m.cameraPosition
         MapCam.animate(
@@ -1512,6 +1617,23 @@ class AppModel {
 data class MapMeasure(val a: LatLng, val b: LatLng) {
     val meters: Double get() = a.distanceTo(b)
     val id: String get() = "measure:${a.lat},${a.lng}:${b.lat},${b.lng}"
+}
+
+/** Full-line state: fallback data from the plan stays visible while the detailed service loads. */
+data class TransitLineState(
+    val tripId: String,
+    /** The full provider service, once loaded. */
+    val trip: TransitTrip? = null,
+    /** The section that belongs to the user's planned trip; kept for the "My section" toggle. */
+    val mine: TransitTrip? = null,
+    val showFull: Boolean = true,
+    val loading: Boolean = true,
+    val error: String? = null,
+    val selectedStopId: String? = null,
+    /** Camera to return to when the non-modal detail panel closes. */
+    val previousCamera: CameraPosition? = null,
+) {
+    val shownTrip: TransitTrip? get() = if (showFull) trip ?: mine else mine ?: trip
 }
 
 /** Street View asked for from a place: where, and what to call it. */
