@@ -16,11 +16,11 @@ Status in this fork after the navigation work. **Nova** is the original catalogu
 | 03 | Motorway & signboards | Č | Č | Road shields from instructions; Valhalla `sign`/exit numbers not fully mapped to structured shields. |
 | 04 | Lane guidance incl. straight | Č | I | Valhalla lanes with active/valid separated; OSRM valid-only fallback. |
 | 05 | Radar, signals & rail crossing | Č | I | Apple camera pins reuse the OSM/Waze store; live Overpass sample confirmed outside the app. |
-| 06 | Congestion & faster route | Č | Č | Google traffic/faster offer kept; Valhalla has no live traffic spans. |
+| 06 | Congestion & faster route | Č | Č | Google traffic/faster offer kept; comparable remaining-ETA alternatives with a 15 s band are offered for all modes; Valhalla has no live traffic spans. |
 | 07 | Active waypoints / stops | I | F | Add/remove stops and reroute. |
 | 08 | Free Drive | I | F | Kite `Cruise` mode. |
 | 09 | Arrival & parking | Č | F | Arrived card and save-parking action. |
-| 10 | Maneuver preview | I | I | Swipe preview with junction camera and boundary rules. |
+| 10 | Maneuver preview | I | I | Swipe preview with measured header/sheet camera fit, roundabout entry–exit and stale-fit generation. |
 | 11 | Transit search & alternatives | I | F | Transitous trips. |
 | 12 | Full transit journey timeline | I | F | Trip sheet/legs. |
 | 13 | Walk to transit stop | I | F | Transit trip legs and walking route. |
@@ -53,7 +53,7 @@ Status in this fork after the navigation work. **Nova** is the original catalogu
 | 40 | Apple Look Around | I | Č | Kite has a panorama/Street View surface; Apple Look Around coverage not re-verified. |
 | 41 | Main Settings (R07) | I | F | Aurora settings. |
 | 42 | Theme & appearance | I | F | System/light/dark. |
-| 43 | Map style & layers | I | F | Layers sheet; Waze no longer hidden by open-data. |
+| 43 | Map style & layers | I | F | Layers sheet; Waze no longer hidden by open-data; Apple Places/Google Places passive-place preference with an explicit Google-layer block. |
 | 44 | Data providers | I | I | Route provider Automatic/Valhalla/OSRM with visible source. |
 | 45 | Driving preferences | I | F | Avoid tolls/highways, clean air, zoom. |
 | 46 | Walking & cycling settings | Č | Č | Mode defaults; no new walking/cycling-specific dataset. |
@@ -87,7 +87,7 @@ Status in this fork after the navigation work. **Nova** is the original catalogu
 | 74 | Location permission flow | I | I | Denied/reduced/system-off/waiting/hardware failure; one-shot pending plan. |
 | 75 | Map & search loading skeletons | I | F | Existing loading states. |
 | 76 | Offline mode | I | F | Cached style and offline messages; map tiles still require download. |
-| 77 | Lost / inaccurate GPS | I | F | `gpsLost`, estimating, hardware error and rejected route fixes. |
+| 77 | Lost / inaccurate GPS | I | F | `gpsLost`, estimating, hardware error and rejected route fixes; impossible jumps and one-off degraded drifts are filtered without rejecting the opposite pavement. |
 | 78 | Route recalculation | I | F | Navigator reroute, transactional route adoption. |
 | 79 | Provider / route failure | I | I | Valhalla explicit failure + Automatic fallback source visible. |
 | 80 | Trip completion & summary | I | F | Arrived card and end-trip summary. |

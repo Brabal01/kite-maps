@@ -4,6 +4,113 @@ Branch: `feature/aurora-ios` · Baseline `61e0817e1befc0526e5bfa39094752345fd298
 
 This report separates **implemented**, **verified automatically**, **verified against a live source**, and **still unverified on a physical iPhone**. Nothing below claims a device test that was not run.
 
+## 0. Second field-test batch (after `c4a98cd`)
+
+Work commits: `f66e928` (Apple line, native puck, viewport feeds, places preference), `f8f192d` (alternative-route decision, GPS filter), `d232b42` (trip sheet, preview fit, slow-mode zoom). Fast run `47844984604` was started for `d232b42`; its final state is recorded in §11.
+
+### 0.1 Line roles measured from the source
+
+Apple widths are MapKit points; MapLibre widths are style pixels. They are deliberately not copied 1:1.
+
+| Role | Apple colour / alpha | Apple width | Casing | MapLibre reference |
+|---|---|---|---|---|
+| Active route (walk, bike, drive) | `#0055FF` / 1.0, day and night | 6.2 pt navigating, 5.8 pt preview | 1 pt each side, round joins/caps | `#0055FF`, 12 px navigating / 10 px preview |
+| Driven part | `#64748B` / 0.45 | 4.6 pt | none | `#64748B`, 10 px, 0.5 opacity |
+| Route alternative | `#8B97AD` light, `#64748B` dark / 0.72 | 4.8 pt | none | `#8391A5` fill, 6 px |
+| Traffic span | amber / red by level / 0.95 | 5.2 pt | none | 10 px by level |
+| Previewed maneuver | `#009FF5` / 0.95 | 8.6 pt | 1 pt each side | turn arrow + selected junction pin |
+| Optional faster geometry | `#64748B` / 0.55, dashed | 4.8 pt | none | grey alternative layer |
+| Transit walk leg | `#64748B` / 0.85, dashed | 4.5 pt | none | dashed walk leg |
+| Transit ride leg | provider colour / 1.0 | 6.5 pt | none | provider colour |
+
+The Apple renderer draws the casing once before `super.draw`, divides the casing width by `zoomScale` (map points), and draws the core once. A style-only change now rebuilds the overlay because the comparison includes colour, alpha, width, dash, alternative, casing and route index, not only the geometry revision. `170 m` (field photo) looked wide because the old core was 8.5 pt with a 3 pt casing; the new target is 6.2 pt with 1 pt per side. The cyan look came from `#00A8FF` in dark mode and the MapLibre `#009FF5 → #0055FF` gradient; both are now solid `#0055FF`.
+
+### 0.2 Puck, map matching and prediction
+
+Four values are now separable in the source:
+
+1. **Last accepted GPS fix** — `LocationService.last`, after `GpsFilter` (teleports and one-off degraded drifts rejected; an opposite pavement is not rejected).
+2. **Map-matched progress** — `RouteTracker.Progress.snapped/alongMeters` from the current route geometry only.
+3. **Displayed puck coordinate** — `NavGlide.shownCoord`, or `shownAlong` when the fix is within 40 m of the route.
+4. **Screen projection** — Apple now draws its **native annotation at that coordinate** and Compose no longer draws a second fixed-anchor arrow on the Apple renderer. MapLibre keeps the Compose arrow at the padded anchor.
+
+Source-derived cause of the reported “~100 m ahead” symptom: at the field walking zoom, the Apple follow camera shift `(topPad - bottomPad) / 2 = 195 pt` is roughly 100 m at that scale. The old build also drew a Compose arrow at a theoretical 70% anchor while the camera target had its own offset, so the arrow and the mapped road could represent different points. The old `NavGlide` also kept its cumulative table when a reroute had the same endpoints and point count. Fixes:
+
+- One native Apple puck at the real projected coordinate; one MapLibre arrow, never both.
+- `NavGlide` keys its line by `Geo.revision`, not only endpoints/count.
+- Prediction is capped at 1.2 s, is zero at a standstill, with a stale fix (>1.5 s) or accuracy >35 m, and a walker only predicts with a known course.
+- The follow-camera anchor uses the pitch-projected offset (`/ sin(pitch)`), not a flat guess.
+- Fit is voided on a user gesture, viewport change, preview end or a newer fit (`fitGeneration`); a switched renderer stores the real fix as `lastCamera`, not the padded camera target.
+
+This is a **source-level cause and deterministic regression**, not a MapKit measurement: no macOS/Xcode or MapKit runtime exists on this Windows host. Device confirmation of the exact screen point is pending.
+
+### 0.3 Bottom sheet
+
+- The navigation sheet has a real collapsed height of 84 pt plus the bottom safe area: handle + time/distance/arrival row. The former ✕/End action is no longer in the collapsed row.
+- Dragging updates height continuously from the finger delta, with a velocity settle. **End trip** exists only inside the expanded sheet (and the system Back handler). A downward swipe only collapses; it can never end guidance.
+- The right rail and the Re-centre/Back CTA are siblings of the sheet in one `BoxWithConstraints`, lifted by the animated sheet height (`sheet + navigation bar + 10 pt`). When the sheet occupies more than 40% of the screen, the rail keeps Layers and the secondary 2D/3D and voice actions move into the sheet's action grid; the speed badge hides to protect the next instruction.
+- Bottom insets are applied once (panel `navigationBarsPadding`; the outer navigation column uses `statusBarsPadding`). The Waze card reads the measured panel height and no longer adds a second bottom inset.
+- The browse/planning sheet also owns its bottom safe area now; the right rail is positioned from the full sheet height instead of subtracting the navigation bar a second time.
+
+### 0.4 Preview
+
+- The preview fit takes the provider’s `alongMeters`, but if the maneuver’s `location` projects more than 35 m away from that point on the current geometry, it uses the geometric projection. A roundabout includes the entry, circulating part and the matching exit.
+- Padding comes from the measured top banner height and the live animated sheet height plus the CTA, not fixed `210`/`0.5`.
+- Async fits carry a generation and route/follow ownership; a stale animation is dropped after a quick swipe, route change, rotation or manual gesture.
+- The preview bar uses 44 pt icon actions (Previous, Next, Recentre) instead of squeezed text; the single clear return is the CTA **Back to navigation**. This removes the broken “Ba ck” and the two competing return paths from photo 3.
+- Manual pan/zoom survives later swipes; returning to follow restores the live camera. The accepted route, progress, ETA and voice are untouched.
+
+### 0.5 Adaptive zoom
+
+`NavZoom` now has mode-aware profiles:
+
+- Walking: continuous context 230–250 m, detail 34 m; blends from 150 m to 25 m. At 230/150/70/25 m the target is context → ~235 → ~93 → 34 m across.
+- Cycling: context ~420–580 m, detail 70 m, blend from 230 m to 30 m.
+- Driving: existing adaptive logic, with the roundabout cap blended over 500→340 m so the 340 m boundary no longer snaps the camera.
+
+`NavGlide` limits zoom speed (90/180/450 m/s by mode) and `MapCam.zoomFor` uses the real map width. Manual pinch, preview, overview and two-finger measurement remain outside follow automation. Tests cover progression, continuity, cycling context, short successive turns, an oscillating fix and a driving roundabout.
+
+### 0.6 Radars and Waze
+
+- Apple and MapLibre read the same `KiteMap.cameraItems()` / `browseAlerts()` store; no second Overpass request.
+- Viewport filtering happens **before** the 400/40 caps, with an 8% edge margin, then nearest-to-camera ordering. A relevant in-view object cannot be pushed out by unrelated older objects.
+- The viewport feed is refreshed on meaningful camera movement (450 m / 3 s) as well as debounced idle, so continuous `NavGlide` follow no longer starves it. Debug builds log only counts and stable ids (`KiteFeed`).
+- Apple annotations are reconciled by stable id and a per-pin style signature; changing one pin no longer removes and re-adds every annotation, so a tap and its detail survive a config/data refresh.
+- Waze live availability is unchanged: this fork has no Waze for Cities read feed or public authorized Waze feed. The deterministic display/filter/detail paths are fixed; no live Waze data is claimed. In browse with a planned route open, viewport alerts are now included (previously they were dropped).
+
+### 0.7 Alternatives
+
+The comparable decision lives in `FasterRoutes` (core, tested):
+
+- Reference = **remaining** active-route ETA in the same traffic model; never the original total.
+- Candidate = fresh fix, remaining stops in order, same destination/mode, avoid flags and heading where supported, provider already allowed for that mode/area.
+- `BAND = 15 s`: exact equality → “Another route · same speed”; within ±15 s → “about the same speed”; slower than −15 s → hidden; faster than +15 s → saving shown.
+- Divergence must be at least 12% of sampled candidate points and reach 55 m from the current corridor; a snap shift or identical geometry is rejected.
+- The card expires after 20 s and only dismisses; **Use it** is the only adoption path. There is no automatic takeover and no 5 km minimum.
+- Cooldowns: drive 240 s, bike 360 s, walk 600 s. A rejected signature is not offered again immediately. A reroute/timeout/network/stale id leaves the active route running.
+- Optional geometry is drawn dashed and muted in both renderers, distinct from the cyan preview.
+
+### 0.8 Places on the map
+
+- New persistent `Settings → Map → Places on the map`: **Apple Places / Google Places**, default Apple Places.
+- Apple standard and hybrid configurations receive `pointOfInterestFilter` from the snapshot; the selection does not touch search, saved places, route pins, radars or Waze.
+- This target does **not** link the official Google Places UI Kit map layer. `googlePlacesMapLayerAvailable` checks both the configured key and the `GMSPlacesClient` class; it is false here. Selecting Google therefore keeps Apple’s real places, saves the preference for later, and shows the exact missing capability. No original markers are relabelled and no empty map is shown.
+- MapLibre always shows its own OpenStreetMap places; the Settings footer says so. Google search is unchanged.
+
+### 0.9 Measured per-renderer matrix (source and automated)
+
+| Test | Apple | MapLibre | Method / blocker |
+|---|---|---|---|
+| #1 colour/thickness | `#0055FF`, 6.2 pt + 1 pt casing; overlay style signature; compile | `#0055FF` solid 10/12 px; compile | source table above; MapKit pixels need iPhone |
+| #2 preview | measured header/panel fit, roundabout entry–exit, generation | same AppModel fit with real viewport | compile; swipe animation needs iPhone |
+| #3 bottom sheet | continuous drag, safe area, rail lift, no end on swipe | same Compose sheet | compile; ten-drag video needs iPhone |
+| #4 puck/GPS | native annotation at real coordinate, pitch-corrected camera, GpsFilter | Compose arrow at padded anchor, same fix | tests `GpsFilterTests`; screen comparison needs iPhone |
+| #5 feeds | shared store, viewport filter, stable-id annotation | existing store/renderer | compile; live city sample needs iPhone/public feed |
+| #7 autozoom | mode profile + glide caps | same profile, real width | `NavZoomTests`; 230/150/70/25 m needs iPhone |
+| #8 alternatives | same `FasterRoutes` state; dashed optional geometry | same state and layer | `FasterRoutesTests`; card needs iPhone |
+| #9 Places | persistent preference; Apple POI filter; Google layer unavailable | OSM places unaffected | compile + platform capability check; Google map layer blocked |
+
+
 ## 1. Route line from preview to navigation (P0)
 
 **Root cause found in the source.** `AppleMapHost.updatePolylines` compared `id + pointCount + color + width + dashed`. A re-route or the active-route slice can keep all of those while the road changes. The same function removed *every* overlay on any change, so a MapKit configuration change or a single GPS tick could wipe the line wholesale.
@@ -76,26 +183,35 @@ This report separates **implemented**, **verified automatically**, **verified ag
 
 | Check | Where | Result |
 |---|---|---|
-| `:core:jvmTest` (incl. new revision/Valhalla tests) | local Windows, JDK 17 | PASSED |
+| `:core:jvmTest` (199 tests incl. revision, Valhalla, GPS filter, faster-route, NavZoom) | local Windows, Temurin JDK 17 | PASSED, 0 failures |
 | `:shared:compileCommonMainKotlinMetadata` | local Windows | PASSED |
 | `:shared:compileKotlinIosSimulatorArm64` | local Windows | PASSED (compile only) |
-| Apple Xcode Release arm64 build, codesign, IPA package | GitHub Actions Fast | see final run |
+| Apple Xcode Release arm64 build, codesign, IPA package | GitHub Actions Fast | see §11 |
 | Android APK build | GitHub Actions | correctly **skipped** for this branch |
 | Physical iPhone test | device | NOT RUN by the agent |
 
 ## 9. Still manual / blocked
 
-- Physical iPhone: free-look feel, exact camera padding, MapKit overlay visuals, two-finger Apple gesture, swipe preview camera, real radar sample and real Valhalla lanes on a known drive.
-- Waze live data: no authorized partner feed in this fork; do not treat the Waze opt-in as a guaranteed live feed.
+- Physical iPhone: exact MapKit pixels, line width at walking zoom, native puck on screen, sheet velocity, preview junction in the free viewport, adaptive zoom series and the alternative card. The local host is Windows and has no MapKit/Xcode runtime.
+- Waze live data: this fork has no Waze for Cities read feed or public authorized Waze feed. The deterministic display/filter/detail paths are fixed; no live Waze data is claimed.
+- Google Places map layer: Google search works with the configured web key, but a persistent map layer needs the official Places UI Kit SDK linked and Google Cloud map-layer authorization. `GMSPlacesClient` is not linked in this target, so `googlePlacesMapLayerAvailable` is false. The preference is saved, Apple's real places stay visible, and the Settings page states the exact missing capability. No fake Google layer is shown.
 - CarPlay and new widgets: not added (entitlement / scope).
-- Google Places UI Kit: only configured when `GOOGLE_PLACES_API_KEY` exists; the build stamp reports whether it was present.
 
-## 10. Five-minute iPhone checklist
+## 10. iPhone 14 test sequence (the eight acceptance rows)
 
-1. Fresh install, deny location, plan A→B: **Set start manually** plans without GPS; open Settings from the card and grant precise location; the plan completes from the real GPS, never from the London camera.
-2. Preview a route: blue line and both ends; tap **Start**; pan up/down, pinch, rotate. The map must stay under your finger; **Re-centre** brings the arrow back once; the line and TTS continue.
-3. While driving, swipe the top banner left twice and right once. Each swipe changes the shown instruction and junction; the live arrow and voice continue; **Back to navigation** returns to the live view.
-4. In browse, hold two fingers still on two places. A/B and the air distance appear and stay after lifting; pinch still zooms; **Change B** arms a second tap; **End measurement** clears it.
-5. Layers: zoom to a city, enable speed cameras, confirm symbols and OpenStreetMap source; mute audio and confirm the layer stays. Open a Waze pin during navigation and close the card without losing guidance.
-6. Settings → Driving → Route provider = Valhalla; plan a route with a known motorway junction. Check the route card says Valhalla, lanes keep left-to-right order, the active lane is strongest, and a roundabout shows the exit number in its icon. Switch to Automatic and confirm the source label if it falls back.
+1. **Walk, Apple** — install the Fast IPA, open the Olomouc walking route from photos 1–2, start guidance, walk 100 m, stop for 10 s, then walk on. The line is saturated blue, about 6 pt core with a hairline edge; the arrow sits on the mapped path, not a parallel street, and does not keep advancing while standing. Pan/rotate, then recentre once.
+2. **Walk, MapLibre** — switch engine mid-route. The same fixed sequence shows the same geographical puck point and a solid blue line; no duplicate arrow, no line flicker. Repeat the 2D/3D button.
+3. **Trip sheet** — pull fully down ten times, slowly up, interrupt with a second gesture, scroll the expanded actions, rotate, use large text. The panel reaches the bottom safe area, the right rail and CTA follow its top edge, and only the expanded sheet can end the trip.
+4. **Preview** — swipe the banner left/right several times quickly, pan and pinch during a preview, press Recentre preview, then Back to navigation. The shown text and highlighted junction stay in sync; the junction remains inside the free map under the banners and above the sheet; old animations never win.
+5. **Auto zoom** — on the same walk observe roughly 230, 150, 70 and 25 m to the turn; the view narrows continuously and the turn stays readable. Pinch manually; the scale survives until follow/recentre. Repeat by bike and on a roundabout drive.
+6. **Radars / Waze** — zoom to the city, toggle layers, switch Apple ↔ MapLibre ↔ Apple, then follow and preview. Radar/Waze pins match the same viewport; tap a radar and a Waze pin; a valid detail survives a style refresh. Live Waze may be absent because no authorized feed is configured.
+7. **Alternative** — drive or walk a route where the provider returns a real branch. The card offers same/about-same/faster with a real saving, hides a slower or duplicate candidate, never takes it automatically, and the active route continues after Stay on route, expiry or network error. Both maps show the optional geometry muted and dashed.
+8. **Places** — Settings → Map → Places on the map: Apple → Google → Apple; restart; switch renderer during navigation. Apple POIs follow the Apple selection, MapLibre keeps OSM places, and Google search still returns its original results. Google map layer must show the explicit unavailable explanation, never Apple markers under a Google label.
+
+Regression: plan “My location → place” after a clean start, walk, look around, return; keep two-finger measurement active without cancelling the pinch; check Valhalla provider geometry, native lanes with active lane, roundabout exit number, voice and no car lanes in walking guidance.
+
+## 11. Fast artifact status
+
+- Validation run: `47844984604` for code commit `d232b426700f335a695cf8c2c713ce16ec7b5156` — queued when this report was written; runner label `xcode-27` has not picked it up yet.
+- Final artifact: pending. Do not treat this report as a passed TestFlight/device build until the run completes and the IPA exists for the exact SHA.
 

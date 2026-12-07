@@ -10,5 +10,12 @@
 | done | two-finger measurement (Apple native, MapLibre observer) + sequential menu | compile | both renderers on iPhone |
 | done | Valhalla provider, lanes, roundabout count, source label | core tests; live `/route` smoke 3.9.3 | real junction on iPhone |
 | done | Android APK trigger filtered for iOS branches | Actions run 47782523226 skipped | keep |
-| pending | final Fast IPA for the second batch | new Fast run | collect artifact link + SHA-256 |
-| pending | physical iPhone checks | manual checklist | run checklist |
+| done | solid Apple route, style signature, native puck, viewport feeds | `d232b42`, common/iOS compile | device visual |
+| done | fully collapsed navigation sheet + measured header/panel camera padding | common/iOS compile | drag/video on iPhone |
+| done | preview anchor geometry and stale-fit generation | common/iOS compile | swipes on iPhone |
+| done | walking/cycling NavZoom profile | `NavZoomTests` | 230/150/70/25 m on iPhone |
+| done | explicit alternatives with 15 s band and no auto-take | `FasterRoutesTests` | drive + walk card |
+| done | GPS outlier filter | `GpsFilterTests` | stop/go and parallel street |
+| done | Apple Places / Google Places preference | compile; Google map layer correctly unavailable | restart + renderer switch |
+| pending | final Fast IPA for this batch | Fast run `47844984604` | collect artifact link + SHA |
+| pending | physical iPhone checks | manual checklist in `AURORA_KITE_NAV_REPORT.md` | run checklist |

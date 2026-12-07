@@ -171,6 +171,19 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             model.navPanelHeightDp = (sheet + navInset + 8.dp).value
         }
         LaunchedEffect(confirmEnd, offer?.untilMillis) { if (confirmEnd || offer != null) expanded = true }
+        // One camera-anchor update after the sheet settles, never one per drag frame.
+        LaunchedEffect(expanded, sheet) {
+            if (dragging) return@LaunchedEffect
+            delay(250)
+            if (!dragging) model.glide.bottomInsetDp = (sheet + navInset + 8.dp).value
+        }
+        // After the sheet settles, keep the previewed junction inside the remaining map. A manual
+        // preview pan is the user's intent and is never pulled back.
+        LaunchedEffect(sheet, expanded) {
+            if (!previewing || model.previewManual) return@LaunchedEffect
+            delay(350)
+            if (!dragging) model.recenterPreview()
+        }
         fun dragBy(delta: Float) {
             dragging = true
             dragPx = (dragPx - delta).coerceIn(0f, expandedPx - collapsedPx)
@@ -187,7 +200,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             val puck = remember(dark) { MapIcons.puck(dark) }
             val density = LocalDensity.current
             Box(Modifier.fillMaxWidth().offset {
-                IntOffset(0, with(density) { (NavGlide.carY(h.value, model.glide.carNorth).dp - 38.dp).roundToPx() })
+                IntOffset(0, with(density) { (NavGlide.carY(h.value, model.glide.carNorth, model.glide.bottomInsetDp).dp - 38.dp).roundToPx() })
             }, contentAlignment = Alignment.TopCenter) {
                 Image(puck, null, Modifier.size(76.dp).graphicsLayer {
                     scaleY = model.glide.carSquash

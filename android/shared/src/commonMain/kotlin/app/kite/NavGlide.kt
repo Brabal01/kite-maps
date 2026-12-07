@@ -27,6 +27,8 @@ class NavGlide {
     var heightDp = 800f
     /** The map's real width in dp: MapLibre zoom is scale-dependent, so 400 is only the fallback. */
     var widthDp = 400f
+    /** Visible bottom cover (trip sheet + safe area) in dp, updated after the sheet settles. */
+    var bottomInsetDp = 170f
     /**
      * True while the camera follows the car: the car then always sits at the same spot on screen,
      * so the navigation screen draws it there itself (steady, never fading) instead of the map.
@@ -41,10 +43,13 @@ class NavGlide {
         /** Where the car sits on screen while following: 70% of the way down. */
         const val TOP_FRACTION = 0.7f
         const val BOTTOM_INSET = 170f
-        fun topInset(height: Float): Float =
-            if (height < 500) max(0f, min(height * TOP_FRACTION, height - BOTTOM_INSET - 100)) else height * TOP_FRACTION
+        fun topInset(height: Float, bottom: Float = BOTTOM_INSET): Float =
+            min(height * TOP_FRACTION, max(0f, height - bottom - 60f)).let {
+                if (height < 500) max(0f, min(it, height - bottom - 100)) else it
+            }
         /** The car's height on a screen [height] dp tall, for things drawn next to it. */
-        fun carY(height: Float, north: Float = 0f): Float = (topInset(height) * (1 - north) + height - BOTTOM_INSET) / 2
+        fun carY(height: Float, north: Float = 0f, bottom: Float = BOTTOM_INSET): Float =
+            (topInset(height, bottom) * (1 - north) + height - bottom) / 2
         const val PUCK = "vela-puck"
     }
 
@@ -264,7 +269,7 @@ class NavGlide {
             val zoom = MapCam.zoomFor(shownAcross, coordNow.lat, widthDp) + 0.35
             m.moveCamera(CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder().target(coordNow).zoom(zoom).tilt(shownPitch).bearing(heading)
-                    .padding(0.0, topInset(heightDp) * (1 - northBlend), 0.0, BOTTOM_INSET.toDouble()).build()))
+                    .padding(0.0, topInset(heightDp, bottomInsetDp) * (1 - northBlend), 0.0, bottomInsetDp.toDouble()).build()))
         }
     }
 
