@@ -347,6 +347,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.routeReports
             model.kiteMap?.cameraVersion
             model.kiteMap?.wazeVersion
+            model.kiteMap?.signalVersion
             model.measure
             model.measureFirst
             s.traffic

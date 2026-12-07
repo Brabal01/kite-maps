@@ -116,7 +116,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var aircraftNear by mutableStateOf<AircraftNear?>(null); private set
     var averageCheck by mutableStateOf<AverageCheck?>(null); private set
     /** Traffic lights on the route, one per junction, drawn on the map like Waze. */
-    var routeSignals by mutableStateOf<List<LatLng>>(emptyList()); private set
+    var routeSignals by mutableStateOf<List<RoadSignal>>(emptyList()); private set
     /** Stops still ahead, in trip order; each is dropped once reached. */
     var stops by mutableStateOf(stops0); private set
     /** Drivers' reports from Waze's app servers, asked every 90 seconds. */

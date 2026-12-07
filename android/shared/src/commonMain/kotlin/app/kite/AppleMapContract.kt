@@ -38,6 +38,23 @@ data class MapPinItem(
     val selected: Boolean,
 )
 
+/**
+ * One symbol from the typed signal set. Apple keeps these in their own annotation dictionary, so a
+ * Places switch, a camera refresh or a new search cannot remove or repaint them by accident.
+ */
+data class MapSignalItem(
+    val id: String,
+    val lat: Double,
+    val lng: Double,
+    /** Stable kind string: signal-traffic, signal-level-crossing, signal-railway-crossing, signal-railway. */
+    val kind: String,
+    val title: String,
+    val subtitle: String,
+    val colorHex: Long,
+    val priority: Int,
+    val revision: Long,
+)
+
 /** Narrow polyline descriptor for routes, alternatives and transit legs. */
 data class MapPolylineItem(
     val id: String,
@@ -67,6 +84,7 @@ private class RouteGeometry(val routeId: String, val count: Int, val cum: Double
 private var geometryCache: RouteGeometry? = null
 private var lastFeedLog: String? = null
 private var lastRouteLog: String? = null
+private var lastSignalLog: String? = null
 
 private fun inside(b: LatLngBounds?, p: LatLng, margin: Double = 0.08): Boolean {
     if (b == null) return true
@@ -103,7 +121,9 @@ data class MapRenderSnapshot(
     val navigating: Boolean,
     val polylines: List<MapPolylineItem>,
     val pins: List<MapPinItem>,
-    /** Identity of the complete route-signal set, independent of count and first point. */
+    /** Typed road/rail signals, kept apart from ordinary pins so their lifecycle is independent. */
+    val signals: List<MapSignalItem> = emptyList(),
+    /** Identity of the complete rendered signal set, independent of count and first point. */
     val signalsRevision: Long = 0L,
 )
 
@@ -115,6 +135,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     val navigating = nav != null
     val polylines = mutableListOf<MapPolylineItem>()
     val pins = mutableListOf<MapPinItem>()
+    val signalItems = mutableListOf<MapSignalItem>()
     var signalsRevision = 0L
 
     // Aurora blue is the committed route core in both themes. The lighter #009FF5 stays reserved
@@ -458,30 +479,40 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
     }
 
-    // 8. Route traffic lights from the same Navigator.routeSignals source MapLibre draws.
-    if (navigating && nav != null && cameraZoom >= 14.0 && nav.routeSignals.isNotEmpty()) {
-        val lights = nav.routeSignals.filter { inside(viewport, it) }.take(80)
-        signalsRevision = RouteSignals.revision(lights)
-        val puck = model.glide.displayedCoord
-        val nextTurn = nav.nextManeuver?.location
-        val occupied = pins.filter {
-            it.kind == "camera-speed" || it.kind == "camera-plate" || it.kind == "waze" || it.kind == "preview"
-        }
-        for (p in lights) {
-            if (puck != null && p.distanceTo(puck) < 16.0) continue
-            if (nextTurn != null && p.distanceTo(nextTurn) < 20.0) continue
-            if (occupied.any { LatLng(it.lat, it.lng).distanceTo(p) < 16.0 }) continue
-            pins += MapPinItem(
-                id = RouteSignals.id(p),
-                lat = p.lat,
-                lng = p.lng,
-                title = "Traffic lights",
-                subtitle = "OpenStreetMap",
-                kind = "signal",
-                colorHex = 0xF59E0BL,
-                selected = false,
-            )
-        }
+    // 8. Typed road/rail signals from one shared set: route signals plus the viewport store.
+    // Both renderers call Signals.selection with the same inputs, so the same context shows the
+    // same points. The viewport filter runs inside selection before the cap.
+    val signalBounds = viewport?.let {
+        SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
+    }
+    val signalSelection = Signals.selection(
+        route = nav?.routeSignals.orEmpty(),
+        viewport = model.kiteMap?.knownSignals().orEmpty(),
+        bounds = signalBounds,
+        zoom = cameraZoom,
+        center = center,
+    )
+    val puck = model.glide.displayedCoord
+    val nextTurn = nav?.nextManeuver?.location
+    val occupied = pins.filter {
+        it.kind == "camera-speed" || it.kind == "camera-plate" || it.kind == "waze" || it.kind == "preview"
+    }
+    // The puck and the next maneuver keep the highest priority: a signal never covers them.
+    val shownSignals = Signals.withoutNavigationOverlap(signalSelection.signals, puck, nextTurn)
+        .filter { s -> occupied.none { LatLng(it.lat, it.lng).distanceTo(s.location) < 16.0 } }
+    signalsRevision = Signals.revision(shownSignals)
+    shownSignals.forEach { s ->
+        signalItems += MapSignalItem(
+            id = s.id,
+            lat = s.location.lat,
+            lng = s.location.lng,
+            kind = s.kind.icon,
+            title = s.title,
+            subtitle = s.subtitle,
+            colorHex = s.kind.colorHex,
+            priority = s.kind.priority,
+            revision = s.revision,
+        )
     }
 
     // 9. Two-point distance measurement (browse only): its own overlay and ids, never a route.
@@ -528,6 +559,16 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             klog("KiteRoute", "apple lines=${polylines.size} active=${active != null} " +
                 "points=${active?.coords?.size ?: 0} revision=${active?.revision ?: 0L} navigating=$navigating")
         }
+        val kinds = shownSignals.groupingBy { it.kind.key }.eachCount().entries.sortedBy { it.key }
+            .joinToString(",") { "${it.key}=${it.value}" }
+        val sig = "${signalSelection.total}/${signalSelection.inViewport}/${shownSignals.size}/${signalsRevision}/$kinds/${cameraZoom >= Signals.MIN_ZOOM}"
+        if (sig != lastSignalLog) {
+            lastSignalLog = sig
+            klog("KiteSignal", "apple total=${signalSelection.total} viewport=${signalSelection.inViewport} " +
+                "shown=${shownSignals.size} revision=$signalsRevision zoom=${fmt("%.1f", cameraZoom)} " +
+                "route=${nav?.routeSignals?.size ?: 0} cache=${model.kiteMap?.knownSignals()?.size ?: 0} " +
+                "kinds=$kinds source=osm")
+        }
     }
     return MapRenderSnapshot(
         dark = dark,
@@ -544,6 +585,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         navigating = navigating,
         polylines = polylines,
         pins = pins,
+        signals = signalItems,
         signalsRevision = signalsRevision,
     )
 }

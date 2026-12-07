@@ -74,9 +74,11 @@ object Overpass {
     /** A mapped road with a posted limit (OSM `maxspeed`), in km/h, and its shape. */
     data class LimitWay(val id: Long = 0, val kmh: Double?, val line: List<LatLng>)
 
-    data class SignalNode(val id: Long, val at: LatLng)
+    data class SignalNode(val id: Long, val at: LatLng, val kind: RoadSignalKind = RoadSignalKind.TRAFFIC_SIGNALS)
 
-    data class AlongRoute(val cameras: List<RoadCamera>, val ways: List<LimitWay>, val zones: List<AverageSpeedZone>, val signals: List<LatLng>)
+    data class Roadside(val cameras: List<RoadCamera>, val signals: List<SignalNode>)
+
+    data class AlongRoute(val cameras: List<RoadCamera>, val ways: List<LimitWay>, val zones: List<AverageSpeedZone>, val signals: List<RoadSignal>)
 
     /** Cameras in a box. Null when every mirror failed, so the caller can retry later. */
     suspend fun cameras(south: Double, west: Double, north: Double, east: Double, speed: Boolean, plate: Boolean): List<RoadCamera>? {
@@ -101,7 +103,7 @@ object Overpass {
         val cams = LinkedHashMap<Long, RoadCamera>()
         val ways = mutableListOf<LimitWay>()
         val zones = mutableListOf<AverageSpeedZone>()
-        val signals = mutableListOf<LatLng>()
+        val signals = mutableListOf<SignalNode>()
         var answered = false
         for (piece in pieces(line, 40_000.0)) {
             val data = alongQuery(piece, speed, plate, limits) ?: continue
@@ -112,7 +114,7 @@ object Overpass {
             for (c in found) cams[c.id] = c
             ways += w
             zones += averageZones(data, line)
-            signals += lights.map { it.at }
+            signals += lights
             RoadCache.shared.add(w, found, lights)
             // This stretch's answer is the whole truth about its cameras: one the map has dropped goes.
             RoadCache.shared.forgetCameras(piece, found.map { it.id }.toSet(), speed, plate)
@@ -153,10 +155,29 @@ object Overpass {
         if (plate) parts.add("node[\"surveillance:type\"=\"ALPR\"](around:150,$c);")
         if (limits) parts.add("way[\"highway\"][\"maxspeed\"](around:12,$c);")
         if (speed) parts.add("relation[\"enforcement\"=\"average_speed\"](around:200,$c);")
-        parts.add("node[\"highway\"=\"traffic_signals\"](around:50,$c);")
+        parts.addAll(signalParts("(around:50,$c)"))
         val q = "[out:json][timeout:40];(" + parts.joinToString("") + ");out body geom 8000;"
         return firstAnswer(q) { parse(it) != null }
     }
+
+    /**
+     * Cameras and mapped signals for one viewport, in one request. The caller fetches each 0.1°
+     * cell once, so the Apple and MapLibre renderers share the answer instead of asking twice.
+     */
+    suspend fun roadside(south: Double, west: Double, north: Double, east: Double, speed: Boolean, plate: Boolean, signals: Boolean): Roadside? {
+        val box = fmt("(%.5f,%.5f,%.5f,%.5f)", south, west, north, east)
+        val q = query(box, speed, plate, signals)
+        val data = firstAnswer(q) { parse(it) != null } ?: return null
+        return Roadside(parse(data).orEmpty(), parseSignalNodes(data))
+    }
+
+    /** The mapped signal clauses, shared by the route query and the viewport query. */
+    private fun signalParts(filter: String): List<String> = listOf(
+        "node[\"highway\"=\"traffic_signals\"]$filter;",
+        "node[\"railway\"=\"level_crossing\"]$filter;",
+        "node[\"railway\"=\"crossing\"]$filter;",
+        "node[\"railway\"=\"signal\"]$filter;",
+    )
 
     /**
      * Asks the mirrors one after another, but without waiting out a slow one: each next mirror is
@@ -216,28 +237,61 @@ object Overpass {
     fun parseSignalNodes(data: ByteArray): List<SignalNode> {
         val elements = Json.obj(data)?.get("elements").asMaps() ?: return emptyList()
         return elements.mapNotNull { e ->
-            if (e.tags()["highway"] != "traffic_signals") return@mapNotNull null
+            val tags = e.tags()
+            val kind = RoadSignalKind.fromTags(tags["highway"], tags["railway"]) ?: return@mapNotNull null
             val lat = e["lat"].num() ?: return@mapNotNull null
             val lon = e["lon"].num() ?: return@mapNotNull null
-            SignalNode(e["id"].long() ?: 0, LatLng(lat, lon))
+            SignalNode(e["id"].long() ?: 0, LatLng(lat, lon), kind)
         }
     }
 
     /**
-     * The traffic lights for your own way through each junction, one per junction. A junction's
+     * The mapped signals for your own way through each junction, one per junction. A junction's
      * lights are mapped once per road into it (yours, the side roads', the oncoming side's), and all
-     * of them lie near the route. Within 60 m along the route they're one junction, and the first one
-     * you reach is the one at your stop line. It's drawn on the route itself, on your road, rather
+     * of them lie near the route. Within 60 m along the route they're one junction, and the first
+     * one you reach is the one at your stop line. It's drawn on the route itself, on your road, rather
      * than where it was mapped, which could be across the junction or up a side road.
      */
-    fun signalsOnRoute(signals: List<LatLng>, line: List<LatLng>): List<LatLng> {
+    fun signalsOnRoute(signals: List<SignalNode>, line: List<LatLng>): List<RoadSignal> {
         if (line.size < 2) return emptyList()
         val cum = Geo.cumulative(line)
-        val on = signals.map { Geo.project(it, line, cum) }.filter { it.offset < 20 }.map { it.along }.sorted()
-        val out = mutableListOf<Double>()
-        for (at in on) if (out.lastOrNull()?.let { at - it >= 60 } != false) out.add(at)
-        return out.map { Geo.point(line, it, cum) }
+        data class Hit(val along: Double, val offset: Double, val node: SignalNode)
+        val hits = signals.mapNotNull { s ->
+            val p = Geo.project(s.at, line, cum)
+            if (p.offset >= Signals.ROUTE_OFFSET_METERS) null else Hit(p.along, p.offset, s)
+        }
+        val out = mutableListOf<RoadSignal>()
+        val seen = mutableSetOf<String>()
+        fun add(h: Hit): Boolean {
+            val id = Signals.id(h.node.id, h.node.kind, h.node.at)
+            if (!seen.add(id)) return false
+            out += RoadSignal(
+                id = id,
+                kind = h.node.kind,
+                location = Geo.point(line, h.along, cum),
+                osmNodeId = h.node.id,
+                alongMeters = h.along,
+            )
+            return true
+        }
+        // Road lights at one junction are mapped once per approach. Keep the first one reached as
+        // the stop line and never merge a railway object into that road-light group.
+        var lastLightAlong = Double.NEGATIVE_INFINITY
+        for (h in hits.filter { it.node.kind == RoadSignalKind.TRAFFIC_SIGNALS }.sortedWith(compareBy({ it.along }, { it.offset }))) {
+            if (h.along - lastLightAlong < Signals.ROUTE_JUNCTION_METERS) continue
+            lastLightAlong = h.along
+            add(h)
+        }
+        // A level crossing, pedestrian crossing and railway signal are separate mapped objects.
+        for (h in hits.filter { it.node.kind != RoadSignalKind.TRAFFIC_SIGNALS }.sortedWith(compareBy({ it.along }, { it.offset }))) {
+            add(h)
+        }
+        return out.sortedBy { it.alongMeters ?: 0.0 }
     }
+
+    /** Compatibility for the original traffic-light-only callers and tests. */
+    fun signalsOnRoutePoints(signals: List<LatLng>, line: List<LatLng>): List<LatLng> =
+        signalsOnRoute(signals.map { SignalNode(0, it) }, line).map { it.location }
 
     fun parseWays(data: ByteArray): List<LimitWay> {
         val elements = Json.obj(data)?.get("elements").asMaps() ?: return emptyList()
@@ -311,10 +365,11 @@ object Overpass {
         return out
     }
 
-    fun query(filter: String, speed: Boolean, plate: Boolean): String {
+    fun query(filter: String, speed: Boolean, plate: Boolean, signals: Boolean = false): String {
         val parts = mutableListOf<String>()
         if (speed) parts.add("node[\"highway\"=\"speed_camera\"]$filter;")
         if (plate) parts.add("node[\"surveillance:type\"=\"ALPR\"]$filter;")
+        if (signals) parts.addAll(signalParts(filter))
         return "[out:json][timeout:25];(" + parts.joinToString("") + ");out body 4000;"
     }
 

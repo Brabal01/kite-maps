@@ -12,7 +12,7 @@ class RoadCache(private val file: String? = defaultFile) {
     private class Store {
         val ways = LinkedHashMap<Long, Overpass.LimitWay>()
         val cameras = LinkedHashMap<Long, RoadCamera>()
-        val signals = LinkedHashMap<Long, LatLng>()
+        val signals = LinkedHashMap<Long, RoadSignal>()
     }
 
     private val lock = KLock()
@@ -51,7 +51,12 @@ class RoadCache(private val file: String? = defaultFile) {
                 }
                 for (g in root?.get("signals").asMaps() ?: emptyList()) {
                     val id = g["id"].long() ?: continue
-                    s.signals[id] = LatLng(g["lat"].num()!!, g["lng"].num()!!)
+                    val lat = g["lat"].num() ?: continue
+                    val lng = g["lng"].num() ?: continue
+                    // Older caches knew only traffic lights; an unknown kind stays that, never a guess.
+                    val kind = RoadSignalKind.fromKey(g["kind"].text()) ?: RoadSignalKind.TRAFFIC_SIGNALS
+                    val at = LatLng(lat, lng)
+                    s.signals[id] = RoadSignal(Signals.id(id, kind, at), kind, at, osmNodeId = id)
                 }
             }
         } catch (e: Exception) {
@@ -68,7 +73,7 @@ class RoadCache(private val file: String? = defaultFile) {
             val s = loaded()
             for (w in ways) if (w.id != 0L) s.ways[w.id] = w
             for (c in cameras) if (c.id != 0L) s.cameras[c.id] = c.copy(quiet = false)
-            for (g in signals) if (g.id != 0L) s.signals[g.id] = g.at
+            for (g in signals) if (g.id != 0L) s.signals[g.id] = Signals.fromNode(g)
             if (s.ways.size > maxWays) {
                 // The map keeps the order roads were first remembered in: the oldest half goes.
                 for (id in s.ways.keys.take(s.ways.size - maxWays / 2)) s.ways.remove(id)
@@ -113,6 +118,25 @@ class RoadCache(private val file: String? = defaultFile) {
     /** Writes now, rather than a few seconds after the last answer. */
     fun flush() = save()
 
+    /**
+     * A live viewport answer is the whole truth inside its box: a signal the map no longer holds
+     * must not come back from the cache on the next launch. Only the answered box is touched.
+     */
+    fun forgetSignals(south: Double, west: Double, north: Double, east: Double, kept: Set<Long>) {
+        var start: Boolean
+        lock.locked {
+            val s = loaded()
+            val gone = s.signals.filter { (id, g) ->
+                id !in kept && g.location.lat in south..north && g.location.lng in west..east
+            }.keys.toList()
+            if (gone.isEmpty()) return
+            for (id in gone) s.signals.remove(id)
+            start = !saving && file != null
+            if (start) saving = true
+        }
+        if (start) background(3000) { save() }
+    }
+
     private fun save() {
         val text: String
         lock.locked {
@@ -125,14 +149,22 @@ class RoadCache(private val file: String? = defaultFile) {
                         "lat" to it.location.lat, "lng" to it.location.lng, "operator" to it.operatorName,
                         "kmh" to it.maxspeedKmh, "average" to it.average, "directions" to it.directions)
                 },
-                "signals" to s.signals.map { (id, p) -> mapOf("id" to id, "lat" to p.lat, "lng" to p.lng) },
+                "signals" to s.signals.map { (id, g) ->
+                    mapOf("id" to id, "kind" to g.kind.key, "lat" to g.location.lat, "lng" to g.location.lng)
+                },
             ))
         }
         val f = file ?: return
         Disk.write(f, text.encodeToByteArray())
     }
 
-    data class Known(val cameras: List<RoadCamera>, val ways: List<Overpass.LimitWay>, val signals: List<LatLng>)
+    data class Known(val cameras: List<RoadCamera>, val ways: List<Overpass.LimitWay>, val signals: List<RoadSignal>)
+
+    /** Signals remembered inside a viewport, used to draw the map before a fresh answer arrives. */
+    fun signalsIn(south: Double, west: Double, north: Double, east: Double, limit: Int = 500): List<RoadSignal> {
+        val all = lock.locked { loaded().signals.values.toList() }
+        return all.filter { it.location.lat in south..north && it.location.lng in west..east }.take(limit)
+    }
 
     /** What's known within about 200 m of [line]: the ways, cameras and lights a live answer would hold. */
     fun along(line: List<LatLng>): Known {
@@ -152,6 +184,6 @@ class RoadCache(private val file: String? = defaultFile) {
         for (p in samples) for (dy in listOf(-cell, 0.0, cell)) for (dx in listOf(-cell, 0.0, cell)) cells.add(key(p.lat + dy, p.lng + dx))
         fun near(p: LatLng) = key(p.lat, p.lng) in cells
         return Known(WazeCameras.merge(cams0.filter { near(it.location) }, waze), ways0.filter { w -> w.line.any { near(it) } },
-            Overpass.signalsOnRoute(sig0.filter { near(it) }, line))
+            Overpass.signalsOnRoute(sig0.filter { near(it.location) }.map { Overpass.SignalNode(it.osmNodeId, it.location, it.kind) }, line))
     }
 }

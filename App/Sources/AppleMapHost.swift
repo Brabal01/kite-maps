@@ -98,6 +98,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     /** MapKit may drop overlays/annotations after a preferredConfiguration change; re-assert once. */
     private var overlayReassert: DispatchWorkItem?
     private var lastOverlayDebug = ""
+    private var lastSignalDebug = ""
     private var userAnnotation: AuroraAnnotation?
     private var navPuckAnnotation: AuroraAnnotation?
     /** Overlays by stable id; only changed revisions are replaced, so a GPS tick never wipes the route. */
@@ -106,6 +107,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var renderedPolylineStyle: [String: String] = [:]
     private var renderedPinAnnotations: [String: AuroraAnnotation] = [:]
     private var renderedPinSignatures: [String: String] = [:]
+    /** Typed signals have their own annotations: Places, cameras or search never rebuild this set. */
+    private var renderedSignalAnnotations: [String: AuroraAnnotation] = [:]
+    private var renderedSignalSignatures: [String: String] = [:]
     /** Sequential measurement: the next tap on the map or a pin is B, not a place selection. */
     private var measureMode = false
     /** Debounced "camera settled" callback: follow ticks are individual camera sets, not idles. */
@@ -161,6 +165,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         renderedPolylineStyle.removeAll()
         renderedPinAnnotations.removeAll()
         renderedPinSignatures.removeAll()
+        renderedSignalAnnotations.removeAll()
+        renderedSignalSignatures.removeAll()
     }
 
     private func onMain(_ block: @escaping () -> Void) {
@@ -187,6 +193,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         updateUserLocation(snapshot)
         updatePolylines(snapshot.polylines)
         updatePins(snapshot.pins)
+        updateSignals(snapshot.signals)
         debugOverlays(snapshot)
     }
 
@@ -233,6 +240,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             self.updateUserLocation(snapshot)
             self.updatePolylines(snapshot.polylines)
             self.updatePins(snapshot.pins)
+            self.updateSignals(snapshot.signals)
+            for ann in self.renderedSignalAnnotations.values
+            where !self.mapView.annotations.contains(where: { ($0 as AnyObject) === ann }) {
+                self.mapView.addAnnotation(ann)
+            }
             if let puck = self.navPuckAnnotation,
                !self.mapView.annotations.contains(where: { ($0 as AnyObject) === puck }) {
                 self.mapView.addAnnotation(puck)
@@ -253,6 +265,16 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                   "points=\(active?.coords.count ?? 0) overlays=\(mapView.overlays.count) " +
                   "annotations=\(mapView.annotations.count) pitch=\(Int(mapView.camera.pitch)) " +
                   "distance=\(Int(mapView.camera.centerCoordinateDistance))")
+        }
+        var kindCounts: [String: Int] = [:]
+        for s in snapshot.signals { kindCounts[s.kind, default: 0] += 1 }
+        let kinds = kindCounts.keys.sorted().map { "\($0)=\(kindCounts[$0]!)" }.joined(separator: ",")
+        let signalSignature = "\(snapshot.signals.count)/\(renderedSignalAnnotations.count)/\(snapshot.signalsRevision)/\(kinds)"
+        if signalSignature != lastSignalDebug {
+            lastSignalDebug = signalSignature
+            NSLog("KiteAppleSignals signals=\(snapshot.signals.count) " +
+                  "rendered=\(renderedSignalAnnotations.count) revision=\(snapshot.signalsRevision) " +
+                  "kinds=\(kinds) source=osm distance=\(Int(mapView.camera.centerCoordinateDistance))")
         }
         #endif
     }
@@ -395,6 +417,66 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             renderedPinAnnotations.removeValue(forKey: id)
             renderedPinSignatures.removeValue(forKey: id)
         }
+    }
+
+    /** Stable-id diff for the typed signal annotations: unrelated pins never enter this dictionary. */
+    private func updateSignals(_ items: [MapSignalItem]) {
+        var present = Set<String>()
+        present.reserveCapacity(items.count)
+        for item in items {
+            present.insert(item.id)
+            let sig = "\(item.lat),\(item.lng)|\(item.kind)|\(item.title)|\(item.subtitle)|\(item.colorHex)|\(item.revision)"
+            let coord = CLLocationCoordinate2D(latitude: item.lat, longitude: item.lng)
+            if let existing = renderedSignalAnnotations[item.id] {
+                let stillOnMap = mapView.annotations.contains { ($0 as AnyObject) === existing }
+                if renderedSignalSignatures[item.id] == sig && stillOnMap { continue }
+                existing.coordinate = coord
+                existing.title = item.title.isEmpty ? nil : item.title
+                existing.subtitle = item.subtitle.isEmpty ? nil : item.subtitle
+                existing.kind = item.kind
+                existing.colorHex = item.colorHex
+                if let v = mapView.view(for: existing) { configureSignalView(v, ann: existing) }
+                renderedSignalSignatures[item.id] = sig
+                if !stillOnMap { mapView.addAnnotation(existing) }
+                continue
+            }
+            let ann = AuroraAnnotation(
+                pinId: item.id,
+                coordinate: coord,
+                title: item.title.isEmpty ? nil : item.title,
+                subtitle: item.subtitle.isEmpty ? nil : item.subtitle,
+                kind: item.kind,
+                colorHex: item.colorHex,
+                isSelectedPin: false
+            )
+            renderedSignalAnnotations[item.id] = ann
+            renderedSignalSignatures[item.id] = sig
+            mapView.addAnnotation(ann)
+        }
+        let stale = renderedSignalAnnotations.keys.filter { !present.contains($0) }
+        for id in stale {
+            if let ann = renderedSignalAnnotations[id] { mapView.removeAnnotation(ann) }
+            renderedSignalAnnotations.removeValue(forKey: id)
+            renderedSignalSignatures.removeValue(forKey: id)
+        }
+    }
+
+    private func configureSignalView(_ view: MKAnnotationView, ann: AuroraAnnotation) {
+        view.canShowCallout = true
+        view.image = makeSignalImage(kind: ann.kind)
+        switch ann.kind {
+        case "signal-level-crossing":
+            view.centerOffset = CGPoint(x: 0, y: -15)
+        case "signal-railway-crossing":
+            view.centerOffset = CGPoint(x: 0, y: -13)
+        case "signal-railway":
+            view.centerOffset = CGPoint(x: 0, y: -15)
+        default:
+            view.centerOffset = CGPoint(x: 0, y: -18)
+        }
+        // The puck and selected navigation targets use .required/.max; a signal never covers them.
+        view.displayPriority = .defaultHigh
+        view.zPriority = .defaultUnselected
     }
 
     /** Marker appearance from its stable annotation, used both on create and on a style-only update. */
@@ -875,15 +957,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             return v
         }
 
-        if ann.kind == "signal" {
+        if ann.kind == "signal" || ann.kind.hasPrefix("signal-") {
             let id = "aurora.signal"
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
             v.annotation = ann
-            v.canShowCallout = false
-            v.image = makeTrafficSignalImage()
-            v.centerOffset = CGPoint(x: 0, y: -18)
-            v.displayPriority = .defaultHigh
-            v.zPriority = .defaultUnselected
+            configureSignalView(v, ann: ann)
             return v
         }
 
@@ -909,12 +987,17 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
         guard let ann = view.annotation as? AuroraAnnotation else { return }
-        mapView.deselectAnnotation(ann, animated: false)
         if measureMode, ann.pinId != "__user__", ann.pinId != "__puck__" {
             // Measuring: the pin is the second point, not a new selection.
+            mapView.deselectAnnotation(ann, animated: false)
             callbacks.onMapTapped(lat: ann.coordinate.latitude, lng: ann.coordinate.longitude)
             return
         }
+        if ann.kind == "signal" || ann.kind.hasPrefix("signal-") {
+            // Keep the native callout selected: its title and source stay readable without a log.
+            return
+        }
+        mapView.deselectAnnotation(ann, animated: false)
         if ann.pinId == "__user__" || ann.pinId == "__puck__" || ann.pinId == "origin" { return }
         callbacks.onPinTapped(pinId: ann.pinId)
     }
@@ -993,6 +1076,71 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 color.setFill()
                 cg.fillEllipse(in: CGRect(x: 9, y: y, width: 8, height: 8))
             }
+        }
+    }
+
+    private func makeSignalImage(kind: String) -> UIImage {
+        switch kind {
+        case "signal-level-crossing": return makeLevelCrossingImage()
+        case "signal-railway-crossing": return makeRailwayCrossingImage()
+        case "signal-railway": return makeRailwaySignalImage()
+        default: return makeTrafficSignalImage()
+        }
+    }
+
+    /** The red-and-white saltire of a road level crossing; no claimed barrier or light state. */
+    private func makeLevelCrossingImage() -> UIImage {
+        let size = CGSize(width: 30, height: 30)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let outer = UIBezierPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: 29, height: 29), cornerRadius: 8)
+            UIColor.white.setFill()
+            outer.fill()
+            let inner = UIBezierPath(roundedRect: CGRect(x: 2.5, y: 2.5, width: 25, height: 25), cornerRadius: 6)
+            UIColor(red: 0.73, green: 0.11, blue: 0.11, alpha: 1.0).setFill()
+            inner.fill()
+            let cross = UIBezierPath()
+            cross.move(to: CGPoint(x: 8, y: 8))
+            cross.addLine(to: CGPoint(x: 22, y: 22))
+            cross.move(to: CGPoint(x: 22, y: 8))
+            cross.addLine(to: CGPoint(x: 8, y: 22))
+            cross.lineWidth = 4
+            cross.lineCapStyle = .round
+            UIColor.white.setStroke()
+            cross.stroke()
+        }
+    }
+
+    /** A pedestrian railway crossing: a walking figure, deliberately unlike the road saltire. */
+    private func makeRailwayCrossingImage() -> UIImage {
+        let size = CGSize(width: 26, height: 26)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            UIColor.white.setFill()
+            cg.fillEllipse(in: CGRect(x: 0.5, y: 0.5, width: 25, height: 25))
+            UIColor(red: 0.06, green: 0.46, blue: 0.43, alpha: 1.0).setFill()
+            cg.fillEllipse(in: CGRect(x: 2.5, y: 2.5, width: 21, height: 21))
+            if let walk = UIImage(systemName: "figure.walk")?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+                walk.draw(in: CGRect(x: 6, y: 5, width: 14, height: 16))
+            }
+        }
+    }
+
+    /** A railway mast with two neutral lamps; it never pretends to show the current aspect. */
+    private func makeRailwaySignalImage() -> UIImage {
+        let size = CGSize(width: 22, height: 30)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            UIColor(red: 0.20, green: 0.25, blue: 0.33, alpha: 1.0).setFill()
+            cg.fill(CGRect(x: 9, y: 13, width: 4, height: 17))
+            let head = UIBezierPath(roundedRect: CGRect(x: 2, y: 1, width: 18, height: 19), cornerRadius: 5)
+            UIColor.white.setFill()
+            head.fill()
+            let inner = UIBezierPath(roundedRect: CGRect(x: 3.5, y: 2.5, width: 15, height: 16), cornerRadius: 4)
+            UIColor(red: 0.12, green: 0.16, blue: 0.24, alpha: 1.0).setFill()
+            inner.fill()
+            UIColor(red: 0.89, green: 0.91, blue: 0.94, alpha: 1.0).setFill()
+            cg.fillEllipse(in: CGRect(x: 8, y: 5, width: 6, height: 6))
+            cg.fillEllipse(in: CGRect(x: 8, y: 12, width: 6, height: 6))
         }
     }
 

@@ -77,6 +77,12 @@ class KiteMap(private val model: AppModel) {
     private var cameraRetryAt = 0L
     /** Bumped whenever the shared camera store changes, so the Apple snapshot redraws. */
     var cameraVersion by mutableIntStateOf(0); private set
+    /** Viewport signals and the same one-in-flight route fetch as cameras; route signals live in Navigator. */
+    private val viewportSignals = SignalViewportStore()
+    private val signalCells = mutableSetOf<String>()
+    private var signalsSeeded = false
+    /** Bumped when the viewport signal store changes; read by both renderer snapshot flows. */
+    var signalVersion by mutableIntStateOf(0); private set
     /** Bumped whenever viewport Waze alerts change, so the Apple snapshot redraws. */
     var wazeVersion by mutableIntStateOf(0); private set
     private var wazeCameraFetch: Job? = null
@@ -384,9 +390,19 @@ class KiteMap(private val model: AppModel) {
         for (l in listOf(railCase, rail)) { l.minZoom = 10f; l.setProperties(visibility(Property.NONE)); insert(l) }
 
         src("vela-signals")
+        // Rail symbols sit below road signals, so a level crossing never covers a traffic light.
+        style.addLayer(SymbolLayer("vela-rail-signals", "vela-signals").withProperties(
+            iconImage(get("icon")), iconAllowOverlap(true), iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+            iconSize(interpolate(linear(), zoom(), stop(14, 0.75f), stop(17, 1.0f)))).apply {
+            minZoom = Signals.MIN_ZOOM.toFloat()
+            setFilter(eq(get("group"), literal("rail")))
+        })
         style.addLayer(SymbolLayer("vela-signals", "vela-signals").withProperties(
-            iconImage("traffic-light"), iconAllowOverlap(true), iconAnchor(Property.ICON_ANCHOR_BOTTOM),
-            iconSize(interpolate(linear(), zoom(), stop(14, 0.75f), stop(17, 1.0f)))).apply { minZoom = 14f })
+            iconImage(get("icon")), iconAllowOverlap(true), iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+            iconSize(interpolate(linear(), zoom(), stop(14, 0.75f), stop(17, 1.0f)))).apply {
+            minZoom = Signals.MIN_ZOOM.toFloat()
+            setFilter(eq(get("group"), literal("road")))
+        })
 
         // Live camera photos, under the speed cameras: Windy webcams from zoom 6 (a region), road
         // cameras from zoom 9 (a city). Zoomed out over a busy city (central London) they join into
@@ -745,12 +761,37 @@ class KiteMap(private val model: AppModel) {
     }
 
     private fun renderSignals(style: Style) {
-        val lights = model.nav?.routeSignals ?: emptyList()
-        // A stable revision of the whole set: size + first latitude missed a changed second light.
-        val key = "${lights.size}:${RouteSignals.revision(lights)}"
+        val m = map
+        val zoom = m?.cameraPosition?.zoom ?: 0.0
+        val bounds = m?.visibleBounds?.let { SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest) }
+        val selection = Signals.selection(
+            route = model.nav?.routeSignals.orEmpty(),
+            viewport = viewportSignals.all(),
+            bounds = bounds,
+            zoom = zoom,
+            center = m?.cameraPosition?.target,
+        )
+        val lights = Signals.withoutNavigationOverlap(
+            selection.signals, model.glide.displayedCoord, model.nav?.nextManeuver?.location,
+        )
+        // A stable revision of the whole set: size + first point missed a changed second light.
+        val revision = Signals.revision(lights)
+        val key = "${lights.size}:$revision:${selection.inViewport}"
         if (key == lastSignalsKey) return
         lastSignalsKey = key
-        setShape(style, "vela-signals", lights.map { point(it) })
+        setShape(style, "vela-signals", lights.map {
+            point(it.location, mapOf(
+                "id" to it.id,
+                "icon" to it.kind.icon,
+                "group" to it.kind.group,
+                "kind" to it.kind.key,
+            ))
+        })
+        if (isDebugBuild) {
+            klog("KiteSignal", "maplibre total=${selection.total} viewport=${selection.inViewport} " +
+                "shown=${lights.size} revision=$revision zoom=${fmt("%.1f", zoom)} " +
+                "route=${model.nav?.routeSignals?.size ?: 0} cache=${viewportSignals.size()}")
+        }
     }
 
     private fun renderWaze(style: Style) {
@@ -889,14 +930,46 @@ class KiteMap(private val model: AppModel) {
         }
     }
 
-    /** Ask Overpass for the cameras in view, a few 0.1° cells at a time, each cell once. */
+    /**
+     * Cameras and mapped signals for what is on screen, a few 0.1° cells at a time, each cell once.
+     * One in-flight request is shared by MapLibre and Apple; signals start at their display zoom, so
+     * a zoomed-out camera view never pays for city-wide signal data.
+     */
     fun loadCameras(m: MapHandle) {
         val s = model.settings
-        if (!(s.speedCameras || s.plateCameras) || m.cameraPosition.zoom < 12 || cameraFetch != null || now() < cameraRetryAt) return
-        val missing = cells(m, cameraCells) ?: return
+        val zoom = m.cameraPosition.zoom
+        val wantCameras = s.speedCameras || s.plateCameras
+        val wantSignals = zoom >= Signals.MIN_ZOOM
+        if ((!wantCameras && !wantSignals) || zoom < 12 || cameraFetch != null || now() < cameraRetryAt) return
+
+        if (wantSignals && !signalsSeeded) {
+            signalsSeeded = true
+            val b = m.visibleBounds
+            if (b != null) scope.launch {
+                val cached = withContext(Dispatchers.Default) {
+                    RoadCache.shared.signalsIn(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
+                }
+                if (cached.isNotEmpty() && viewportSignals.merge(cached)) {
+                    signalVersion++
+                    render()
+                }
+            }
+        }
+
+        val cameraMissing = if (wantCameras) cells(m, cameraCells) else null
+        val signalMissing = if (wantSignals) cells(m, signalCells) else null
+        val missing = ((cameraMissing ?: emptyList()) + (signalMissing ?: emptyList())).distinct()
+        if (missing.isEmpty()) return
         val ys = missing.map { it.first }; val xs = missing.map { it.second }; val cell = 0.1
+        val south = ys.min() * cell; val west = xs.min() * cell
+        val north = (ys.max() + 1) * cell; val east = (xs.max() + 1) * cell
         cameraFetch = scope.launch {
-            val found = runCatching { Overpass.cameras(ys.min() * cell, xs.min() * cell, (ys.max() + 1) * cell, (xs.max() + 1) * cell, true, true) }.getOrNull()
+            val found = runCatching {
+                Overpass.roadside(
+                    south, west, north, east,
+                    speed = wantCameras, plate = wantCameras, signals = wantSignals,
+                )
+            }.getOrNull()
             cameraFetch = null
             if (found == null) {
                 cameraRetryAt = now() + 30_000
@@ -904,13 +977,32 @@ class KiteMap(private val model: AppModel) {
                 if (map != null || model.map === m) loadCameras(m)
                 return@launch
             }
-            missing.forEach { cameraCells.add("${it.first},${it.second}") }
-            found.forEach { cameras[it.id] = it }
+            missing.forEach {
+                if (wantCameras) cameraCells.add("${it.first},${it.second}")
+                if (wantSignals) signalCells.add("${it.first},${it.second}")
+            }
+            found.cameras.forEach { cameras[it.id] = it }
+            if (wantSignals) {
+                val typed = found.signals.map(Signals::fromNode)
+                val changed = viewportSignals.reconcile(
+                    SignalBounds(north, east, south, west), typed,
+                )
+                RoadCache.shared.forgetSignals(south, west, north, east, found.signals.mapTo(HashSet()) { it.id })
+                RoadCache.shared.add(emptyList(), emptyList(), found.signals)
+                if (changed) signalVersion++
+            }
             cameraVersion++
             render()
             if (map != null || model.map === m) loadCameras(m)
         }
     }
+
+    /** Viewport signals fetched for the current cells; route signals are added by the caller. */
+    fun knownSignals(): List<RoadSignal> = viewportSignals.all()
+
+    /** One object by stable id, for the symbol's attribution on tap. */
+    fun knownSignal(id: String): RoadSignal? =
+        model.nav?.routeSignals?.firstOrNull { it.id == id } ?: viewportSignals.get(id)
 
     /** Waze's speed cameras for what's on screen, once zoomed in to a town; each piece of its map once a week. */
     fun loadWazeCameras(m: MapHandle) {
@@ -1125,13 +1217,25 @@ class KiteMap(private val model: AppModel) {
     /** A tap on the map: the thing tapped opens (looked up once the map says what's there). */
     fun tapped(at: LatLng) {
         val m = map ?: return
-        if (model.nav != null || now() - pinDroppedAt < 1000) return
+        if (now() - pinDroppedAt < 1000) return
         if (model.completeMeasureWith(at)) return
         scope.launch { tapped(m, at) }
     }
 
     private suspend fun tapped(m: MapHandle, at: LatLng): Boolean {
         val box = box(m, at) ?: return false
+        // A mapped signal is its own small target. Its title and source are shown on tap; the
+        // symbol never claims a live light aspect or a lowered barrier.
+        m.at(box, "vela-signals", "vela-rail-signals").firstOrNull()?.let { f ->
+            val s = str(f, "id")?.let { knownSignal(it) }
+            if (s != null) {
+                haptic()
+                // The browse banner has room for the source; navigation keeps its own instruction.
+                if (model.nav == null) model.notice = "${s.kind.label} · ${s.source.attribution}"
+                return true
+            }
+        }
+        if (model.nav != null) return false
         if (model.transitLine != null) {
             val hit = m.at(box, "vela-selected").firstOrNull { str(it, "id")?.startsWith("transit-stop:") == true }
             val id = hit?.let { str(it, "id") }?.removePrefix("transit-stop:")

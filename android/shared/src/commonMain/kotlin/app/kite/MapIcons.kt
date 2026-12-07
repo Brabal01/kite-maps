@@ -1,6 +1,7 @@
 package app.kite
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -122,6 +123,11 @@ object MapIcons {
         style.addImage("cam-plate", plateCamera())
         style.addImage("cam-surveillance", badge(c(0x22863A)) { cv, _ -> drawIcon(cv, Icons.Filled.Videocam, RectF(12f, 12f, 34f, 34f), Color.WHITE) })
         style.addImage("traffic-light", trafficLight())
+        // The four signal kinds keep distinct symbols; a crossing is never just the rail line.
+        style.addImage("signal-traffic", trafficLight())
+        style.addImage("signal-level-crossing", levelCrossing())
+        style.addImage("signal-railway-crossing", railwayCrossing())
+        style.addImage("signal-railway", railwaySignal())
         // Live camera photos: sky blue for road cameras, violet for Windy's scenic webcams.
         style.addImage("livecam-road", dot(Icons.Filled.Videocam, c(0x0284C7)))
         style.addImage("livecam-web", dot(Icons.Filled.Landscape, c(0x7C3AED)))
@@ -157,6 +163,31 @@ object MapIcons {
         cv.drawRoundRect(RectF(0f, 0f, 14f, 30f), 5f, 5f, paint(Color.WHITE))
         cv.drawRoundRect(RectF(1.5f, 1.5f, 12.5f, 28.5f), 4f, 4f, paint(c(0x263238)))
         listOf(0xFF3B30L, 0xFFB300L, 0x34C759L).forEachIndexed { i, col -> cv.drawOval(RectF(3.5f, 3.5f + i * 8, 10.5f, 10.5f + i * 8), paint(c(col))) }
+    }
+
+    /** A road level crossing: the familiar red-and-white saltire, not a live barrier or light. */
+    fun levelCrossing() = image(22f, 22f) { cv ->
+        cv.drawRoundRect(RectF(0f, 0f, 22f, 22f), 6f, 6f, paint(Color.WHITE))
+        cv.drawRoundRect(RectF(1.5f, 1.5f, 20.5f, 20.5f), 5f, 5f, paint(c(0xB91C1C)))
+        val mark = paint(Color.WHITE, Fill.STROKE, 2.8f)
+        cv.drawLine(5f, 5f, 17f, 17f, mark)
+        cv.drawLine(17f, 5f, 5f, 17f, mark)
+    }
+
+    /** A pedestrian railway crossing: the saltire is replaced by a walking figure, so it can't be confused. */
+    fun railwayCrossing() = image(22f, 22f) { cv ->
+        cv.drawCircle(11f, 11f, 11f, paint(Color.WHITE))
+        cv.drawCircle(11f, 11f, 9.5f, paint(c(0x0F766E)))
+        drawIcon(cv, Icons.AutoMirrored.Filled.DirectionsWalk, RectF(4f, 4f, 18f, 18f), Color.WHITE)
+    }
+
+    /** A railway signal: a mast with two neutral lamps, never a claimed red/green aspect. */
+    fun railwaySignal() = image(18f, 28f) { cv ->
+        cv.drawRoundRect(RectF(7f, 2f, 11f, 26f), 2f, 2f, paint(c(0x334155)))
+        cv.drawRoundRect(RectF(2f, 2f, 16f, 18f), 5f, 5f, paint(Color.WHITE))
+        cv.drawRoundRect(RectF(3.5f, 3.5f, 14.5f, 16.5f), 4f, 4f, paint(c(0x1E293B)))
+        cv.drawCircle(9f, 7f, 2.7f, paint(c(0xE2E8F0)))
+        cv.drawCircle(9f, 13f, 2.7f, paint(c(0xE2E8F0)))
     }
 
     fun plateCamera() = badge(c(0x7B1FA2)) { cv, purple ->

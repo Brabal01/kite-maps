@@ -1,18 +1,270 @@
 package app.kite.core
 
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
- * Stable identity for traffic-light points drawn from the shared route-signal source.
+ * A point object on the road or railway that Kite draws as a map symbol.
  *
- * The point list has no provider id, so the location itself is the id (5 decimal places, ~1 m).
- * A changed second light therefore replaces exactly that annotation instead of repainting the set,
- * and a same-size set with one moved light gets a new [revision].
+ * The four kinds stay separate on purpose: a road traffic light is not a railway crossing, a
+ * pedestrian railway crossing is not a level crossing, and a railway signal is not a road signal.
+ * A crossing is never inferred from two lines meeting; only the mapped OSM object creates one.
  */
-object RouteSignals {
-    fun revision(signals: List<LatLng>): Long = Geo.revision(signals)
+enum class RoadSignalKind(
+    val key: String,
+    val label: String,
+    /** MapLibre image and the stable kind string sent to the Apple renderer. */
+    val icon: String,
+    /** Draw group: road symbols stay above rail symbols. */
+    val group: String,
+    val colorHex: Long,
+    val priority: Int,
+) {
+    TRAFFIC_SIGNALS("traffic_signals", "Traffic lights", "signal-traffic", "road", 0xF59E0BL, 0),
+    LEVEL_CROSSING("level_crossing", "Railway level crossing", "signal-level-crossing", "rail", 0xB91C1CL, 1),
+    RAILWAY_CROSSING("railway_crossing", "Railway pedestrian crossing", "signal-railway-crossing", "rail", 0x0F766EL, 2),
+    RAILWAY_SIGNAL("railway_signal", "Railway signal", "signal-railway", "rail", 0x475569L, 3);
 
-    fun id(p: LatLng): String = "signal:${key(p.lat)}:${key(p.lng)}"
+    companion object {
+        fun fromKey(raw: String?): RoadSignalKind? = entries.firstOrNull { it.key == raw }
+
+        /** Only the mapped tags classify an object. Unknown `railway` values are not guessed. */
+        fun fromTags(highway: String?, railway: String?): RoadSignalKind? = when {
+            highway == "traffic_signals" -> TRAFFIC_SIGNALS
+            railway == "level_crossing" -> LEVEL_CROSSING
+            railway == "crossing" -> RAILWAY_CROSSING
+            railway == "signal" -> RAILWAY_SIGNAL
+            else -> null
+        }
+    }
+}
+
+/** Where a signal came from. The attribution is shown with the symbol, never hidden in a log only. */
+enum class RoadSignalSource(val key: String, val attribution: String) {
+    OPENSTREETMAP("osm", "© OpenStreetMap contributors"),
+}
+
+/**
+ * One mapped signal with a stable identity. [id] survives a redraw, a route change and a renderer
+ * switch, so the Apple host can move or replace exactly one annotation. [alongMeters] is set only
+ * for a signal projected onto the active route.
+ */
+data class RoadSignal(
+    val id: String,
+    val kind: RoadSignalKind,
+    val location: LatLng,
+    val source: RoadSignalSource = RoadSignalSource.OPENSTREETMAP,
+    /** OSM node id when known; 0 for a coordinate-only fixture. */
+    val osmNodeId: Long = 0L,
+    /** Metres along the active route, when this came from the route feed. */
+    val alongMeters: Double? = null,
+) {
+    val title: String get() = kind.label
+    val subtitle: String get() = source.attribution
+    val revision: Long get() = Signals.revision(listOf(this))
+}
+
+/** Geographic bounds in the same shape used by both map renderers. */
+data class SignalBounds(val north: Double, val east: Double, val south: Double, val west: Double) {
+    /** [margin] is a fraction of the span; a symbol just outside the edge still belongs to the view. */
+    fun contains(p: LatLng, margin: Double = 0.08): Boolean {
+        val dLat = abs(north - south) * margin
+        val dLng = abs(east - west) * margin
+        val inLat = p.lat in (south - dLat)..(north + dLat)
+        if (!inLat) return false
+        // The antimeridian is a real possibility for a saved route, not a reason to hide everything.
+        return if (west <= east) p.lng in (west - dLng)..(east + dLng)
+        else p.lng >= west - dLng || p.lng <= east + dLng
+    }
+}
+
+/** Counts and the set revision, useful for debug logs without printing coordinates. */
+data class SignalSelection(
+    val signals: List<RoadSignal>,
+    val total: Int,
+    val inViewport: Int,
+    val dropped: Int,
+    val revision: Long,
+)
+
+data class SignalDiff(
+    val added: List<RoadSignal>,
+    val removed: List<RoadSignal>,
+    val updated: List<RoadSignal>,
+) {
+    val changedIds: Set<String> get() = (added + removed + updated).map { it.id }.toSet()
+}
+
+/**
+ * The one typed signal set both renderers use.
+ *
+ * Route and viewport findings are merged by stable id (the route form wins because it carries the
+ * projected position), filtered to the visible bounds *before* the cap, then ordered by kind
+ * priority and distance from the view centre. MapLibre and Apple therefore show the same points
+ * for the same route, viewport and zoom.
+ */
+object Signals {
+    /** Symbols appear from this zoom in both renderers. Fetching is gated by the same value. */
+    const val MIN_ZOOM = 14.0
+    const val MAX_MARKERS = 120
+    const val ROUTE_JUNCTION_METERS = 60.0
+    const val ROUTE_OFFSET_METERS = 20.0
+
+    fun id(osmNodeId: Long, kind: RoadSignalKind, at: LatLng): String =
+        if (osmNodeId != 0L) "osm:node:$osmNodeId"
+        else "osm:${kind.key}:${key(at.lat)}:${key(at.lng)}"
+
+    fun fromNode(node: Overpass.SignalNode): RoadSignal =
+        RoadSignal(id(node.id, node.kind, node.at), node.kind, node.at, osmNodeId = node.id)
+
+    fun revision(signal: RoadSignal): Long = revision(listOf(signal))
+
+    /** Order-independent revision of the whole set. Empty means 0, never a made-up id. */
+    fun revision(signals: List<RoadSignal>): Long {
+        if (signals.isEmpty()) return 0L
+        var h = -0x340d631b9c28d2b7L
+        for (s in signals.sortedBy { it.id }) {
+            h = mix(h, s.id)
+            h = mix(h, s.kind.key)
+            h = mix(h, s.location.lat.toRawBits())
+            h = mix(h, s.location.lng.toRawBits())
+            h = mix(h, s.source.key)
+        }
+        return h
+    }
+
+    fun selection(
+        route: List<RoadSignal>,
+        viewport: List<RoadSignal>,
+        bounds: SignalBounds?,
+        zoom: Double,
+        center: LatLng? = null,
+        limit: Int = MAX_MARKERS,
+    ): SignalSelection {
+        val merged = linkedMapOf<String, RoadSignal>()
+        for (s in route) if (!merged.containsKey(s.id)) merged[s.id] = s
+        for (s in viewport) if (!merged.containsKey(s.id)) merged[s.id] = s
+        val total = merged.size
+        if (zoom < MIN_ZOOM) return SignalSelection(emptyList(), total, 0, 0, 0L)
+        val inView = if (bounds == null) merged.values.toList()
+        else merged.values.filter { bounds.contains(it.location) }
+        val sorted = inView.sortedWith(
+            compareBy<RoadSignal>({ it.kind.priority }, { s -> center?.let { it.distanceTo(s.location) } ?: 0.0 }, { it.id }),
+        )
+        val shown = if (limit <= 0) emptyList() else sorted.take(limit)
+        return SignalSelection(shown, total, inView.size, inView.size - shown.size, revision(shown))
+    }
+
+    fun select(
+        route: List<RoadSignal>,
+        viewport: List<RoadSignal>,
+        bounds: SignalBounds?,
+        zoom: Double,
+        center: LatLng? = null,
+        limit: Int = MAX_MARKERS,
+    ): List<RoadSignal> = selection(route, viewport, bounds, zoom, center, limit).signals
+
+    /**
+     * The puck and the next maneuver win over a mapped signal. Both renderers apply this same
+     * filter, so a signal that would sit on the navigation point is hidden in both.
+     */
+    fun withoutNavigationOverlap(
+        signals: List<RoadSignal>,
+        puck: LatLng?,
+        nextTurn: LatLng?,
+        puckMeters: Double = 16.0,
+        turnMeters: Double = 20.0,
+    ): List<RoadSignal> = signals.filter { s ->
+        (puck == null || s.location.distanceTo(puck) >= puckMeters) &&
+            (nextTurn == null || s.location.distanceTo(nextTurn) >= turnMeters)
+    }
+
+    fun diff(before: List<RoadSignal>, after: List<RoadSignal>): SignalDiff {
+        val old = before.associateBy { it.id }
+        val next = after.associateBy { it.id }
+        return SignalDiff(
+            added = next.values.filter { !old.containsKey(it.id) },
+            removed = old.values.filter { !next.containsKey(it.id) },
+            updated = next.values.filter { s -> old[s.id]?.let { it != s } == true },
+        )
+    }
 
     private fun key(v: Double): Long = (v * 100_000.0).roundToLong()
+
+    private fun mix(h0: Long, v: Long): Long = (h0 xor v) * 0x100000001b3L
+
+    private fun mix(h0: Long, s: String): Long {
+        var h = h0
+        for (ch in s) h = (h xor ch.code.toLong()) * 0x100000001b3L
+        return h
+    }
+}
+
+/**
+ * The in-memory viewport signal store. A failed or backgrounded refresh never clears the last good
+ * set; a route change only touches route signals because those live in [Navigator], not here.
+ */
+class SignalViewportStore {
+    private val byId = linkedMapOf<String, RoadSignal>()
+
+    var revision: Long = 0L
+        private set
+
+    fun all(): List<RoadSignal> = byId.values.toList()
+
+    fun get(id: String): RoadSignal? = byId[id]
+
+    fun size(): Int = byId.size
+
+    /** Keeps everything already known and replaces only objects whose stable id carries new data. */
+    fun merge(items: List<RoadSignal>): Boolean {
+        var changed = false
+        for (s in items) {
+            if (byId[s.id] != s) {
+                byId[s.id] = s
+                changed = true
+            }
+        }
+        if (changed) revision = Signals.revision(byId.values.toList())
+        return changed
+    }
+
+    /**
+     * An authoritative answer for [bounds]: objects inside it that the answer no longer holds are
+     * removed, and every returned object replaces the one with the same stable id. Outside the
+     * answered box nothing is touched, so a pan to a new cell cannot erase another one.
+     */
+    fun reconcile(bounds: SignalBounds, fetched: List<RoadSignal>): Boolean {
+        val kept = fetched.mapTo(HashSet()) { it.id }
+        var changed = false
+        val stale = byId.values.filter { it.id !in kept && bounds.contains(it.location, margin = 0.0) }
+        for (s in stale) {
+            byId.remove(s.id)
+            changed = true
+        }
+        for (s in fetched) {
+            if (byId[s.id] != s) {
+                byId[s.id] = s
+                changed = true
+            }
+        }
+        if (changed) revision = Signals.revision(byId.values.toList())
+        return changed
+    }
+
+    fun replace(items: List<RoadSignal>): Boolean {
+        val next = linkedMapOf<String, RoadSignal>()
+        for (s in items) next[s.id] = s
+        if (next == byId) return false
+        byId.clear()
+        byId.putAll(next)
+        revision = Signals.revision(byId.values.toList())
+        return true
+    }
+
+    fun clear() {
+        if (byId.isEmpty()) return
+        byId.clear()
+        revision = 0L
+    }
 }
