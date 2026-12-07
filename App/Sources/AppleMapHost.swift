@@ -419,7 +419,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     func cameraForBounds(north: Double, east: Double, south: Double, west: Double, leftPad: Double, topPad: Double, rightPad: Double, bottomPad: Double) -> AppleCameraState? {
         let midLat = (north + south) * 0.5
-        var spanLat = max(abs(north - south), 0.002)
+        let spanLat = max(abs(north - south), 0.002)
         var spanLng = abs(east - west)
         var midLng = (east + west) * 0.5
         // A route crossing the antimeridian has min/max longitudes near ±180. Fit the short arc,
@@ -600,7 +600,6 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     private func isUserCameraGestureActive() -> Bool {
-        if mapView.isTracking { return true }
         for gr in allGestureRecognizers(in: mapView) {
             if gr.state == .began || gr.state == .changed { return true }
         }
