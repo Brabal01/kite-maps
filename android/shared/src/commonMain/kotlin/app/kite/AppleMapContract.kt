@@ -251,7 +251,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 ?.takeIf { model.previewRouteId == mainRoute.id }
                 ?.let { mainRoute.maneuvers.getOrNull(it) }
             if (previewAt != null) {
-                val anchor = previewAt.alongMeters.coerceIn(0.0, total)
+                val projected = Geo.project(previewAt.location, mainRoute.polyline, geo.cum)
+                val anchor = (if (projected.offset <= 35.0) projected.along else previewAt.alongMeters).coerceIn(0.0, total)
                 val piece = Geo.slice(mainRoute.polyline, max(0.0, anchor - 45.0), min(total, anchor + 70.0), geo.cum)
                 if (piece.size >= 2) {
                     polylines += MapPolylineItem(

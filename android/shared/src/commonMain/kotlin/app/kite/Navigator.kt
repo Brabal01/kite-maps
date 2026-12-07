@@ -879,9 +879,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val from = loc.coord
         val course = if (mode == TravelMode.DRIVE) heading(loc) else null
         val routeId = route.id
-        val reference = p.remainingSeconds
         val total = Geo.length(route.polyline)
-        val remainingLine = Geo.slice(route.polyline, p.alongMeters, total)
         val referenceLive = route.trafficSeconds != null
         val to = destination.location
         val via = stops.map { it.location }
@@ -914,7 +912,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             val choice = FasterRoutes.choose(
                 referenceSeconds = nowP.remainingSeconds.coerceAtLeast(1.0),
                 remainingMeters = nowP.remainingMeters,
-                currentPolyline = remainingLine,
+                currentPolyline = Geo.slice(route.polyline, nowP.alongMeters, Geo.length(route.polyline)),
                 candidates = candidates,
                 rejectedSignature = rejectedAlternative,
             )
