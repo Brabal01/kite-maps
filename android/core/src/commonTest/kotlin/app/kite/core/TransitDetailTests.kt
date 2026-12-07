@@ -232,6 +232,8 @@ class TransitDetailTests {
         assertTrue(phase.path.size >= 2)
         assertEquals(2000L, phase.depart)
         assertEquals(4000L, phase.arrive)
+        assertEquals(2000L, plan.phases[0].depart, "the wait counts down to this boarding stop, not the line origin")
+        assertEquals("Stop B", plan.phases[0].fromName)
         assertNull(TransitPhases.build(trip, boarding, alightStopId = null), "a departure without a chosen exit cannot start")
     }
 

@@ -235,7 +235,37 @@ object TransitPhases {
             stopTimes = stops.subList(boardIndex, alightIndex + 1),
         )
         val phases = mutableListOf<TransitPhase>()
-        phases.add(waitPhase(ride, ridePhase.legIndex, from, 0.0))
+        phases.add(
+            TransitPhase(
+                kind = TransitPhaseKind.WAIT,
+                legIndex = ridePhase.legIndex,
+                line = ridePhase.line,
+                mode = ridePhase.mode,
+                routeType = ridePhase.routeType,
+                color = ridePhase.color,
+                textColor = ridePhase.textColor,
+                headsign = ridePhase.headsign,
+                agency = ridePhase.agency,
+                fromName = boardStop.name,
+                toName = boardStop.name,
+                from = from,
+                to = from,
+                fromStopId = boardStop.id,
+                toStopId = boardStop.id,
+                fromPlatform = boardStop.platform,
+                toPlatform = boardStop.platform,
+                depart = depart,
+                arrive = depart,
+                durationSeconds = 0.0,
+                tripId = ridePhase.tripId,
+                routeId = ridePhase.routeId,
+                directionId = ridePhase.directionId,
+                cancelled = ridePhase.cancelled,
+                realtime = ridePhase.realtime,
+                delayMinutes = ridePhase.delayMinutes,
+                stopTimes = ridePhase.stopTimes,
+            ),
+        )
         phases.add(ridePhase)
         phases.add(alightPhase(ride, ridePhase.legIndex, alightStop, arrive))
         return phases
