@@ -118,6 +118,62 @@ The comparable decision lives in `FasterRoutes` (core, tested):
 | #8 alternatives | same `FasterRoutes` state; dashed optional geometry | same state and layer | `FasterRoutesTests`; card needs iPhone |
 | #9 Places | persistent preference; Apple POI filter; Google layer unavailable | OSM places unaffected | compile + platform capability check; Google map layer blocked |
 
+## 0.10 Third field batch — A (GPS/recenter) through E (transit line)
+
+Baseline for this batch: `32cfc639f132fdffb00afd58b22e4a403191d7bb`. Work commits: `cdb381a` (GPS, stale fix, recenter, Apple camera) and `fb9e80f` (preview fit, signals, minimal panels, transit line details). A final docs commit follows.
+
+### A. GPS, stale fixes and Apple follow camera
+
+- **Root cause of the missing Apple route/puck in photos 2–3:** `AppleMapHost.distanceForZoom` converted MapLibre's "metres across the width" zoom with a flat `1.45` factor. MKMapCamera has a 30° vertical aperture and the view aspect ratio, so the applied camera was about **2.8× too close** (107 m requested at zoom 17.5 produced 38 m). A 5 km route fit was therefore drawn far outside the viewport and the follow target went below the sheet. The fix is in core `AppleCameraMath`, used directly by Swift: `distance = metresAcross * height / (width * 2·tan(15°))`, inverse zoom from the real `centerCoordinateDistance`.
+- The padded follow target is now solved through the real perspective projection, not `net / cos(pitch) × flat metres`. At `zoom=17.5`, `pitch=50°`, `top=480`, `bottom=100` the puck projects to `(844 + 480 − 100)/2 = 612 pt` (test tolerance 3 pt); route ahead remains above it.
+- `getCameraPosition` now derives zoom from MapKit's distance, not `mapView.region` (pitch-dependent).
+- `LocationService.start` publishes the cached `lastKnown` fix through the same intake/callback path; `LocationIntake` also rejects stale and out-of-order cached samples. Cold start no longer stores a fix nobody is told about.
+- `PuckMotion` is the single deterministic fix → snap → displayed point chain. Late/stale samples (>1.5 s) are ignored for motion; at a standstill the puck holds within GPS noise; prediction stops at a standstill, stale or poor fix. Both renderers consume the same `PuckFrame.coord`.
+- `RecenterIntent` waits for a <=30 s, <=100 m fix and a real map (Compose `onSizeChanged` **and** native `MKMapView.window/bounds`). A manual gesture cancels it; the 20 s message does not. Navigation recenter shows "Waiting for a fresh GPS fix…" and clears it on the next fix or a manual pan.
+- Apple overlays are added at `.aboveLabels`; navigation uses flat elevation, configuration changes re-assert overlays/pins/puck. `AuroraPolylineRenderer` calls `createPath()` before drawing the casing.
+- The Apple `onDispose` camera store uses the real fix during follow, not the padded camera target, so a renderer switch does not open ~100 m ahead.
+- Evidence: red-first `AuroraGpsStageATests` (9/11 failed on the extracted baseline), then green. Full core suite **220 tests, 0 failures**; common metadata and `iosSimulatorArm64` compile; Swift syntax parse passes. Device camera pixels remain manual.
+
+### B. Preview instructions
+
+- `Geo.projectNear` limits maneuver projection to a 90 m window around the provider's `alongMeters`; self-crossing, bridge and parallel carriageway branches can no longer steal the preview. `framePreview` and `panPreview` use the same local anchor, and the Apple preview highlight uses it too.
+- Apple fit now applies the computed `MKMapRect` natively with `setVisibleMapRect(_:edgePadding:animated:)`: padding is counted once. Very short/vertical previews expand to at least 120×180 m before fitting; the camera is flattened for the preview. The old `cameraForBounds → zoom → new MKMapCamera` path remains only as a fallback when the native view is not ready.
+- MapLibre pan/pinch during preview now sets `previewManual` as well, so a later swipe keeps the user's scale.
+- `PreviewGeometryTests` (2) covers a parallel pair and a self-crossing loop.
+
+### C. Traffic lights on Apple Maps
+
+- The Apple snapshot reads the same `Navigator.routeSignals` source as MapLibre; no second Overpass request. Pins use stable location-derived ids and a `signalsRevision`; a changed second light with the same count and first point changes the identity.
+- Apple draws a readable three-lamp symbol (not a live signal state), min zoom 14, filtered against the puck (16 m), next turn (20 m), radar/Waze pins (16 m). MapLibre `renderSignals` now keys on `RouteSignals.revision`, not size + first latitude.
+- `SignalTests` covers same-count/second-point changes. Live city coverage remains a device/data check.
+
+### D. Minimal panel and top chrome
+
+- Removed `NovaBrandHeader` from browse, planning and navigation; the search capsule/context card now starts 8 dp below the top safe area.
+- Browse home sheet collapses to a 96 dp grabber + "Favorites and recents" row; favorites/recents appear only when expanded. Place/results sheets no longer steal the bottom safe area from content: `peekHeight` is content height, the system inset is added outside it, so the planning Start CTA remains visible (photo 2's gradient strip).
+- Navigation keeps its 84 pt + safe-area collapsed row (handle, ETA, arrival) and only the expanded sheet can end the trip. Tall place sheets keep Layers and My location reachable in a compact top-right rail.
+- Large-text/rotation/touch acceptance remains an iPhone check.
+
+### E. Transit: one verified service and ordered stops
+
+- The existing v1 plan remains authoritative. New fields preserve `tripId`, `routeId`, `directionId`, agency, line/service names, colours, headsign, from/to stop ids/platforms, scheduled vs actual times, realtime/cancelled flags and every `intermediateStops` entry.
+- `Transitous.trip(tripId)` uses the verified `/api/v1/trip?tripId=…&detailedLegs=true` path (also compatible with v6) and `parseTripDetail` accepts the root-legs shape. Results are cached by provider trip id: 30 s for live, 300 s for timetable. No bulk background fetching.
+- Missing `legGeometry` is labelled: "stops" when real intermediate stop positions exist, "straight" for the honest two-point fallback. Provider shape is never claimed when absent.
+- `TransitLineSheet` is a non-modal bottom panel (no scrim), so map taps still reach stops. Apple and MapLibre `transit-stop` taps both call the same `selectTransitStop`; the selected row and pin update together, fallback ids (`fallback:name:sequence`) are used only when the provider has no id. Closing restores the previous camera and the plan's original route; a "Whole service / My section" toggle is present when both are available.
+- Evidence: `TransitDetailTests` (4) parses live-shaped plan, stop-times, full-trip and missing-shape fixtures. The verified live sample (Olomouc hl. n., one leg, 12 intermediate stops, `legGeometry.points`, realtime) is documented in the task note; no coordinates from a private user trip are committed.
+
+### Measured verification in this batch
+
+| Command | Result |
+|---|---|
+| `:core:jvmTest` (all suites) | PASSED, **220 tests, 0 failures** |
+| `:shared:compileCommonMainKotlinMetadata` | PASSED |
+| `:shared:compileKotlinIosSimulatorArm64` | PASSED |
+| `swiftc -parse App/Sources/AppleMapHost.swift` (Swift 6.4.3, Windows) | PASSED (syntax only) |
+| `git diff --check` | clean |
+| Xcode arm64 Release / Fast IPA | run after final push; see §11 |
+| Physical iPhone | NOT RUN by the agent |
+
 
 ## 1. Route line from preview to navigation (P0)
 

@@ -974,19 +974,23 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
             } else if (!state.loading) {
                 Text("No ordered stop list is available from the provider.", fontSize = KType.caption, color = secondaryText)
             }
-            if (ride?.fromStopId != null || ride?.toStopId != null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ride.fromStopId?.let { id -> Text("From stop id preserved", fontSize = KType.caption2, color = secondaryText, modifier = Modifier.weight(1f)) }
-                }
-            }
             stops.firstOrNull { it.id != null && it.id == state.selectedStopId }?.let { stop ->
-                TextButton(onClick = { model.openStopDepartures(stop) }, modifier = Modifier.align(Alignment.Start)) {
-                    Icon(Icons.Filled.Schedule, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Departures at ${stop.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val providerId = stop.id?.takeUnless { it.startsWith("fallback:") }
+                if (providerId != null) {
+                    TextButton(onClick = { model.openStopDepartures(stop) }, modifier = Modifier.align(Alignment.Start)) {
+                        Icon(Icons.Filled.Schedule, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Departures at ${stop.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
-            Text("Transitous · full service from the provider", fontSize = KType.caption2, color = secondaryText)
+            val footer = when {
+                !state.showFull && state.mine != null -> "Your trip section · timetable provider"
+                state.trip != null && state.error == null -> "Transitous · full service from the provider"
+                state.mine != null -> "Your trip section · full service unavailable"
+                else -> "Provider detail unavailable · only your section is shown"
+            }
+            Text(footer, fontSize = KType.caption2, color = secondaryText)
         }
     }
 }

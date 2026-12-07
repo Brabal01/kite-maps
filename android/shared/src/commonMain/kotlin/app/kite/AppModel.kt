@@ -941,7 +941,7 @@ class AppModel {
 
     /** From a full-line stop to its real departure board, with the provider stop id preserved. */
     fun openStopDepartures(stop: TransitStop) {
-        val id = stop.id ?: return
+        val id = stop.id?.takeUnless { it.startsWith("fallback:") } ?: return
         val lat = stop.lat ?: return
         val lng = stop.lng ?: return
         closeTransitLine()

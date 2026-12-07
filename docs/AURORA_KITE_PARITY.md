@@ -11,20 +11,20 @@ Status in this fork after the navigation work. **Nova** is the original catalogu
 
 | ID | Item | Nova | Fork | Note |
 |---|---|---|---|---|
-| 01 | Active driving navigation | I | F | Aurora HUD, NavGlide, route/TTS/progress; camera ownership and Apple line fixed. |
+| 01 | Active driving navigation | I | F | Aurora HUD, NavGlide, route/TTS/progress; camera ownership and Apple line fixed. Apple zoom now uses the real 30° MapKit aperture; follow anchor is pitch-exact. |
 | 02 | Roundabout guidance | I | F | Roundabout diagram/exit; Valhalla `roundabout_exit_count` decoded. |
 | 03 | Motorway & signboards | Č | Č | Road shields from instructions; Valhalla `sign`/exit numbers not fully mapped to structured shields. |
 | 04 | Lane guidance incl. straight | Č | I | Valhalla lanes with active/valid separated; OSRM valid-only fallback. |
-| 05 | Radar, signals & rail crossing | Č | I | Apple camera pins reuse the OSM/Waze store; live Overpass sample confirmed outside the app. |
+| 05 | Radar, signals & rail crossing | Č | I | Apple camera pins reuse the OSM/Waze store; live Overpass sample confirmed outside the app. Apple traffic lights now reuse `Navigator.routeSignals` with stable ids and a three-lamp symbol; MapLibre keys on the full set revision. |
 | 06 | Congestion & faster route | Č | Č | Google traffic/faster offer kept; comparable remaining-ETA alternatives with a 15 s band are offered for all modes; Valhalla has no live traffic spans. |
 | 07 | Active waypoints / stops | I | F | Add/remove stops and reroute. |
 | 08 | Free Drive | I | F | Kite `Cruise` mode. |
 | 09 | Arrival & parking | Č | F | Arrived card and save-parking action. |
-| 10 | Maneuver preview | I | I | Swipe preview with measured header/sheet camera fit, roundabout entry–exit and stale-fit generation. |
-| 11 | Transit search & alternatives | I | F | Transitous trips. |
-| 12 | Full transit journey timeline | I | F | Trip sheet/legs. |
+| 10 | Maneuver preview | I | I | Swipe preview with measured header/sheet camera fit, roundabout entry–exit and stale-fit generation. Local `Geo.projectNear` prevents parallel/self-crossing branch theft; Apple applies the rect natively with insets once. |
+| 11 | Transit search & alternatives | I | F | Transitous v1 trips; provider trip/route/direction ids retained. |
+| 12 | Full transit journey timeline | I | F | Trip sheet/legs with scheduled vs live times, ordered stops and full-line detail. |
 | 13 | Walk to transit stop | I | F | Transit trip legs and walking route. |
-| 14 | Stop board & departures | I | F | Stop board in Place details. |
+| 14 | Stop board & departures | I | F | Stop board in Place details; each departure keeps trip/route/direction/stop id and opens the whole service. |
 | 15 | Live vehicle positions | B | B | No authorized live-vehicle feed. |
 | 16 | Vehicle & trip detail | Č | Č | Kite trip/leg details only where the source supplies them. |
 | 17 | Active transit ride | Č | Č | Transit guidance exists; live ride state is source-limited. |
@@ -84,10 +84,10 @@ Status in this fork after the navigation work. **Nova** is the original catalogu
 | 71 | Splash / launch screen | I | F | Launch screen configuration. |
 | 72 | First launch (map immediate) | I | F | Welcome then map. |
 | 73 | Optional quick guide / onboarding | I | F | Welcome/Waze intro. |
-| 74 | Location permission flow | I | I | Denied/reduced/system-off/waiting/hardware failure; one-shot pending plan. |
+| 74 | Location permission flow | I | I | Denied/reduced/system-off/waiting/hardware failure; one-shot pending plan. Cached fix is published once; recenter waits for a <=30 s fix and a real laid-out map. |
 | 75 | Map & search loading skeletons | I | F | Existing loading states. |
 | 76 | Offline mode | I | F | Cached style and offline messages; map tiles still require download. |
-| 77 | Lost / inaccurate GPS | I | F | `gpsLost`, estimating, hardware error and rejected route fixes; impossible jumps and one-off degraded drifts are filtered without rejecting the opposite pavement. |
+| 77 | Lost / inaccurate GPS | I | F | `gpsLost`, estimating, hardware error and rejected route fixes; impossible jumps and one-off degraded drifts are filtered without rejecting the opposite pavement. Stale samples no longer drag the displayed puck. |
 | 78 | Route recalculation | I | F | Navigator reroute, transactional route adoption. |
 | 79 | Provider / route failure | I | I | Valhalla explicit failure + Automatic fallback source visible. |
 | 80 | Trip completion & summary | I | F | Arrived card and end-trip summary. |

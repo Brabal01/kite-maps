@@ -18,5 +18,14 @@
 | done | audit fixes: `lineAlpha`, cos pitch, public `mapRectThatFits`, signed sheet drag, `panPreview` padding, stale preview clear | 200 core tests, 0 failures; common/iOS compile | device visual |
 | done | GPS outlier filter | `GpsFilterTests` | stop/go and parallel street |
 | done | Apple Places / Google Places preference | compile; Google map layer correctly unavailable | restart + renderer switch |
-| blocked | final Fast IPA for this batch | runs 47849669647 and 47853728014 queued 15 min, no runner assigned | retry Fast when `xcode-27` capacity returns |
+| done | GPS staged regression suite (cold start, stale fix, recenter intent, MapKit follow math) | `AuroraGpsStageATests` (11), 220 core tests, 0 failures | physical iPhone |
+| done | Apple camera distance uses the 30° vertical aperture + aspect; pitch-exact padded target | deterministic camera tests; common/iOS compile | 3D follow on iPhone |
+| done | cold-start cached fix published once; out-of-order cache guard | `LocationIntake` tests; `GpsFilterTests` | cold start on iPhone |
+| done | explicit recenter intent; real map + Compose layout readiness; manual gesture cancels | `RecenterIntent` tests; iOS compile | pan → one tap |
+| done | native Apple `setVisibleMapRect` preview/route fit, padding once, flat preview | common/iOS compile; Swift parse | swipe/fit on iPhone |
+| done | local maneuver projection in self-crossing/parallel geometry | `PreviewGeometryTests` | echo/parallel junction |
+| done | Apple route traffic lights from `routeSignals`, stable ids/revision, three-light icon | `SignalTests`; iOS compile | covered city junction |
+| done | minimal home sheet, brand header removed from map/plan/nav, sheet safe-area content height | common/iOS compile | iPhone 14 layout |
+| done | full transit line via provider `tripId` + ordered stops + realtime/scheduled split | `TransitDetailTests`; common/iOS compile | live Olomouc line |
+| blocked | final Fast IPA for this batch | awaiting push/run | verify artifact on final SHA |
 | pending | physical iPhone checks | manual checklist in `AURORA_KITE_NAV_REPORT.md` | run checklist |
