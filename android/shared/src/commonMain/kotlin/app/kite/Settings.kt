@@ -59,6 +59,10 @@ object AppSettings {
     var transitLines by bool("transitLines")
     var avoidTolls by bool("avoidTolls")
     var avoidHighways by bool("avoidHighways")
+    /** Automatic tries Valhalla first, then the existing OSRM/Google path; the other two are explicit. */
+    var routeProvider: RouterChoice by Pref("routeProvider",
+        { p -> RouterChoice.entries.firstOrNull { it.name == p.getString("routeProvider") } ?: RouterChoice.AUTO },
+        { e, v -> e.putString("routeProvider", v.name) })
     /** "Use Kite without Google": search and routes from open data only. */
     var noGoogle by bool("noGoogle")
     var speedCameras by bool("speedCameras", true)
@@ -119,8 +123,11 @@ object AppSettings {
     /** Countries where apps may not warn of speed cameras (France, Germany, Switzerland and a few more). */
     val camerasRestricted: Boolean get() = systemCountry() in setOf("FR", "DE", "CH", "CY", "SK", "TR")
 
-    /** Waze belongs to Google, so "Use Kite without Google" turns it off too. */
-    val wazeOn: Boolean get() = waze && !noGoogle
+    /**
+     * The Waze layer is its own source switch: turning off Kite's Google integrations must not
+     * silently hide incidents the user opted into. The Waze intro still asks for consent once.
+     */
+    val wazeOn: Boolean get() = waze
     /** Ask about Waze once: not to someone who chose no Google, since Waze is Google's. */
     val needsWazeChoice: Boolean get() = !wazeAsked && !noGoogle
     val wazePolice: Boolean get() = Waze.shares.contains(WazeAlert.Kind.POLICE)

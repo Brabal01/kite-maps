@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.kite.core.LatLng
+import kotlin.math.abs
 
 /** A GPS fix as the app uses it. */
 data class Fix(
@@ -25,6 +26,12 @@ data class Fix(
 
 /** What the phone says about Kite's location access. */
 data class LocationAccess(val authorized: Boolean, val reducedAccuracy: Boolean, val systemOff: Boolean)
+
+/** A fix Kite may plan a trip from: real coordinates, fresh enough, not a wild accuracy guess. */
+val Fix.usableForRoute: Boolean
+    get() = lat.isFinite() && lng.isFinite() &&
+        !(abs(lat) < 1e-7 && abs(lng) < 1e-7) &&
+        ageMs in 0..120_000 && accuracy.isFinite() && accuracy in 0.0..200.0
 
 /**
  * The phone's own GPS (Android's LocationManager, Apple's Core Location), with no Google Play
@@ -54,6 +61,9 @@ object LocationService {
     /** The phone's own Location switch is off (Kite's permission can still be on). */
     var systemOff by mutableStateOf(false); private set
     var reducedAccuracy by mutableStateOf(false); private set
+    /** The last hardware failure (e.g. Core Location refused), cleared by the next usable fix. */
+    var hardwareError by mutableStateOf<String?>(null); private set
+    var onHardwareError: ((String) -> Unit)? = null
     var onUpdate: ((Fix) -> Unit)? = null
 
     private var started = false
@@ -64,9 +74,16 @@ object LocationService {
 
     fun inject(f: Fix) { last = f; onUpdate?.invoke(f) }
 
+    /** A platform GPS failure: show it once, but never pretend it is a position. */
+    fun hardwareFailed(message: String) {
+        hardwareError = message
+        onHardwareError?.invoke(message)
+    }
+
     private fun handle(f: Fix, fromGps: Boolean) {
         if (simulating) return
         if (elapsedRealtime() - f.elapsedMs > 120_000) return
+        hardwareError = null
         // A network fix is only taken while GPS hasn't given anything for a while.
         val prev = last
         if (!fromGps && prev != null && prev.accuracy < f.accuracy && f.elapsedMs - prev.elapsedMs < 10_000) return

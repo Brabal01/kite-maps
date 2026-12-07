@@ -125,6 +125,13 @@ class NavGlide {
         puckPushed = null
     }
 
+    /** A new renderer/scope took over mid-drive: the old frame loop died with its Compose screen. */
+    fun restart() {
+        loop?.cancel(); loop = null
+        running = false
+        if (nav != null) start()
+    }
+
     private fun clearPuck() {
         (map?.style?.getSource(PUCK) as? GeoJsonSource)?.setGeoJson(emptyList())
         map?.setNavPuck(null, 0.0)

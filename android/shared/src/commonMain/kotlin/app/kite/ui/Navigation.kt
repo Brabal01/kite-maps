@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,8 +47,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,6 +119,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
     val north = AppSettings.driveLook == MapLook.NORTH
     val risk = nav.policeRisk
     val showRiskChip = risk != null && !nav.arrived && PoliceRisk.level(risk) != PoliceRisk.Level.LOW
+    val previewing = model.previewIndex != null && model.previewRouteId == nav.route.id
 
     fun etaText(): String {
         val left = nav.progress?.remainingSeconds ?: nav.route.durationSeconds
@@ -147,7 +152,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
                         model.endNavigation()
                     }
-                } else InstructionBanner(nav)
+                } else InstructionBanner(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
                 // On a short phone with a warning card up, the standstill line gives way like the other notes.
@@ -240,11 +245,11 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             }
             if (!nav.following) {
                 AuroraPrimaryButton(
-                    title = "Re-centre",
+                    title = if (previewing) "Back to navigation" else "Re-centre",
                     icon = Icons.Filled.NearMe,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                     height = 48.dp,
-                    onClick = { model.recenterNav() },
+                    onClick = { if (previewing) model.endManeuverPreview(true) else model.recenterNav() },
                 )
             }
             // A faster way: two big buttons instead of the route just changing under you.
@@ -345,16 +350,21 @@ object Banner {
  * bold white maneuver arrow, instruction/street, distance on right, optional driving-only lane bar, and frosted "Then" bar.
  */
 @Composable
-fun InstructionBanner(nav: Navigator) {
+fun InstructionBanner(model: AppModel, nav: Navigator) {
     val dark = LocalDark.current
-    val m = nav.nextManeuver
+    val previewIndex = model.previewIndex?.takeIf { model.previewRouteId == nav.route.id }
+    val preview = previewIndex != null
+    val m = previewIndex?.let { nav.route.maneuvers.getOrNull(it) } ?: nav.nextManeuver
     val leftTraffic = Geo.drivesOnLeft(m?.location ?: LatLng(0.0, 0.0))
     val refs = RoadRefs.find(m?.instruction ?: "")
     val p = nav.progress
     val isDriving = nav.route.mode == TravelMode.DRIVE
+    val distance = if (preview && m != null && p != null) max(0.0, m.alongMeters - p.alongMeters) else p?.distanceToNext
+    val density = LocalDensity.current
+    val swipeThreshold = with(density) { 32.dp.toPx() }
 
     // Compact pill on very long highway stretches (> 3.2 km).
-    if (isDriving && p != null && p.distanceToNext > 3200 && m?.type != ManeuverType.ARRIVE) {
+    if (!preview && isDriving && distance != null && distance > 3200 && m?.type != ManeuverType.ARRIVE) {
         val head = Banner.headline(m)
         Row(Modifier.fillMaxWidth()) {
             Row(
@@ -365,13 +375,13 @@ fun InstructionBanner(nav: Navigator) {
                     .background(Aurora.ctaGradient)
                     .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                     .padding(horizontal = 16.dp)
-                    .clearAndSetSemantics { contentDescription = "In ${Fmt.distance(p.distanceToNext)}, $head" },
+                    .clearAndSetSemantics { contentDescription = "In ${Fmt.distance(distance)}, $head" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (m?.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(m.roundabout, m.exit ?: 1, leftTraffic, Modifier.size(32.dp), number = false)
                 else Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(28.dp))
-                Text(Fmt.distance(p.distanceToNext), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
+                Text(Fmt.distance(distance), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
                 if (refs.isNotEmpty()) refs.take(2).forEach { RoadShield(it) }
                 else Text(
                     Banner.split(head)?.second ?: head,
@@ -388,9 +398,51 @@ fun InstructionBanner(nav: Navigator) {
     }
 
     // Driving lane guidance only — never shown in walking mode (R09 / spec 3.4).
-    val lanes = if (isDriving && m != null && p != null && p.distanceToNext < 1_500) LaneGuide.lanes(m, leftTraffic) else null
+    val lanes = if (isDriving && m != null && distance != null && distance < 1_500) LaneGuide.lanes(m, leftTraffic) else null
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .pointerInput(nav.route.id, previewIndex) {
+                var total = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { total = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        total += dragAmount
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        if (abs(total) >= swipeThreshold) {
+                            // Left = next instruction, right = previous; back at the live one ends the preview.
+                            if (total < 0) model.previewManeuver(1) else model.previewManeuver(-1)
+                        }
+                        total = 0f
+                    },
+                    onDragCancel = { total = 0f },
+                )
+            }
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("Next instruction") { model.previewManeuver(1); true },
+                    CustomAccessibilityAction("Previous instruction") { model.previewManeuver(-1); true },
+                    CustomAccessibilityAction("Back to navigation") { model.endManeuverPreview(recenter = true); true },
+                )
+            },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (preview && m != null) {
+            Row(
+                Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Visibility, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
+                Text("Instruction preview", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Spacer(Modifier.weight(1f))
+                Text("Next", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark), modifier = Modifier.tap { model.previewManeuver(1) }.padding(6.dp))
+                Text("Recentre", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark), modifier = Modifier.tap { model.recenterPreview() }.padding(6.dp))
+                Text("Back", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark), modifier = Modifier.tap { model.endManeuverPreview(true) }.padding(6.dp))
+            }
+        }
         // Main vibrant Aurora blue gradient maneuver card
         Row(
             Modifier
@@ -426,10 +478,10 @@ fun InstructionBanner(nav: Navigator) {
                     Text("onto $it", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (p != null) {
+            if (distance != null) {
                 Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
                 Text(
-                    Fmt.distance(p.distanceToNext),
+                    Fmt.distance(distance),
                     fontSize = 24.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
@@ -454,8 +506,9 @@ fun InstructionBanner(nav: Navigator) {
             }
         }
 
-        // Secondary "Then" frosted pill (R03/R08/R09)
-        if (nav.thenManeuver != null) {
+        // Secondary "Then" frosted pill (R03/R08/R09). Hidden while previewing another junction:
+        // that is a separate look at the route, not the live next instruction.
+        if (!preview && nav.thenManeuver != null) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -871,13 +924,20 @@ fun WazeCard(ahead: WazeAhead) {
 
 /** A Waze report tapped on the map: what, where, how fresh, how many drivers agree. Goes by itself after a while. */
 @Composable
-fun WazeInfoToast(model: AppModel, info: WazeAlert) {
+fun WazeInfoToast(model: AppModel, info: WazeAlert, aboveTripBar: Boolean = false) {
     LaunchedEffect(info.id) {
         if (DemoScript.active) return@LaunchedEffect
         delay(9_000)
         if (model.wazeInfo?.id == info.id) model.wazeInfo = null
     }
-    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 64.dp)) { WazeInfoCard(info) { model.wazeInfo = null } }
+    if (aboveTripBar) {
+        // During guidance: low on the screen, above the trip bar, so the next instruction stays visible.
+        Box(Modifier.fillMaxSize().navigationBarsPadding(), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.padding(bottom = 104.dp)) { WazeInfoCard(info) { model.wazeInfo = null } }
+        }
+    } else {
+        Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 64.dp)) { WazeInfoCard(info) { model.wazeInfo = null } }
+    }
 }
 
 @Composable
@@ -1276,15 +1336,27 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
         return want.firstOrNull { it in lane.indications } ?: lane.indications[0]
     }
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        val anyActive = lanes.any { it.active }
         lanes.take(6).forEach { lane ->
+            val usable = lane.valid || lane.active
+            // Provider-native active is the strongest; otherwise a valid OSRM lane is the recommendation.
+            val recommended = lane.active || (!anyActive && lane.valid)
             Box(
                 Modifier
                     .size(44.dp, 38.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (lane.valid) Color(0xFF0084FF) else Color.White.copy(alpha = 0.08f)),
+                    .background(
+                        when {
+                            recommended -> Color(0xFF0084FF)
+                            usable -> Color(0xFF0084FF).copy(alpha = 0.42f)
+                            else -> Color.White.copy(alpha = 0.08f)
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(laneIcon(pick(lane)), null, tint = if (lane.valid) Color.White else Color.White.copy(alpha = 0.55f), modifier = Modifier.size(26.dp))
+                Icon(laneIcon(pick(lane)), null,
+                    tint = if (recommended) Color.White else Color.White.copy(alpha = if (usable) 0.86f else 0.45f),
+                    modifier = Modifier.size(26.dp))
             }
         }
     }

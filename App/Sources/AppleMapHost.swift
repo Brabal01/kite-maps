@@ -1,6 +1,7 @@
 import Foundation
 import KiteShared
 import MapKit
+import QuartzCore
 import UIKit
 
 /**
@@ -53,6 +54,29 @@ private final class AuroraPolyline: MKPolyline {
     var isDashed: Bool = false
     var isAlternative: Bool = false
     var routeIndex: Int32 = -1
+    var revision: Int64 = 0
+}
+
+/** Casing + core in one renderer: the active route stays readable over light and satellite maps. */
+private final class AuroraPolylineRenderer: MKPolylineRenderer {
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        let poly = overlay as? AuroraPolyline
+        let alpha: CGFloat = poly?.isAlternative == true ? 0.78 : 0.98
+        let casing = UIColor(white: 0.02, alpha: alpha * 0.55)
+        let casingWidth = lineWidth + (poly?.isAlternative == true ? 2.0 : 3.0)
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        if poly?.isDashed == true {
+            context.setLineDash(phase: 0, lengths: [2.0 / zoomScale, 8.0 / zoomScale])
+        }
+        context.setStrokeColor(casing.cgColor)
+        context.setLineWidth(casingWidth / zoomScale)
+        context.addPath(path)
+        context.strokePath()
+        context.restoreGState()
+        super.draw(mapRect, zoomScale: zoomScale, in: context)
+    }
 }
 
 private final class AppleMapHostController: NSObject, AppleMapController, MKMapViewDelegate, UIGestureRecognizerDelegate {
@@ -62,14 +86,18 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var lastDark: Bool?
     private var lastSatellite: Bool?
     private var lastTraffic: Bool?
-    private var lastPolylineSignature: String = ""
     private var lastPinSignature: String = ""
 
     private var userAnnotation: AuroraAnnotation?
     private var navPuckAnnotation: AuroraAnnotation?
-    private var renderedPolylines: [AuroraPolyline] = []
+    /** Overlays by stable id; only changed revisions are replaced, so a GPS tick never wipes the route. */
+    private var renderedPolylines: [String: AuroraPolyline] = [:]
+    private var renderedPolylineRevision: [String: Int64] = [:]
     private var renderedPinAnnotations: [AuroraAnnotation] = []
-    private var isProgrammaticCameraMove = false
+    /** Camera moves done by Kite stay programmatic only until this time (MapKit has no completion for setCamera). */
+    private var programmaticCameraUntil: CFTimeInterval = 0
+    /** Debounced "camera settled" callback: follow ticks are individual camera sets, not idles. */
+    private var idleWork: DispatchWorkItem?
 
     var view: UIView { mapView }
 
@@ -98,13 +126,27 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         longPress.delegate = self
         mapView.addGestureRecognizer(longPress)
 
+        // Two fingers held still on two places: measure the straight-line distance. A pinch, rotate,
+        // pitch or pan starts moving the touches, so this press fails and the map gesture keeps them.
+        let measure = UILongPressGestureRecognizer(target: self, action: #selector(handleMeasurePress(_:)))
+        measure.numberOfTouchesRequired = 2
+        measure.minimumPressDuration = 0.42
+        measure.allowableMovement = 14
+        measure.cancelsTouchesInView = false
+        measure.delegate = self
+        mapView.addGestureRecognizer(measure)
+
         applyMapConfiguration(dark: true, satellite: false, traffic: true)
     }
 
     func destroy() {
+        idleWork?.cancel()
         mapView.delegate = nil
         mapView.removeOverlays(mapView.overlays)
         mapView.removeAnnotations(mapView.annotations)
+        renderedPolylines.removeAll()
+        renderedPolylineRevision.removeAll()
+        renderedPinAnnotations.removeAll()
     }
 
     private func onMain(_ block: @escaping () -> Void) {
@@ -178,19 +220,26 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     private func updatePolylines(_ items: [MapPolylineItem]) {
-        let sig = items.map { "\($0.id):\($0.coords.count):\($0.colorHex):\($0.width):\($0.dashed)" }.joined(separator: "|")
-        if sig == lastPolylineSignature { return }
-        lastPolylineSignature = sig
+        var present = Set<String>()
+        present.reserveCapacity(items.count)
 
-        if !renderedPolylines.isEmpty {
-            mapView.removeOverlays(renderedPolylines)
-            renderedPolylines.removeAll()
-        }
-
-        var next: [AuroraPolyline] = []
         for item in items {
+            present.insert(item.id)
             let count = item.coords.count
+            let existing = renderedPolylines[item.id]
+            let sameRevision = renderedPolylineRevision[item.id] == item.revision
+            let stillOnMap = existing.map { overlay in mapView.overlays.contains { ($0 as AnyObject) === overlay } } ?? false
+            if count >= 2, let existing, sameRevision, existing.pointCount == count, stillOnMap {
+                continue
+            }
+
+            if let old = renderedPolylines[item.id] {
+                mapView.removeOverlay(old)
+                renderedPolylines.removeValue(forKey: item.id)
+                renderedPolylineRevision.removeValue(forKey: item.id)
+            }
             guard count >= 2 else { continue }
+
             var coords = [CLLocationCoordinate2D]()
             coords.reserveCapacity(count)
             for pt in item.coords {
@@ -203,16 +252,24 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             poly.isDashed = item.dashed
             poly.isAlternative = item.isAlternative
             poly.routeIndex = item.routeIndex
-            next.append(poly)
+            poly.revision = item.revision
+            renderedPolylines[item.id] = poly
+            renderedPolylineRevision[item.id] = item.revision
+            // Added in snapshot order (alternatives, driven part, active route, traffic), so the
+            // active route keeps a higher presentation priority than the grey ones.
+            mapView.addOverlay(poly, level: .aboveRoads)
         }
-        renderedPolylines = next
-        if !next.isEmpty {
-            mapView.addOverlays(next, level: .aboveRoads)
+
+        let stale = renderedPolylines.keys.filter { !present.contains($0) }
+        for id in stale {
+            if let poly = renderedPolylines[id] { mapView.removeOverlay(poly) }
+            renderedPolylines.removeValue(forKey: id)
+            renderedPolylineRevision.removeValue(forKey: id)
         }
     }
 
     private func updatePins(_ items: [MapPinItem]) {
-        let sig = items.map { "\($0.id):\($0.lat),\($0.lng):\($0.title):\($0.selected):\($0.colorHex)" }.joined(separator: "|")
+        let sig = items.map { "\($0.id):\($0.lat),\($0.lng):\($0.title):\($0.subtitle):\($0.kind):\($0.selected):\($0.colorHex)" }.joined(separator: "|")
         if sig == lastPinSignature { return }
         lastPinSignature = sig
 
@@ -323,32 +380,39 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     func moveCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double) {
         onMain { [weak self] in
             guard let self else { return }
-            self.isProgrammaticCameraMove = true
             let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
+            // A short programmatic window: regionWillChange for this move must not stop following.
+            self.programmaticCameraUntil = CACurrentMediaTime() + 0.35
             self.mapView.setCamera(cam, animated: false)
-            self.isProgrammaticCameraMove = false
         }
     }
 
     func animateCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double, durationMs: Int32) {
         onMain { [weak self] in
             guard let self else { return }
-            self.isProgrammaticCameraMove = true
             let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
             let secs = max(0.12, min(Double(durationMs) / 1000.0, 1.5))
-            UIView.animate(withDuration: secs, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
-                self.mapView.camera = cam
-            } completion: { _ in
-                self.isProgrammaticCameraMove = false
-            }
+            // MapKit's own camera animation is interruptible by a pan/pinch; a UIView animation is not.
+            self.programmaticCameraUntil = CACurrentMediaTime() + secs + 0.35
+            self.mapView.setCamera(cam, animated: true)
         }
     }
 
     func cameraForBounds(north: Double, east: Double, south: Double, west: Double, leftPad: Double, topPad: Double, rightPad: Double, bottomPad: Double) -> AppleCameraState? {
         let midLat = (north + south) * 0.5
-        let midLng = (east + west) * 0.5
-        let spanLat = max(abs(north - south), 0.002)
-        let spanLng = max(abs(east - west), 0.002)
+        var spanLat = max(abs(north - south), 0.002)
+        var spanLng = abs(east - west)
+        var midLng = (east + west) * 0.5
+        // A route crossing the antimeridian has min/max longitudes near ±180. Fit the short arc,
+        // not 358° of the world; keep the centre on the same side as the route.
+        if spanLng > 180.0 {
+            spanLng = max(360.0 - spanLng, 0.002)
+            midLng += 180.0
+            while midLng > 180.0 { midLng -= 360.0 }
+            while midLng < -180.0 { midLng += 360.0 }
+        } else {
+            spanLng = max(spanLng, 0.002)
+        }
 
         let w = max(Double(mapView.bounds.width) - leftPad - rightPad, 120.0)
         let h = max(Double(mapView.bounds.height) - topPad - bottomPad, 160.0)
@@ -422,7 +486,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
             var bestAlt: (AuroraPolyline, Double)?
             var bestMain: (AuroraPolyline, Double)?
-            for poly in renderedPolylines {
+            for poly in renderedPolylines.values {
                 guard poly.routeIndex >= 0 else { continue }
                 let d = distanceMeters(from: mapPt, to: poly)
                 if d <= thresholdMeters {
@@ -453,6 +517,16 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         callbacks.onMapLongPressed(lat: coord.latitude, lng: coord.longitude)
     }
 
+    @objc private func handleMeasurePress(_ gr: UILongPressGestureRecognizer) {
+        guard gr.state == .began, gr.numberOfTouches >= 2 else { return }
+        // Only the two real map touches count: overlays and controls are separate views and do not
+        // reach this recognizer. Both points are projected with the live map projection.
+        let a = mapView.convert(gr.location(ofTouch: 0, in: mapView), toCoordinateFrom: mapView)
+        let b = mapView.convert(gr.location(ofTouch: 1, in: mapView), toCoordinateFrom: mapView)
+        guard CLLocationCoordinate2DIsValid(a), CLLocationCoordinate2DIsValid(b) else { return }
+        callbacks.onMeasurePoints(aLat: a.latitude, aLng: a.longitude, bLat: b.latitude, bLng: b.longitude)
+    }
+
     private func distanceMeters(from pt: MKMapPoint, to polyline: MKPolyline) -> Double {
         let count = polyline.pointCount
         guard count >= 2 else { return .greatestFiniteMagnitude }
@@ -475,7 +549,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     // MARK: - MKMapViewDelegate
 
     func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
-        if !isProgrammaticCameraMove && isUserGestureActive() {
+        idleWork?.cancel()
+        if isUserCameraGestureActive() {
+            // An explicit touch always wins over a follow tick or an in-flight programmatic move.
+            callbacks.onGestureStarted()
+        } else if CACurrentMediaTime() > programmaticCameraUntil {
+            // A non-programmatic camera change (double tap, accessibility action, layout): stop following.
             callbacks.onGestureStarted()
         }
     }
@@ -485,14 +564,29 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-        callbacks.onCameraIdle(camera: getCameraPosition())
+        // Per-frame follow updates each end a region change; only a real pause is an idle viewport.
+        idleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.callbacks.onCameraIdle(camera: self.getCameraPosition())
+        }
+        idleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
     }
 
-    private func isUserGestureActive() -> Bool {
-        for sub in mapView.subviews {
-            for gr in sub.gestureRecognizers ?? [] {
-                if gr.state == .began || gr.state == .changed { return true }
-            }
+    /** MKMapView keeps its pan/pinch/rotate recognizers on nested scroll/container views, not only on itself. */
+    private func allGestureRecognizers(in view: UIView) -> [UIGestureRecognizer] {
+        var out = view.gestureRecognizers ?? []
+        for sub in view.subviews {
+            out.append(contentsOf: allGestureRecognizers(in: sub))
+        }
+        return out
+    }
+
+    private func isUserCameraGestureActive() -> Bool {
+        if mapView.isTracking { return true }
+        for gr in allGestureRecognizers(in: mapView) {
+            if gr.state == .began || gr.state == .changed { return true }
         }
         return false
     }
@@ -501,8 +595,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         guard let poly = overlay as? AuroraPolyline else {
             return MKOverlayRenderer(overlay: overlay)
         }
-        let renderer = MKPolylineRenderer(polyline: poly)
-        renderer.strokeColor = uiColor(poly.colorHex).withAlphaComponent(poly.isAlternative ? 0.72 : 0.96)
+        let renderer = AuroraPolylineRenderer(polyline: poly)
+        renderer.strokeColor = uiColor(poly.colorHex).withAlphaComponent(poly.isAlternative ? 0.72 : 0.98)
         renderer.lineWidth = poly.lineWidth
         renderer.lineCap = .round
         renderer.lineJoin = .round
@@ -578,6 +672,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         case "saved": return "bookmark.fill"
         case "stop": return "flag.fill"
         case "waze": return "exclamationmark.triangle.fill"
+        case "camera-speed": return "speedometer"
+        case "camera-plate": return "camera.fill"
+        case "measure-a": return "a.circle.fill"
+        case "measure-b": return "b.circle.fill"
+        case "preview": return "location.north.circle.fill"
         default: return "mappin"
         }
     }

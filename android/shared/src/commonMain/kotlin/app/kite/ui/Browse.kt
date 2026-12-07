@@ -829,3 +829,28 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
         }
     }
 }
+
+/**
+ * The two-finger distance result: A, B, air distance. It owns its overlay and never changes a
+ * route, an alert, a saved place or the GPS. Kept after the fingers lift, until closed.
+ */
+@Composable
+fun MapMeasurePanel(model: AppModel, m: MapMeasure) {
+    val dark = LocalDark.current
+    Box(Modifier.fillMaxSize().padding(bottom = 92.dp), contentAlignment = Alignment.BottomCenter) {
+        Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Air distance", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = secondaryText)
+                Text(Fmt.distance(m.meters), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
+                Text("A → B · straight line, no routing", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1)
+            }
+            Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { Phone.copy(Fmt.distance(m.meters)) }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.ContentCopy, "Copy distance", tint = primaryText, modifier = Modifier.size(20.dp))
+            }
+            Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.measure = null }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, "End measurement", tint = primaryText, modifier = Modifier.size(22.dp))
+            }
+        }
+    }
+}

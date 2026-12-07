@@ -22,7 +22,10 @@ actual object GpsHardware {
 
         override fun locationManagerDidChangeAuthorization(manager: CLLocationManager) { onChange?.invoke() }
 
-        override fun locationManager(manager: CLLocationManager, didFailWithError: NSError) {}
+        override fun locationManager(manager: CLLocationManager, didFailWithError: NSError) {
+            // Never leave a silent gap: the UI can say the GPS failed and offer a real retry.
+            LocationService.hardwareFailed("Location is unavailable right now. Check that Location Services are on, then try again.")
+        }
     }
 
     init {

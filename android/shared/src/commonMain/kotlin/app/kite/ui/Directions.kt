@@ -287,6 +287,14 @@ fun delayColor(r: Route, dark: Boolean): Color = when (r.delayLevel) {
     else -> Vela.accentText(dark)
 }
 
+/** The route's actual provider, so a fallback is visible instead of silently changing data. */
+fun routeSourceLabel(r: Route): String = when (r.source) {
+    "valhalla" -> "Valhalla"
+    "google" -> "Google"
+    "osm" -> "OSRM"
+    else -> r.source
+}
+
 
 /** The place shuts before, or just as, this trip gets there. */
 fun closingWarning(d: DirectionsState): ClosingCheck.Warning? {
@@ -476,7 +484,7 @@ fun TripHeader(model: AppModel) {
                             slowNow(route) -> "+${Fmt.duration(route.durationSeconds - route.typicalSeconds)} traffic · arrive ${Fmt.arrivalTime(route.durationSeconds)}"
                             route.summary != null -> "via ${route.summary} · arrive ${Fmt.arrivalTime(route.durationSeconds)}"
                             else -> "Arrive ${Fmt.arrivalTime(route.durationSeconds)}"
-                        }
+                        } + " · " + routeSourceLabel(route)
                         Text(sub, fontSize = 12.sp, color = if (slowNow(route)) delayColor(route, dark) else secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Icon(
@@ -515,9 +523,14 @@ fun TripHeader(model: AppModel) {
                     }
                     else -> Column(Modifier.heightIn(min = 48.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(d.errors[d.mode] ?: "No route found.", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
-                        if (model.location.denied) PillButton("Open Settings", Icons.Filled.MyLocation, filled = true) { LocationService.openSettings() }
-                        else if (d.errors[d.mode]?.let { it == "No route found." || it.startsWith("Couldn't") || it.startsWith("No internet") } == true)
-                            PillButton("Try again", Icons.Filled.Refresh) { model.reloadRoutes() }
+                        when {
+                            model.location.denied || model.location.systemOff ->
+                                PillButton("Open Settings", Icons.Filled.MyLocation, filled = true) { LocationService.openSettings() }
+                            model.userLatLng == null && d.origin == null ->
+                                PillButton("Set start manually", Icons.Filled.Place) { model.pickingOrigin = true }
+                            d.errors[d.mode]?.let { it == "No route found." || it.startsWith("Couldn't") || it.startsWith("No internet") || it.startsWith("Still waiting") } == true ->
+                                PillButton("Try again", Icons.Filled.Refresh) { model.reloadRoutes() }
+                        }
                     }
                 }
             }

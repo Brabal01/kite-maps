@@ -861,14 +861,15 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val course = heading(loc); val id = route.id; val planned = p.remainingSeconds / trafficScale
         val to = destination.location; val via = stops.map { it.location }
         scope.launch {
-            val r = runCatching { Directions.routes(from, to, TravelMode.DRIVE, avoidHighways, avoidTolls, via = via, heading = course) }.getOrNull()
+            val r = runCatching { Directions.routes(from, to, TravelMode.DRIVE, avoidHighways, avoidTolls, via = via, heading = course, router = AppSettings.routeProvider) }.getOrNull()
             trafficLoading = false
             val fresh = r?.routes?.firstOrNull() ?: return@launch
             val nowP = progress ?: return@launch
             // Arrived (or ended) while asking: no new route, and no "Found a faster route" in the car park.
-            if (stopped || arrived || route.id != id || rerouting || planned <= 0 || fresh.trafficSeconds == null) return@launch
+            val freshSeconds = fresh.trafficSeconds ?: fresh.durationSeconds
+            if (stopped || arrived || route.id != id || rerouting || planned <= 0 || freshSeconds <= 0) return@launch
             val current = nowP.remainingSeconds
-            val saving = current - fresh.durationSeconds
+            val saving = current - freshSeconds
             val sameWay = abs(fresh.distanceMeters - nowP.remainingMeters) < max(300.0, nowP.remainingMeters * 0.03)
             // A faster way back along a road that was tapped away is no offer at all.
             if (!sameWay && saving > max(300.0, current * 0.1) && !Directions.touches(fresh.polyline, avoid)) {
@@ -990,7 +991,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val avoid = if (mode == TravelMode.DRIVE) this.avoid else emptyList()
         scope.launch {
             var r = runCatching {
-                Directions.routes(from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle, stops.map { it.location }, course)
+                Directions.routes(from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle, stops.map { it.location }, course,
+                    router = AppSettings.routeProvider)
             }.getOrNull()
             // The new way goes back along a road tapped away on the plan: the way round it instead,
             // when there is one (otherwise the usual route, rather than none at all).
@@ -1073,10 +1075,12 @@ object LaneGuide {
 
     /** The lanes with words for the good ones, by the edge they touch. */
     fun named(lanes: List<Lane>): Pair<List<Lane>, String>? {
-        val valid = lanes.indices.filter { lanes[it].valid }
+        val active = lanes.any { it.active }
+        val valid = lanes.indices.filter { if (active) lanes[it].active else lanes[it].valid }
         val first = valid.firstOrNull() ?: return null
         val last = valid.last()
-        if (valid.size >= lanes.size) return null
+        // All lanes valid and none marked active: nothing useful to distinguish.
+        if (!active && valid.size >= lanes.size) return null
         val n = lanes.size; val count = valid.size
         val many = if (count > 1) "$count lanes" else "lane"
         val words = when {

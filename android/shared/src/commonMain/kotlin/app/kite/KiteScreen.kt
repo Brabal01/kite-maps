@@ -1,6 +1,7 @@
 package app.kite
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
@@ -21,8 +22,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.withTimeoutOrNull
 import app.kite.core.KeyValue
 import app.kite.core.LatLng
 import app.kite.core.RoadCache
@@ -110,7 +116,8 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 s.traffic, s.satellite, s.terrain, s.transitLines, s.speedCameras, s.plateCameras, s.wazeOnMap, s.wazeHeatmap,
                 s.home, s.work, s.parking, s.saved, LocationService.authorized, model.tab,
                 s.welcomed, s.noGoogle, s.surveillanceCameras,
-                s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports)
+                s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports, model.measure,
+                model.previewIndex, model.nav?.route?.id, model.nav?.progress?.alongMeters)
         }.collect { kiteMap.render() }
     }
     // Kept on while driving; once arrived the phone goes in a pocket, so the screen may sleep.
@@ -158,8 +165,11 @@ fun KiteScreen(model: AppModel = Kite.model) {
             }
         }
         val info = model.wazeInfo
-        if (info != null && nav == null && model.tab == AppTab.MAP) {
-            WazeInfoToast(model, info)
+        if (info != null) {
+            WazeInfoToast(model, info, aboveTripBar = nav != null)
+        }
+        if (model.measure != null && nav == null && model.directions == null && model.tab == AppTab.MAP) {
+            MapMeasurePanel(model, model.measure!!)
         }
         val cam = model.liveCam
         if (cam != null && nav == null && model.tab == AppTab.MAP) {
@@ -227,11 +237,45 @@ fun KiteMapView(model: AppModel, kiteMap: KiteMap, modifier: Modifier) {
             }
         }
     }
-    MaplibreMap(modifier, state, interactions = interactions, overlay = {
+    MaplibreMap(modifier.then(Modifier.pointerInput(kiteMap, density) {
+        awaitTwoFingerHold { a, b -> kiteMap.measureScreenPoints(a.x, a.y, b.x, b.y, density) }
+    }), state, interactions = interactions, overlay = {
         Box(Modifier.fillMaxSize().navigationBarsPadding()) {
             MapCredits(Modifier.align(Alignment.BottomStart).padding(start = 8.dp), dock = model.nav == null && model.tab == AppTab.MAP)
         }
     })
+}
+
+/**
+ * Two fingers held still for about 420 ms. It only watches (never consumes): a pinch, rotate,
+ * pitch or pan moves a finger and cancels, leaving MapLibre's own gesture untouched.
+ */
+private suspend fun PointerInputScope.awaitTwoFingerHold(onHold: (Offset, Offset) -> Unit) {
+    awaitEachGesture {
+        val two: Pair<Offset, Offset>? = withTimeoutOrNull(260) {
+            var found: Pair<Offset, Offset>? = null
+            while (found == null) {
+                val event = awaitPointerEvent()
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.size == 2) found = pressed[0].position to pressed[1].position
+                else if (pressed.isEmpty() || pressed.size > 2) break
+            }
+            found
+        }
+        if (two == null) return@awaitEachGesture
+        val moved = withTimeoutOrNull(430) {
+            var left = false
+            while (!left) {
+                val event = awaitPointerEvent()
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.size != 2) left = true
+                else if (pressed.any { it.positionChange().getDistance() > 10f }) left = true
+            }
+            left
+        }
+        // Timeout means both fingers stayed still for the whole hold.
+        if (moved == null) onHold(two.first, two.second)
+    }
 }
 
 /**

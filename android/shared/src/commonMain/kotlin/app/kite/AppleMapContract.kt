@@ -3,6 +3,8 @@ package app.kite
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import app.kite.core.*
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /** Narrow pin descriptor shared between Kite's AppModel and native map renderers (Apple Maps / MapLibre). */
@@ -26,7 +28,31 @@ data class MapPolylineItem(
     val dashed: Boolean,
     val isAlternative: Boolean,
     val routeIndex: Int,
+    /**
+     * Changes whenever the geometry, the accepted route or the driven part of it changes.
+     * Native renderers must treat this as the identity of the shape: two snapshots can have the
+     * same id and point count and still describe different roads (re-routes, progress slicing).
+     */
+    val revision: Long = 0L,
 )
+
+/** Geometry cache: cumulative distances and a cheap full-geometry hash for one route revision. */
+private class RouteGeometry(val routeId: String, val count: Int, val cum: DoubleArray, val hash: Long) {
+    val total: Double get() = if (cum.isEmpty()) 0.0 else cum[cum.size - 1]
+}
+
+private var geometryCache: RouteGeometry? = null
+
+private fun geometryFor(route: Route): RouteGeometry {
+    val cached = geometryCache
+    if (cached != null && cached.routeId == route.id && cached.count == route.polyline.size) return cached
+    val g = RouteGeometry(route.id, route.polyline.size, Geo.cumulative(route.polyline), Geo.revision(route.polyline))
+    geometryCache = g
+    return g
+}
+
+/** Revision of a sliced part of [g]: identifies the source route, the driven offset and the cut. */
+private fun sliceRevision(g: RouteGeometry, from: Double, to: Double) = Geo.sliceRevision(g.hash, from, to)
 
 /** Immutable snapshot rendered by the native iOS Apple Maps host from the single AppModel state. */
 data class MapRenderSnapshot(
@@ -68,6 +94,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     dashed = leg.isWalk,
                     isAlternative = false,
                     routeIndex = -1,
+                    revision = Geo.revision(leg.path),
                 )
             }
         }
@@ -87,17 +114,26 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     dashed = false,
                     isAlternative = true,
                     routeIndex = idx,
+                    revision = geometryFor(alt).hash,
                 )
             }
         }
 
         if (mainRoute != null && mainRoute.polyline.size >= 2) {
-            val from = nav?.progress?.alongMeters ?: 0.0
-            val cum = Geo.cumulative(mainRoute.polyline)
-            val total = cum.lastOrNull() ?: 0.0
-            val ahead = if (from > 1.0 && total > from) Geo.slice(mainRoute.polyline, from, total, cum) else mainRoute.polyline
+            val geo = geometryFor(mainRoute)
+            val total = geo.total
+            val rawFrom = nav?.progress?.alongMeters ?: 0.0
+            val from = rawFrom.coerceIn(0.0, max(0.0, total - 0.5))
+            // Near the destination the slice can collapse to a single point. Keep the last few
+            // metres visible instead of dropping the line: the arrival pin still needs context.
+            val arrived = nav?.arrived == true
+            val ahead: List<LatLng> = when {
+                arrived && total > 2.0 -> Geo.slice(mainRoute.polyline, max(0.0, total - 30.0), total, geo.cum)
+                from > 1.0 && total > from + 1.0 -> Geo.slice(mainRoute.polyline, from, total, geo.cum)
+                else -> mainRoute.polyline
+            }
             if (nav != null && from > 1.0) {
-                val done = Geo.slice(mainRoute.polyline, 0.0, min(from, total), cum)
+                val done = Geo.slice(mainRoute.polyline, 0.0, min(from, total), geo.cum)
                 if (done.size >= 2) {
                     polylines += MapPolylineItem(
                         id = "route-done",
@@ -107,6 +143,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                         dashed = false,
                         isAlternative = false,
                         routeIndex = -1,
+                        revision = sliceRevision(geo, 0.0, from),
                     )
                 }
             }
@@ -120,6 +157,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     dashed = false,
                     isAlternative = false,
                     routeIndex = dir?.selected ?: 0,
+                    revision = sliceRevision(geo, if (arrived) max(0.0, total - 30.0) else from, total),
                 )
             }
             // Traffic slowdown spans overlaid on the route when present.
@@ -127,7 +165,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 val a = maxOf(span.startMeters, from)
                 val b = minOf(span.startMeters + span.lengthMeters, total)
                 if (b > a) {
-                    val piece = Geo.slice(mainRoute.polyline, a, b, cum)
+                    val piece = Geo.slice(mainRoute.polyline, a, b, geo.cum)
                     if (piece.size >= 2) {
                         val col = when (span.level) {
                             1 -> 0xF59E0BL
@@ -142,6 +180,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                             dashed = false,
                             isAlternative = false,
                             routeIndex = -1,
+                            revision = sliceRevision(geo, a, b),
                         )
                     }
                 }
@@ -233,10 +272,32 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         s.saved.take(40).forEach { addMine(it, "saved", it.name, 0xFF1680L) }
     }
 
-    // 5. Route/live Waze alerts when enabled.
+    // 5. Speed and plate cameras from the same shared OSM/Waze store the MapLibre renderer uses.
+    val cameraZoom = model.map?.cameraPosition?.zoom ?: 0.0
+    if (cameraZoom >= 12 && (s.speedCameras || s.plateCameras)) {
+        model.kiteMap?.cameraItems().orEmpty()
+            .filter { if (it.kind == RoadCamera.Kind.SPEED) s.speedCameras else s.plateCameras }
+            .take(400)
+            .forEach { cam ->
+                pins += MapPinItem(
+                    id = "camera:${cam.id}",
+                    lat = cam.location.lat,
+                    lng = cam.location.lng,
+                    title = if (cam.kind == RoadCamera.Kind.SPEED) "Speed camera" else "Plate camera",
+                    subtitle = "OpenStreetMap" + (cam.maxspeedKmh?.let { " · ${it.toInt()} km/h" } ?: ""),
+                    kind = if (cam.kind == RoadCamera.Kind.SPEED) "camera-speed" else "camera-plate",
+                    colorHex = 0xF59E0BL,
+                    selected = false,
+                )
+            }
+    }
+
+    // 6. Route, viewport and live Waze alerts when enabled.
     if (s.wazeOn && s.wazeOnMap) {
-        val alerts = nav?.liveAlerts ?: if (dir != null) model.routeReports else emptyList()
-        alerts.filter { s.shows(it) }.take(30).forEach { a ->
+        val browse = if (nav == null && dir == null) model.kiteMap?.browseAlerts().orEmpty() else emptyList()
+        val alerts = (nav?.liveAlerts ?: if (dir != null) model.routeReports else emptyList()) + browse
+        val seen = mutableSetOf<String>()
+        alerts.filter { s.shows(it) && seen.add(it.id) }.take(40).forEach { a ->
             pins += MapPinItem(
                 id = "waze:${a.id}",
                 lat = a.location.lat,
@@ -250,16 +311,54 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
     }
 
-    val showUser = !navigating && LocationService.authorized && fix != null
+    // 7. Previewed maneuver: one highlighted junction, independent of the live next instruction.
+    if (nav != null) {
+        val pi = model.previewIndex?.takeIf { model.previewRouteId == nav.route.id }
+        val pm = pi?.let { nav.route.maneuvers.getOrNull(it) }
+        if (pm != null) {
+            pins += MapPinItem(
+                id = "preview-turn",
+                lat = pm.location.lat,
+                lng = pm.location.lng,
+                title = "Instruction preview",
+                subtitle = pm.instruction,
+                kind = "preview",
+                colorHex = 0x0EA5E9L,
+                selected = true,
+            )
+        }
+    }
+
+    // 8. Two-point distance measurement (browse only): its own overlay and ids, never a route.
+    if (nav == null && dir == null) {
+        model.measure?.let { m ->
+            val coords = listOf(m.a, m.b)
+            polylines += MapPolylineItem(
+                id = "measure-line",
+                coords = coords,
+                colorHex = 0x0EA5E9L,
+                width = 3.0,
+                dashed = true,
+                isAlternative = false,
+                routeIndex = -1,
+                revision = Geo.revision(coords),
+            )
+            pins += MapPinItem("measure-a", m.a.lat, m.a.lng, "A", "Air distance", "measure-a", 0x0EA5E9L, false)
+            pins += MapPinItem("measure-b", m.b.lat, m.b.lng, "B", "Air distance", "measure-b", 0x0EA5E9L, false)
+        }
+    }
+
+    val validFix = fix?.takeIf { it.lat.isFinite() && it.lng.isFinite() && !(abs(it.lat) < 1e-7 && abs(it.lng) < 1e-7) }
+    val showUser = !navigating && LocationService.authorized && validFix != null
     return MapRenderSnapshot(
         dark = dark,
         satellite = s.satellite,
         showTraffic = s.traffic && !navigating,
         hasUserLocation = showUser,
-        userLat = fix?.lat ?: 0.0,
-        userLng = fix?.lng ?: 0.0,
-        hasUserHeading = showUser && (fix?.courseKnown == true) && (fix?.speed ?: 0.0) > 0.5,
-        userHeading = fix?.course ?: 0.0,
+        userLat = validFix?.lat ?: 0.0,
+        userLng = validFix?.lng ?: 0.0,
+        hasUserHeading = showUser && (validFix?.courseKnown == true) && (validFix?.speed ?: 0.0) > 0.5,
+        userHeading = validFix?.course ?: 0.0,
         navigating = navigating,
         polylines = polylines,
         pins = pins,

@@ -1,6 +1,7 @@
 package app.kite
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.kite.core.*
@@ -69,9 +70,14 @@ class KiteMap(private val model: AppModel) {
     private var styledDriving: Boolean? = null
     private var lastCameraKey = ""
     private var lastSignalsKey = ""
+    private var lastMeasureKey = ""
     private val cameras = mutableMapOf<Long, RoadCamera>()
     private val cameraCells = mutableSetOf<String>()
     private var cameraFetch: Job? = null
+    /** Bumped whenever the shared camera store changes, so the Apple snapshot redraws. */
+    var cameraVersion by mutableIntStateOf(0); private set
+    /** Bumped whenever viewport Waze alerts change, so the Apple snapshot redraws. */
+    var wazeVersion by mutableIntStateOf(0); private set
     private var wazeCameraFetch: Job? = null
     private var surveillanceFetch: Job? = null
     private var surveillanceWasOn = false
@@ -86,6 +92,7 @@ class KiteMap(private val model: AppModel) {
         fakeWaze = true
         wazeAlerts = list
         wazeAt = now()
+        wazeVersion++
         model.wazeLiveCount = list.size
         model.updateAreaRisk(list)
         lastWazeKey = ""
@@ -142,6 +149,7 @@ class KiteMap(private val model: AppModel) {
         map = m
         model.map = m
         model.glide.frames = mapScope
+        if (model.nav != null) model.glide.restart()
         m.style = style
         val savedCam = model.lastCamera
         if (savedCam != null) {
@@ -317,6 +325,15 @@ class KiteMap(private val model: AppModel) {
         val labels = firstSymbolLayer(style)
         fun insert(l: Layer) { if (labels != null) style.addLayerBelow(l, labels) else style.addLayer(l) }
         src("vela-route-alt"); src("vela-route", metrics = true); src("vela-route-traffic"); src("vela-route-done")
+        src("vela-measure")
+        val measureCase = line("vela-measure-case", "vela-measure", c(0xFFFFFF), 6f).withProperties(lineOpacity(0.9f), lineDasharray(arrayOf(0.2f, 2.2f)))
+        val measureLine = line("vela-measure-line", "vela-measure", c(0x0EA5E9), 3f).withProperties(lineDasharray(arrayOf(0.2f, 2.2f)))
+        style.addLayer(measureCase)
+        style.addLayer(measureLine)
+        style.addLayer(CircleLayer("vela-measure-a", "vela-measure").withProperties(
+            circleRadius(7f), circleColor(c(0x0EA5E9)), circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(3f)).apply { setFilter(eq(get("end"), literal("a"))) })
+        style.addLayer(CircleLayer("vela-measure-b", "vela-measure").withProperties(
+            circleRadius(7f), circleColor(c(0x0EA5E9)), circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(3f)).apply { setFilter(eq(get("end"), literal("b"))) })
 
         val done = line("vela-route-done", "vela-route-done", c(0x64748B), 10f).withProperties(lineOpacity(0.5f))
         // Routes you could take instead: grey and thinner, so the picked teal one stands out (Matteo, 2026-11-22).
@@ -560,6 +577,7 @@ class KiteMap(private val model: AppModel) {
         renderCameras(style)
         renderLiveCams(m, style)
         renderSignals(style)
+        renderMeasure(style)
         renderRoadName(style)
         renderWaze(style)
         updateHeat()
@@ -641,6 +659,30 @@ class KiteMap(private val model: AppModel) {
         })
     }
 
+    /** Two distinct map touches held still: project both in the live renderer, never via GPS. */
+    fun measureScreenPoints(ax: Float, ay: Float, bx: Float, by: Float, density: Float) {
+        if (model.nav != null || model.directions != null || density <= 0f) return
+        val m = map ?: return
+        val a = m.fromScreenLocation(ScreenPoint(ax / density, ay / density)) ?: return
+        val b = m.fromScreenLocation(ScreenPoint(bx / density, by / density)) ?: return
+        if (a.distanceTo(b) < 1.0) return
+        model.measure = MapMeasure(a, b)
+    }
+
+    /**
+     * Cameras for the native Apple renderer: exactly the merged OSM + Waze set MapLibre draws,
+     * filtered by the same two layer switches. One store, one viewport, one Overpass request.
+     */
+    fun cameraItems(): List<RoadCamera> {
+        val s = model.settings
+        if (!(s.speedCameras || s.plateCameras)) return emptyList()
+        val mapped = cameras.values.filter { if (it.kind == RoadCamera.Kind.SPEED) s.speedCameras else s.plateCameras }
+        return if (s.speedCameras && s.wazeOn) WazeCameras.merge(mapped, WazeCameras.shared.known()) else mapped
+    }
+
+    /** Viewport Waze alerts the Apple renderer should show while browsing, from the same fetch. */
+    fun browseAlerts(): List<WazeAlert> = wazeAlerts
+
     private fun renderCameras(style: Style) {
         val s = model.settings
         val line = model.nav?.route?.polyline ?: model.directions?.route?.polyline ?: emptyList()
@@ -668,6 +710,22 @@ class KiteMap(private val model: AppModel) {
             }
         }
         setShape(style, "vela-cameras", features)
+    }
+
+    private fun renderMeasure(style: Style) {
+        val m = model.measure
+        val key = m?.id ?: ""
+        if (key == lastMeasureKey) return
+        lastMeasureKey = key
+        if (m == null || model.nav != null || model.directions != null) {
+            setShape(style, "vela-measure", emptyList())
+            return
+        }
+        setShape(style, "vela-measure", listOf(
+            polyline(listOf(m.a, m.b)),
+            point(m.a, mapOf("end" to "a")),
+            point(m.b, mapOf("end" to "b")),
+        ))
     }
 
     private fun renderSignals(style: Style) {
@@ -756,6 +814,7 @@ class KiteMap(private val model: AppModel) {
             wazeAlerts = found
             wazeBox = if (live != null) liveBox else box
             wazeAt = now()
+            wazeVersion++
             WazeHistory.record(found)
             model.wazeLiveCount = found.count { model.settings.shows(it) }
             model.updateAreaRisk(found)
@@ -820,6 +879,7 @@ class KiteMap(private val model: AppModel) {
             if (found == null) { delay(30_000); loadCameras(m); return@launch }
             missing.forEach { cameraCells.add("${it.first},${it.second}") }
             found.forEach { cameras[it.id] = it }
+            cameraVersion++
             render(); loadCameras(m)
         }
     }
@@ -833,7 +893,7 @@ class KiteMap(private val model: AppModel) {
         wazeCameraFetch = scope.launch {
             val fresh = runCatching { WazeCameras.load(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast) }.getOrDefault(false)
             wazeCameraFetch = null
-            if (fresh) render()
+            if (fresh) { cameraVersion++; render() }
         }
     }
 
@@ -842,7 +902,7 @@ class KiteMap(private val model: AppModel) {
         val list = if (showList) model.visibleResults else emptyList()
         val target = model.nav?.destination ?: model.directions?.destination ?: model.selected
         val stops = model.nav?.stops ?: model.directions?.stops ?: emptyList()
-        val key = "${list.joinToString(",") { it.id }}|${target?.id ?: ""}|${model.directions?.reversed ?: false}|${model.nav == null}|${stops.joinToString(",") { it.id }}"
+        val key = "${list.joinToString(",") { it.id }}|${target?.id ?: ""}|${model.directions?.reversed ?: false}|${model.nav == null}|${stops.joinToString(",") { it.id }}|${model.previewIndex ?: -1}"
         if (key == lastResultsKey) return
         lastResultsKey = key
         setShape(style, "vela-results", list.mapIndexedNotNull { i, p ->
@@ -858,6 +918,11 @@ class KiteMap(private val model: AppModel) {
             val d = model.directions
             val me = model.userLatLng
             if (d != null && !d.reversed && model.nav == null && me != null) sel.add(point(me, mapOf("id" to "origin", "icon" to "pin-origin", "anchor" to "center", "label" to "")))
+        }
+        val n = model.nav
+        val pi = model.previewIndex?.takeIf { model.previewRouteId == n?.route?.id }
+        if (n != null && pi != null) n.route.maneuvers.getOrNull(pi)?.let { m ->
+            sel.add(point(m.location, mapOf("id" to "preview-turn", "icon" to "pin-selected", "anchor" to "bottom", "label" to "Preview")))
         }
         setShape(style, "vela-selected", sel)
     }

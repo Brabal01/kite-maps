@@ -37,6 +37,8 @@ interface AppleMapCallbacks {
     fun onRouteTapped(routeIndex: Int, isAlternative: Boolean, lat: Double, lng: Double)
     fun onMapTapped(lat: Double, lng: Double)
     fun onMapLongPressed(lat: Double, lng: Double)
+    /** Two fingers held still on two separate places: renderer already projected both to coordinates. */
+    fun onMeasurePoints(aLat: Double, aLng: Double, bLat: Double, bLng: Double)
 }
 
 /** Long-lived native MKMapView controller implemented in Swift (`App/Sources/AppleMapHost.swift`). */
@@ -122,13 +124,18 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
     val movedToUser = remember { mutableStateOf(false) }
+    val handleBox = remember { arrayOfNulls<AppleMapHandle>(1) }
 
     val controller = remember(bridge) {
         bridge.createController(object : AppleMapCallbacks {
+            private var lastHeadingAt = 0L
             override fun onCameraChanged(camera: AppleCameraState) {
                 val h = camera.bearing
                 val north = (h % 360.0) == 0.0
-                if (abs(h - model.mapHeading) > 2.0 || north != (model.mapHeading == 0.0)) {
+                val changed = abs(h - model.mapHeading) > 2.0 || north != (model.mapHeading == 0.0)
+                val now = elapsedRealtime()
+                if (changed && now - lastHeadingAt > 150) {
+                    lastHeadingAt = now
                     model.mapHeading = if (north) 0.0 else h
                 }
             }
@@ -136,27 +143,51 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             override fun onCameraIdle(camera: AppleCameraState) {
                 model.lastCamera = CameraPosition(LatLng(camera.lat, camera.lng), camera.zoom, camera.bearing, camera.tilt)
                 onCameraChanged(camera)
+                // The native viewport settled: fetch cameras and browse reports for exactly this view
+                // through the same KiteMap store MapLibre uses (no second network path).
+                handleBox[0]?.let { h ->
+                    model.kiteMap?.let { km ->
+                        km.loadCameras(h)
+                        km.loadWazeCameras(h)
+                        if (model.nav == null) km.loadWaze(h)
+                    }
+                }
             }
 
             override fun onGestureStarted() {
-                model.nav?.let { if (it.following) it.following = false }
+                if (model.nav?.following == true) model.nav?.following = false
                 if (model.nav == null && model.browseFollowing) model.browseFollowing = false
+                model.onPreviewGesture()
             }
 
             override fun onPinTapped(pinId: String) {
-                if (model.nav != null) return
                 when {
                     pinId.startsWith("result:") -> {
+                        if (model.nav != null) return
                         val id = pinId.removePrefix("result:")
                         model.results.firstOrNull { it.id == id }?.let { haptic(); model.select(it) }
                     }
                     pinId.startsWith("mine:") -> {
+                        if (model.nav != null) return
                         val id = pinId.removePrefix("mine:")
                         model.myPlace(id)?.let { haptic(); model.select(it) }
                     }
+                    pinId.startsWith("camera:") -> {
+                        val id = pinId.removePrefix("camera:").toLongOrNull()
+                        val cam = model.kiteMap?.cameraItems()?.firstOrNull { it.id == id }
+                        if (cam != null) haptic()
+                        model.notice = when {
+                            cam == null -> null
+                            cam.kind == RoadCamera.Kind.PLATE -> "Plate camera${cam.maxspeedKmh?.let { " · ${it.toInt()} km/h" } ?: ""} · OpenStreetMap"
+                            else -> "Speed camera${cam.maxspeedKmh?.let { " · ${it.toInt()} km/h" } ?: ""} · OpenStreetMap"
+                        }
+                    }
                     pinId.startsWith("waze:") -> {
+                        // A valid incident may open its detail during navigation: the guidance keeps
+                        // running, the card is informational and closing it changes nothing.
                         val id = pinId.removePrefix("waze:")
-                        val list = model.nav?.liveAlerts ?: model.routeReports
+                        val list = (model.nav?.liveAlerts ?: model.routeReports) +
+                            (if (model.nav == null && model.directions == null) model.kiteMap?.browseAlerts().orEmpty() else emptyList())
                         list.firstOrNull { it.id == id }?.let { haptic(); model.wazeInfo = it }
                     }
                 }
@@ -183,14 +214,25 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 haptic(long = true)
                 model.dropPin(LatLng(lat, lng))
             }
+
+            override fun onMeasurePoints(aLat: Double, aLng: Double, bLat: Double, bLng: Double) {
+                if (model.nav != null || model.directions != null) return
+                val a = LatLng(aLat, aLng)
+                val b = LatLng(bLat, bLng)
+                if (a.distanceTo(b) < 1.0) return
+                haptic()
+                model.measure = MapMeasure(a, b)
+            }
         })
     }
 
     val handle = remember(controller) { AppleMapHandle(controller) }
+    handleBox[0] = handle
 
     DisposableEffect(controller) {
         model.map = handle
         model.glide.frames = scope
+        if (model.nav != null) model.glide.restart()
         val savedCam = model.lastCamera
         if (savedCam != null) {
             movedToUser.value = true
@@ -201,6 +243,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 movedToUser.value = true
                 handle.moveCamera(CameraUpdateFactory.newLatLngZoom(initialFix.coord, 15.0))
             } else {
+                // A neutral starting view. This is only the camera: it is never used as a route origin.
                 handle.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(51.5074, -0.1278), 11.0))
             }
         }
@@ -233,12 +276,21 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.selected?.id
             model.directions
             model.nav
+            model.nav?.route?.id
+            model.nav?.progress?.alongMeters
+            model.nav?.arrived
+            model.previewIndex
             model.openNowOnly
             model.rating4Only
             model.routeReports
+            model.kiteMap?.cameraVersion
+            model.kiteMap?.wazeVersion
+            model.measure
             s.traffic
             s.satellite
             s.wazeOnMap
+            s.speedCameras
+            s.plateCameras
             s.home
             s.work
             s.parking
@@ -248,6 +300,17 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             buildMapRenderSnapshot(model, dark, fix)
         }.collect { snap ->
             controller.render(snap)
+        }
+    }
+
+    // Turning a layer on while the map is still: fetch for the current viewport without waiting for a pan.
+    val layers = AppSettings
+    LaunchedEffect(controller, layers.speedCameras, layers.plateCameras, layers.wazeOn, layers.wazeOnMap) {
+        val h = handleBox[0] ?: return@LaunchedEffect
+        model.kiteMap?.let { km ->
+            km.loadCameras(h)
+            km.loadWazeCameras(h)
+            km.loadWaze(h)
         }
     }
 

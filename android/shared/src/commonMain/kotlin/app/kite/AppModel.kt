@@ -129,6 +129,18 @@ class AppModel {
     var sort by mutableStateOf(SortMode.RELEVANCE)
     var directions by mutableStateOf<DirectionsState?>(null)
     var nav by mutableStateOf<Navigator?>(null)
+    /** Instruction preview opened by swiping the navigation banner; null = live guidance. */
+    var previewIndex by mutableStateOf<Int?>(null); private set
+    var previewRouteId by mutableStateOf<String?>(null); private set
+    /** The user panned/pinched during a preview: further swipes must keep their chosen framing. */
+    var previewManual by mutableStateOf(false); private set
+    /** Two-point distance measurement (browse map), independent of routing and GPS. */
+    var measure by mutableStateOf<MapMeasure?>(null)
+    /** One-shot camera request waiting for the first usable fix. */
+    private var pendingRecenter = false
+    /** The single waiting plan; a newer intent cancels it instead of stacking a second reload. */
+    private var pendingPlanJob: Job? = null
+    private var pendingPlanIntent: String? = null
     var showLayers by mutableStateOf(false)
     var tab by mutableStateOf(AppTab.MAP)
     /** Live Waze reports in view, for the "Live from Waze" chip; null until Waze answers. */
@@ -191,6 +203,7 @@ class AppModel {
 
     init {
         location.onUpdate = { locationChanged(it) }
+        location.onHardwareError = { notice = it }
         // A drive cut short (the app closed, the phone restarted): offer it again, for two hours.
         settings.trip?.let { t ->
             if (!DemoScript.active && nowMillis() - t.atMillis < 2 * 3600_000L) resumeOffer = t else settings.trip = null
@@ -557,6 +570,9 @@ class AppModel {
         autoStart = false
         directions = null
         showSteps = false
+        pendingPlanJob?.cancel()
+        pendingPlanJob = null
+        pendingPlanIntent = null
         selected?.let { select(it) }
     }
 
@@ -694,23 +710,61 @@ class AppModel {
         frameRoute()
     }
 
+    /** What the user is planning: a delayed GPS fix may only resume this exact intent. */
+    private fun planIntent(d: DirectionsState) = listOf(
+        d.destination.id, d.mode.name, d.reversed, d.origin?.id ?: "-",
+        d.stops.joinToString(",") { it.id }, d.transit,
+    ).joinToString("|")
+
     private fun loadAllModes() {
         val d = directions ?: return
-        val me = d.origin?.location ?: userLatLng
+        val me = d.origin?.location ?: location.last?.takeIf { it.usableForRoute }?.coord
         if (me == null) {
-            val why = if (location.denied) LOCATION_OFF_TEXT
-                else if (location.systemOff) "Location is off on this phone. Turn it on in Settings to get directions from where you are."
-                else "Waiting for your location…"
+            val why = when {
+                location.denied -> LOCATION_OFF_TEXT
+                location.systemOff -> "Location is off on this phone. Turn it on in Settings to get directions from where you are."
+                location.hardwareError != null -> location.hardwareError!!
+                else -> "Waiting for your location…"
+            }
             edit { it.copy(errors = TravelMode.entries.associateWith { why }, tripsError = why, trips = emptyList()) }
-            if (!location.denied) {
+            if (!location.denied && !location.systemOff) {
+                // One relevant use may ask once; afterwards only a real fix or the user's manual start moves on.
+                if (!LocationService.authorized) location.ask()
                 location.start()
-                scope.launch {
-                    repeat(40) { if (userLatLng == null) delay(250) }
-                    if (userLatLng != null && directions?.destination?.id == d.destination.id && directions?.routes?.isEmpty() == true) reloadRoutes()
+                val intent = planIntent(d)
+                if (pendingPlanJob?.isActive == true && pendingPlanIntent == intent) return
+                pendingPlanJob?.cancel()
+                pendingPlanIntent = intent
+                pendingPlanJob = scope.launch {
+                    // Up to 20 s, then a concrete next step instead of an endless spinner.
+                    var waited = 0
+                    while (waited < 80 && location.last?.takeIf { it.usableForRoute } == null) {
+                        if (planIntent(directions ?: return@launch) != intent) return@launch
+                        delay(250)
+                        waited++
+                    }
+                    val now = directions ?: return@launch
+                    if (planIntent(now) != intent) return@launch
+                    if (location.last?.takeIf { it.usableForRoute } != null) {
+                        pendingPlanJob = null
+                        pendingPlanIntent = null
+                        // Re-enter the normal path exactly once, with the fix now present.
+                        reloadRoutes()
+                    } else {
+                        val next = when {
+                            location.denied -> LOCATION_OFF_TEXT
+                            location.systemOff -> "Location is off on this phone. Turn it on in Settings, or set a start manually."
+                            else -> "Still waiting for a GPS fix. Set a start manually to plan now."
+                        }
+                        edit { it.copy(errors = TravelMode.entries.associateWith { next }, tripsError = next) }
+                    }
                 }
             }
             return
         }
+        pendingPlanJob?.cancel()
+        pendingPlanJob = null
+        pendingPlanIntent = null
         val (from, to) = if (d.reversed) d.destination.location to me else me to d.destination.location
         val via = (if (d.reversed) d.stops.reversed() else d.stops).map { it.location }
         routesRequest++
@@ -723,7 +777,7 @@ class AppModel {
             edit { it.copy(loading = it.loading + m) }
             scope.launch {
                 val r = runCatching {
-                    Directions.routes(from, to, m, hw, tolls, google, via, if (m == TravelMode.DRIVE) heading else null, alternatives = true)
+                    Directions.routes(from, to, m, hw, tolls, google, via, if (m == TravelMode.DRIVE) heading else null, alternatives = true, router = settings.routeProvider)
                 }.getOrElse { Directions.Result(emptyList(), it.message) }
                 if (directions?.destination?.id != d.destination.id || routesRequest != req) return@launch
                 edit {
@@ -813,6 +867,7 @@ class AppModel {
         if (d.previewOnly) return
         if (!d.transit) lastMode = d.mode
         endCruise()
+        clearPreview()
         val n = Navigator(route, d.destination, d.stops, scope)
         // Roads tapped away on the plan stay avoided when the way is worked out again on the drive.
         if (d.mode == TravelMode.DRIVE) n.avoid = d.avoid
@@ -838,6 +893,7 @@ class AppModel {
         nav?.stop()
         glide.stop()
         nav = null
+        clearPreview()
         settings.trip = null
         location.setNavigating(false)
         DriveSession.stop()
@@ -849,24 +905,137 @@ class AppModel {
         mapTick++
     }
 
+    /** The live instruction index among the steps the banner actually shows. */
+    private fun shownSteps(n: Navigator): List<Int> = n.route.maneuvers.indices.filter {
+        val m = n.route.maneuvers[it]
+        !m.silent && !m.leavesRoundabout
+    }
+
+    private fun liveStep(n: Navigator, steps: List<Int>): Int {
+        val next = n.progress?.nextIndex ?: return 0
+        val i = steps.indexOfFirst { it >= next }
+        return if (i >= 0) i else steps.lastIndex.coerceAtLeast(0)
+    }
+
+    fun previewManeuver(step: Int) {
+        val n = nav ?: return
+        val steps = shownSteps(n)
+        if (steps.isEmpty()) return
+        val live = liveStep(n, steps)
+        val current = previewIndex?.takeIf { previewRouteId == n.route.id }?.let { steps.indexOf(it) } ?: live
+        val next = (current + step).coerceIn(live, steps.lastIndex)
+        if (step < 0 && current <= live) {
+            if (previewIndex != null) endManeuverPreview(recenter = true)
+            return
+        }
+        if (step > 0 && current >= steps.lastIndex) return
+        if (next <= live) {
+            endManeuverPreview(recenter = true)
+            return
+        }
+        if (next == live && previewIndex == null) return
+        previewIndex = steps[next]
+        previewRouteId = n.route.id
+        n.following = false
+        if (previewManual) panPreview(n, steps[next]) else framePreview(n, steps[next])
+    }
+
+    /** Recenter the previewed junction without leaving the preview. */
+    fun recenterPreview() {
+        val n = nav ?: return
+        val i = previewIndex ?: return
+        previewManual = false
+        framePreview(n, i)
+    }
+
+    fun endManeuverPreview(recenter: Boolean) {
+        clearPreview()
+        val n = nav ?: return
+        if (recenter) {
+            n.following = true
+            location.last?.takeIf { it.usableForRoute }?.let { followCamera(n, it, animated = true) }
+        }
+    }
+
+    private fun clearPreview() {
+        previewIndex = null
+        previewRouteId = null
+        previewManual = false
+    }
+
+    /** The user moved the map during a preview: keep their scale on later preview swipes. */
+    fun onPreviewGesture() {
+        if (previewIndex != null) previewManual = true
+    }
+
+    private fun framePreview(n: Navigator, index: Int) {
+        val m = nav?.route?.maneuvers?.getOrNull(index) ?: return
+        val line = n.route.polyline
+        if (line.size < 2) return
+        val cum = Geo.cumulative(line)
+        val total = cum.last()
+        val along = m.alongMeters.coerceIn(0.0, total)
+        val reach = when (m.type) {
+            ManeuverType.ROUNDABOUT -> 220.0
+            ManeuverType.ARRIVE -> 120.0
+            else -> 150.0
+        }
+        val piece = Geo.slice(line, max(0.0, along - 90.0), min(total, along + reach), cum)
+        if (piece.size >= 2) frame(piece, bottomFraction = 0.5f, top = 210)
+    }
+
+    /** Later preview swipes after a manual pinch/rotate: move to the junction, keep the user's scale. */
+    private fun panPreview(n: Navigator, index: Int) {
+        val m = map ?: return
+        val point = n.route.maneuvers.getOrNull(index)?.location ?: return
+        val now = m.cameraPosition
+        MapCam.animate(m, CameraPosition.Builder(now).target(point).padding(0.0, 0.0, 0.0, 0.0).build(), ms = 500)
+    }
+
     fun recenterNav() {
         val n = nav ?: return
+        if (previewIndex != null) {
+            endManeuverPreview(recenter = true)
+            return
+        }
         n.following = true
-        location.last?.let { followCamera(n, it, animated = true) }
+        location.last?.takeIf { it.usableForRoute }?.let { followCamera(n, it, animated = true) }
     }
 
     /** Show the whole remaining trip; the camera stops following until re-centered. */
     fun overviewNav() {
         val n = nav ?: return
+        clearPreview()
         n.following = false
         val line = n.progress?.let { Geo.slice(n.route.polyline, it.alongMeters, Geo.length(n.route.polyline)) } ?: n.route.polyline
         frame(line, bottomFraction = 0.25f, top = 200)
     }
 
     private fun locationChanged(f: Fix) {
+        if (!f.usableForRoute) return
+        if (pendingRecenter && nav == null && directions == null) {
+            pendingRecenter = false
+            val m = map
+            if (m != null) {
+                if (browseLook != MapLook.NORTH) {
+                    browseFollowing = true
+                    followBrowse(f, entering = true)
+                } else {
+                    MapCam.animate(m, CameraPosition.Builder().target(f.coord)
+                        .zoom(MapCam.zoomFor(1200.0, f.lat, mapWidthDp)).tilt(0.0).bearing(0.0).build(), ms = 500)
+                }
+            }
+        }
         if (location.reducedAccuracy || f.accuracy > 200) areaRisk = null
         val n = nav ?: run { cruiseCheck(f); followBrowse(f, entering = false); return }
         n.handle(f)
+        if (previewIndex != null && previewRouteId != n.route.id) clearPreview()
+        // A previewed instruction that has now been driven past: return to live guidance once.
+        val pi = previewIndex
+        if (pi != null && previewRouteId == n.route.id) {
+            val next = n.progress?.nextIndex
+            if (n.arrived || (next != null && next > pi)) endManeuverPreview(recenter = true)
+        }
         followCamera(n, f, animated = true)
         tripCheck(n)
         driveNote(n)
@@ -1014,11 +1183,23 @@ class AppModel {
 
     fun centerOnUser() {
         val m = map
-        val loc = location.last
+        val loc = location.last?.takeIf { it.usableForRoute }
         if (m == null || loc == null) {
-            if (location.denied) LocationService.openSettings() else location.start()
+            if (location.denied) {
+                notice = LOCATION_OFF_TEXT
+                LocationService.openSettings()
+            } else if (location.systemOff) {
+                notice = "Location is off on this phone. Turn it on in Settings."
+                LocationService.openSettings()
+            } else {
+                if (!LocationService.authorized) location.ask()
+                location.start()
+                pendingRecenter = true
+                notice = "Waiting for your location…"
+            }
             return
         }
+        pendingRecenter = false
         // In 3D or 2D, Centre on me picks up following again.
         if (browseLook != MapLook.NORTH && nav == null) {
             browseFollowing = true
@@ -1060,6 +1241,12 @@ class AppModel {
     companion object {
         const val LOCATION_OFF_TEXT = "Location is off for Kite. Turn it on in Settings to get directions from where you are."
     }
+}
+
+/** Two points measured on the map: A, B and the great-circle distance. Never routing, GPS or saved data. */
+data class MapMeasure(val a: LatLng, val b: LatLng) {
+    val meters: Double get() = a.distanceTo(b)
+    val id: String get() = "measure:${a.lat},${a.lng}:${b.lat},${b.lng}"
 }
 
 /** Street View asked for from a place: where, and what to call it. */

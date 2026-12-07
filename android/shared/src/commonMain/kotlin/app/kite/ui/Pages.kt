@@ -381,6 +381,17 @@ private fun DrivingSettings() {
         RowDivider()
         ToggleRow("My car meets clean air zone rules", Icons.Filled.Eco, 0x16A34A, s.cleanCar) { s.cleanCar = it }
     }
+    SettingsGroup(
+        header = "Route provider",
+        footer = "Automatic tries the documented Valhalla route service first (real turn lanes and roundabout exit counts), " +
+            "then Kite's existing OSRM/Google route. The route card shows which one was used. Valhalla alone never quietly " +
+            "mixes its shape with another provider's steps.",
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingLabel("Plan routes with", Icons.Filled.AltRoute, 0x0055FF)
+            Segmented(RouterChoice.entries.toList(), s.routeProvider, { it.label }) { s.routeProvider = it }
+        }
+    }
     SettingsGroup(footer = "With Kite open and no route, the driving view comes up by itself once you're going faster than about 15 mph, " +
         "with cameras, the speed limit and the road's name. It goes back to the map after a couple of minutes parked. " +
         "Turn this off if you're often a passenger.") {
