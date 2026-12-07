@@ -63,7 +63,6 @@ object LocationService {
     var reducedAccuracy by mutableStateOf(false); private set
     /** The last hardware failure (e.g. Core Location refused), cleared by the next usable fix. */
     var hardwareError by mutableStateOf<String?>(null); private set
-    var onHardwareError: ((String) -> Unit)? = null
     var onUpdate: ((Fix) -> Unit)? = null
 
     private var started = false
@@ -74,10 +73,9 @@ object LocationService {
 
     fun inject(f: Fix) { last = f; onUpdate?.invoke(f) }
 
-    /** A platform GPS failure: show it once, but never pretend it is a position. */
+    /** A platform GPS failure: remember it for the next concrete status, never pretend it is a position. */
     fun hardwareFailed(message: String) {
         hardwareError = message
-        onHardwareError?.invoke(message)
     }
 
     private fun handle(f: Fix, fromGps: Boolean) {

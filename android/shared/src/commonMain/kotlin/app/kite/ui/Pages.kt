@@ -698,7 +698,7 @@ private fun WazeSettings() {
 // Layers
 
 @Composable
-fun LayersSheet(liveCount: Int? = null, close: () -> Unit) {
+fun LayersSheet(liveCount: Int? = null, zoom: Double? = null, close: () -> Unit) {
     val s = AppSettings
     val dark = LocalDark.current
     ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark), dragHandle = null) {
@@ -732,19 +732,24 @@ fun LayersSheet(liveCount: Int? = null, close: () -> Unit) {
                     else { s.liveCams = true; s.liveRoadCams = true; s.liveWebcams = true }
                 }
             }
-            // Waze belongs to Google: with "Use Kite without Google" on, its tiles would do nothing, so they're left out.
-            if (!s.noGoogle) tiles += {
+            // The Waze source switch is independent of Kite's Google integrations; the user opted in.
+            tiles += {
                 LayerTile("Road alerts", s.wazeOn && s.wazeOnMap, { WazeBadge(if (WazeAlert.Kind.POLICE in Waze.shares) WazeAlert.Kind.POLICE else WazeAlert.Kind.CLOSURE, 34.dp) }) {
                     if (s.waze && s.wazeOnMap) s.wazeOnMap = false else { s.waze = true; s.wazeOnMap = true }
                 }
             }
-            if (!s.noGoogle && WazeAlert.Kind.POLICE in Waze.shares) tiles += {
+            if (WazeAlert.Kind.POLICE in Waze.shares) tiles += {
                 LayerTile("Police heat map", s.wazeOn && s.wazeHeatmap, { ic(Icons.Filled.LocalFireDepartment) }) {
                     if (s.waze && s.wazeHeatmap) s.wazeHeatmap = false else { s.waze = true; s.wazeHeatmap = true }
                 }
             }
             tiles.chunked(3).forEach { row ->
                 Row(Modifier.fillMaxWidth()) { row.forEach { t -> Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) { t() } }; repeat(3 - row.size) { Spacer(Modifier.weight(1f)) } }
+            }
+            if (zoom != null && zoom < 12 && (s.speedCameras || s.plateCameras)) {
+                Text("Zoom in to see speed and plate cameras", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+            } else if (zoom != null && zoom < 10 && s.wazeOn && s.wazeOnMap) {
+                Text("Zoom in to see road alerts", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
             }
             // How many live Waze reports are on the map now (it used to be a label on the map itself).
             if (liveCount != null && s.wazeOn && (s.wazeOnMap || s.wazeHeatmap)) {

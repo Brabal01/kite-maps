@@ -346,6 +346,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             pins += MapPinItem("measure-a", m.a.lat, m.a.lng, "A", "Air distance", "measure-a", 0x0EA5E9L, false)
             pins += MapPinItem("measure-b", m.b.lat, m.b.lng, "B", "Air distance", "measure-b", 0x0EA5E9L, false)
         }
+        model.measureFirst?.let { a ->
+            pins += MapPinItem("measure-a", a.lat, a.lng, "A", "Tap a second point", "measure-a", 0x0EA5E9L, true)
+        }
     }
 
     val validFix = fix?.takeIf { it.lat.isFinite() && it.lng.isFinite() && !(abs(it.lat) < 1e-7 && abs(it.lng) < 1e-7) }

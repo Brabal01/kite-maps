@@ -158,6 +158,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 if (model.nav?.following == true) model.nav?.following = false
                 if (model.nav == null && model.browseFollowing) model.browseFollowing = false
                 model.onPreviewGesture()
+                model.onPlanningGesture()
             }
 
             override fun onPinTapped(pinId: String) {
@@ -205,6 +206,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
             override fun onMapTapped(lat: Double, lng: Double) {
                 if (model.nav != null || model.directions != null) return
+                if (model.completeMeasureWith(LatLng(lat, lng))) return
                 if (model.selected != null) model.closePlace()
                 else if (model.results.isNotEmpty()) model.detent = SheetDetent.PEEK
             }
@@ -286,6 +288,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.kiteMap?.cameraVersion
             model.kiteMap?.wazeVersion
             model.measure
+            model.measureFirst
             s.traffic
             s.satellite
             s.wazeOnMap

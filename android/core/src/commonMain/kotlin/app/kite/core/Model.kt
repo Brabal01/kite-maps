@@ -128,7 +128,7 @@ data class Route(
     var trafficSpans: List<TrafficSpan> = emptyList(),
     /** Speed limits along the route, from OpenStreetMap. */
     var speedLimits: List<SpeedLimit> = emptyList(),
-    /** "google" or "osm". */
+    /** "google", "osm" or "valhalla": shown, so a fallback is never silent. */
     var source: String,
     /** False when Google left steps out (it folds long motorway stretches away), so the turns can't be placed. */
     var stepsComplete: Boolean = true,

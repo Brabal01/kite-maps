@@ -198,11 +198,16 @@ class KiteMap(private val model: AppModel) {
     /** Dragging or turning the map by hand. */
     @Suppress("UNUSED_PARAMETER")
     fun gestureStarted(pan: Boolean) {
+        if (model.nav?.following == true) model.nav?.following = false
         if (model.nav == null && model.browseFollowing) model.browseFollowing = false
+        model.onPlanningGesture()
     }
 
     /** Any move of the map by hand while navigating stops following the car. */
-    fun gestureMove() { model.nav?.let { if (it.following) it.following = false } }
+    fun gestureMove() {
+        model.nav?.let { if (it.following) it.following = false }
+        model.onPlanningGesture()
+    }
 
     private var lastMeKey = ""
 
@@ -714,18 +719,19 @@ class KiteMap(private val model: AppModel) {
 
     private fun renderMeasure(style: Style) {
         val m = model.measure
-        val key = m?.id ?: ""
+        val first = model.measureFirst
+        val key = m?.id ?: first?.let { "a:${it.lat},${it.lng}" } ?: ""
         if (key == lastMeasureKey) return
         lastMeasureKey = key
-        if (m == null || model.nav != null || model.directions != null) {
+        if ((m == null && first == null) || model.nav != null || model.directions != null) {
             setShape(style, "vela-measure", emptyList())
             return
         }
-        setShape(style, "vela-measure", listOf(
+        setShape(style, "vela-measure", if (m != null) listOf(
             polyline(listOf(m.a, m.b)),
             point(m.a, mapOf("end" to "a")),
             point(m.b, mapOf("end" to "b")),
-        ))
+        ) else listOf(point(first!!, mapOf("end" to "a"))))
     }
 
     private fun renderSignals(style: Style) {
@@ -805,6 +811,11 @@ class KiteMap(private val model: AppModel) {
             val fromMap = closures.await()
             wazeFetch = null
             if (fakeWaze) return@launch
+            // The map may have moved while this answer was in flight: a late result for another
+            // viewport must not replace what is already on screen for the current one.
+            val nowView = map?.visibleBounds
+            if (nowView != null && (nowView.latitudeNorth < box.s || nowView.latitudeSouth > box.n ||
+                    nowView.longitudeEast < box.w || nowView.longitudeWest > box.e)) return@launch
             if (fromMap == null && live == null) { klog("KiteTrace", "waze browse: both failed (Waze: ${Waze.lastStatus?.summary ?: "no answer"}; ${WazeWeb.note})"); wazeFailedAt = now(); return@launch }
             val merged = linkedMapOf<String, WazeAlert>()
             for (a in (fromMap ?: emptyList()) + (live ?: emptyList())) merged[a.id] = a
@@ -876,11 +887,16 @@ class KiteMap(private val model: AppModel) {
         cameraFetch = scope.launch {
             val found = runCatching { Overpass.cameras(ys.min() * cell, xs.min() * cell, (ys.max() + 1) * cell, (xs.max() + 1) * cell, true, true) }.getOrNull()
             cameraFetch = null
-            if (found == null) { delay(30_000); loadCameras(m); return@launch }
+            if (found == null) {
+                delay(30_000)
+                if (map != null || model.map === m) loadCameras(m)
+                return@launch
+            }
             missing.forEach { cameraCells.add("${it.first},${it.second}") }
             found.forEach { cameras[it.id] = it }
             cameraVersion++
-            render(); loadCameras(m)
+            render()
+            if (map != null || model.map === m) loadCameras(m)
         }
     }
 
@@ -1082,6 +1098,7 @@ class KiteMap(private val model: AppModel) {
     fun tapped(at: LatLng) {
         val m = map ?: return
         if (model.nav != null || now() - pinDroppedAt < 1000) return
+        if (model.completeMeasureWith(at)) return
         scope.launch { tapped(m, at) }
     }
 

@@ -136,11 +136,15 @@ class AppModel {
     var previewManual by mutableStateOf(false); private set
     /** Two-point distance measurement (browse map), independent of routing and GPS. */
     var measure by mutableStateOf<MapMeasure?>(null)
+    /** Sequential measurement: the first place picked from a detail, waiting for a map tap. */
+    var measureFirst by mutableStateOf<LatLng?>(null); private set
     /** One-shot camera request waiting for the first usable fix. */
     private var pendingRecenter = false
     /** The single waiting plan; a newer intent cancels it instead of stacking a second reload. */
     private var pendingPlanJob: Job? = null
     private var pendingPlanIntent: String? = null
+    /** A route fit is allowed only for a deliberate planning action, not every late mode answer. */
+    private var plannerFitAllowed = true
     var showLayers by mutableStateOf(false)
     var tab by mutableStateOf(AppTab.MAP)
     /** Live Waze reports in view, for the "Live from Waze" chip; null until Waze answers. */
@@ -203,7 +207,6 @@ class AppModel {
 
     init {
         location.onUpdate = { locationChanged(it) }
-        location.onHardwareError = { notice = it }
         // A drive cut short (the app closed, the phone restarted): offer it again, for two hours.
         settings.trip?.let { t ->
             if (!DemoScript.active && nowMillis() - t.atMillis < 2 * 3600_000L) resumeOffer = t else settings.trip = null
@@ -561,6 +564,7 @@ class AppModel {
         if (resumeOffer != null) dismissResume()
         autoStart = false
         directions = DirectionsState(destination = place, mode = settings.defaultMode)
+        plannerFitAllowed = true
         // Map first (Matteo, 2026-11-22): the panel starts small, showing just the picked route and Go.
         detent = SheetDetent.PEEK
         loadAllModes()
@@ -579,6 +583,7 @@ class AppModel {
     fun reverseDirections() {
         edit { it.copy(reversed = !it.reversed, routes = emptyMap(), selected = 0, trips = null, trip = 0,
             avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null) }
+        plannerFitAllowed = true
         loadAllModes()
     }
 
@@ -586,6 +591,7 @@ class AppModel {
         // For this trip only: the default stays as set in Settings (Matteo, 2026-11-22).
         if (directions?.transit == true) detent = SheetDetent.PEEK
         edit { it.copy(transit = false, mode = m, selected = 0) }
+        plannerFitAllowed = true
         frameRoute()
     }
 
@@ -593,6 +599,7 @@ class AppModel {
         val d = directions ?: return
         if (d.stops.size >= 8) return
         edit { it.copy(stops = it.stops + p) }
+        plannerFitAllowed = true
         reloadRoutes()
     }
 
@@ -600,6 +607,7 @@ class AppModel {
         val d = directions ?: return
         if (i !in d.stops.indices) return
         edit { it.copy(stops = it.stops.filterIndexed { j, _ -> j != i }) }
+        plannerFitAllowed = true
         reloadRoutes()
     }
 
@@ -611,6 +619,7 @@ class AppModel {
 
     fun showTransit() {
         edit { it.copy(transit = true) }
+        plannerFitAllowed = true
         // Trains and buses come as a list to pick from, so the panel opens up to show it.
         detent = SheetDetent.HALF
         // "Leave now" times found a while ago may have left already: look again.
@@ -618,13 +627,18 @@ class AppModel {
         frameRoute()
     }
 
-    fun selectTrip(i: Int) { edit { it.copy(trip = i) }; frameRoute() }
+    fun selectTrip(i: Int) { edit { it.copy(trip = i) }; plannerFitAllowed = true; frameRoute() }
 
-    fun selectRoute(i: Int) { edit { it.copy(selected = i) }; mapTick++ }
+    fun selectRoute(i: Int) {
+        edit { it.copy(selected = i) }
+        plannerFitAllowed = true
+        frameRoute()
+    }
 
     fun reloadRoutes() {
         if (directions == null) return
         edit { it.copy(routes = emptyMap(), errors = emptyMap(), selected = 0, avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null) }
+        plannerFitAllowed = true
         loadAllModes()
     }
 
@@ -832,19 +846,31 @@ class AppModel {
         }
     }
 
+    /** Explicit "show the whole plan" after the user has looked around. */
+    fun fitPlannedRoute() {
+        if (directions == null) return
+        plannerFitAllowed = true
+        frameRoute()
+    }
+
     fun frameRoute() {
-        directions?.pickedTrip?.let { t ->
-            if (t.path.size >= 2) frame(t.path, bottomFraction = 0.42f)
+        val d = directions ?: run { mapTick++; return }
+        val trip = d.pickedTrip
+        val r = d.route
+        if (trip == null && r == null) { mapTick++; return }
+        // A late mode answer, GPS tick or panel resize must not pull a map the user is inspecting.
+        if (!plannerFitAllowed) { mapTick++; return }
+        plannerFitAllowed = false
+        if (trip != null) {
+            if (trip.path.size >= 2) frame(trip.path, bottomFraction = 0.42f)
             mapTick++
             return
         }
-        val d = directions ?: run { mapTick++; return }
-        val r = d.route ?: run { mapTick++; return }
         // Every route in view (the grey ones too), so picking another one doesn't make the map jump.
-        val all = if (nav == null) d.current.flatMap { it.polyline } else r.polyline
+        val all = if (nav == null) d.current.flatMap { it.polyline } else r!!.polyline
         // The slim one-row top bar when there are no stops and you start where you are; the full box otherwise.
         val top = if (d.stops.isEmpty() && d.origin == null) 120 else 170 + d.stops.size * 42
-        frame(all.ifEmpty { r.polyline }, bottomFraction = 0.34f, top = top)
+        frame(all.ifEmpty { r!!.polyline }, bottomFraction = 0.34f, top = top)
     }
 
     /** Police risk within about a kilometre of you, from remembered and live Waze police reports. */
@@ -868,6 +894,8 @@ class AppModel {
         if (!d.transit) lastMode = d.mode
         endCruise()
         clearPreview()
+        measure = null
+        measureFirst = null
         val n = Navigator(route, d.destination, d.stops, scope)
         // Roads tapped away on the plan stay avoided when the way is worked out again on the drive.
         if (d.mode == TravelMode.DRIVE) n.avoid = d.avoid
@@ -966,6 +994,11 @@ class AppModel {
     /** The user moved the map during a preview: keep their scale on later preview swipes. */
     fun onPreviewGesture() {
         if (previewIndex != null) previewManual = true
+    }
+
+    /** A manual pan/pinch/rotate while planning owns the map until the next explicit planning action. */
+    fun onPlanningGesture() {
+        if (nav == null) plannerFitAllowed = false
     }
 
     private fun framePreview(n: Navigator, index: Int) {
@@ -1181,6 +1214,34 @@ class AppModel {
 
     // Map
 
+    /** "Measure distance" from a place: A is fixed here, the next map tap is B. */
+    fun beginMeasureFrom(p: LatLng) {
+        if (nav != null || directions != null) return
+        measure = null
+        measureFirst = p
+    }
+
+    /** A map tap while measuring. Returns true when the tap belonged to the measurement. */
+    fun completeMeasureWith(p: LatLng): Boolean {
+        val a = measureFirst ?: return false
+        if (nav != null || directions != null) { measureFirst = null; return false }
+        measureFirst = null
+        if (a.distanceTo(p) >= 1.0) measure = MapMeasure(a, p)
+        return true
+    }
+
+    fun cancelMeasure() {
+        measureFirst = null
+        measure = null
+    }
+
+    /** Keep A, pick another B on the map. */
+    fun changeMeasureB() {
+        val m = measure ?: return
+        measure = null
+        measureFirst = m.a
+    }
+
     fun centerOnUser() {
         val m = map
         val loc = location.last?.takeIf { it.usableForRoute }
@@ -1196,6 +1257,13 @@ class AppModel {
                 location.start()
                 pendingRecenter = true
                 notice = "Waiting for your location…"
+                scope.launch {
+                    delay(20_000)
+                    if (pendingRecenter) {
+                        pendingRecenter = false
+                        notice = location.hardwareError ?: "Still waiting for a GPS fix. Check that Location Services are on."
+                    }
+                }
             }
             return
         }

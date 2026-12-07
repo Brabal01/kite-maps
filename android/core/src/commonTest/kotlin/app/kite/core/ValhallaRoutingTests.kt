@@ -33,8 +33,24 @@ class ValhallaRoutingTests {
         return out.toString()
     }
 
-    private fun fixture(): Map<String, Any?> {
+    private fun fixture(): Map<String, Any?> = fixtureWithLanes(
+        listOf(
+            mapOf("directions" to 8, "active" to 8),
+            mapOf("directions" to 10, "valid" to 8),
+        ),
+        exit = 3,
+    )
+
+    private fun fixtureWithLanes(lanes: List<Map<String, Any?>>, exit: Int?): Map<String, Any?> {
         val shape = encode(listOf(LatLng(50.90, -1.40), LatLng(50.91, -1.39), LatLng(50.92, -1.38)))
+        val roundabout = linkedMapOf<String, Any?>(
+            "type" to 26,
+            "instruction" to "Enter the roundabout and take the exit onto Ring Road.",
+            "begin_shape_index" to 1,
+            "length" to 0.2,
+            "lanes" to lanes,
+        )
+        if (exit != null) roundabout["roundabout_exit_count"] = exit
         return mapOf(
             "legs" to listOf(
                 mapOf(
@@ -45,15 +61,7 @@ class ValhallaRoutingTests {
                             "type" to 1, "instruction" to "Drive east.", "begin_shape_index" to 0,
                             "length" to 0.1, "street_names" to listOf("High Street"),
                         ),
-                        mapOf(
-                            "type" to 26,
-                            "instruction" to "Enter the roundabout and take the 3rd exit onto Ring Road.",
-                            "begin_shape_index" to 1, "length" to 0.2, "roundabout_exit_count" to 3,
-                            "lanes" to listOf(
-                                mapOf("directions" to 8, "active" to 8),
-                                mapOf("directions" to 10, "valid" to 8),
-                            ),
-                        ),
+                        roundabout,
                         // The paired exit must not become a second, false banner step.
                         mapOf("type" to 27, "instruction" to "Exit the roundabout.", "begin_shape_index" to 2, "length" to 0.05),
                         mapOf("type" to 4, "instruction" to "You have arrived.", "begin_shape_index" to 2, "length" to 0.0),
@@ -94,6 +102,33 @@ class ValhallaRoutingTests {
         assertEquals(50.90, route.polyline.first().lat, 0.000001)
         assertEquals(-1.40, route.polyline.first().lng, 0.000001)
         assertEquals(3, route.polyline.size)
+    }
+
+    @Test
+    fun rightTurnAndCombinedLaneKeepEveryDirection() {
+        val trip = fixtureWithLanes(
+            listOf(
+                mapOf("directions" to 2, "valid" to 2),
+                mapOf("directions" to 66, "active" to 64),
+            ),
+            exit = 1,
+        )
+        val route = assertNotNull(ValhallaRouting.parseTrip(trip, TravelMode.DRIVE))
+        val lanes = route.maneuvers.first { it.type == ManeuverType.ROUNDABOUT }.lanes
+        assertEquals(listOf("straight"), lanes[0].indications)
+        assertTrue(lanes[0].valid)
+        assertFalse(lanes[0].active)
+        // 66 = straight (2) + right (64); the combined arrow keeps both, right is the active one.
+        assertEquals(listOf("straight", "right"), lanes[1].indications)
+        assertTrue(lanes[1].active)
+        assertEquals(1, route.maneuvers.first { it.type == ManeuverType.ROUNDABOUT }.exit)
+    }
+
+    @Test
+    fun missingExitCountStaysUnknownInsteadOfGuessing() {
+        val route = assertNotNull(ValhallaRouting.parseTrip(fixtureWithLanes(emptyList(), exit = null), TravelMode.DRIVE))
+        val m = route.maneuvers.first { it.type == ManeuverType.ROUNDABOUT }
+        assertEquals(null, m.exit)
     }
 
     @Test

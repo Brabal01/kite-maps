@@ -94,8 +94,6 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var renderedPolylines: [String: AuroraPolyline] = [:]
     private var renderedPolylineRevision: [String: Int64] = [:]
     private var renderedPinAnnotations: [AuroraAnnotation] = []
-    /** Camera moves done by Kite stay programmatic only until this time (MapKit has no completion for setCamera). */
-    private var programmaticCameraUntil: CFTimeInterval = 0
     /** Debounced "camera settled" callback: follow ticks are individual camera sets, not idles. */
     private var idleWork: DispatchWorkItem?
 
@@ -173,6 +171,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         lastDark = dark
         lastSatellite = satellite
         lastTraffic = traffic
+
+        // A configuration change can drop the overlay renderers. Rebuild them with the next snapshot
+        // instead of trusting a renderer that may no longer be attached.
+        if !renderedPolylines.isEmpty {
+            mapView.removeOverlays(renderedPolylines.values.map { $0 as MKOverlay })
+            renderedPolylines.removeAll()
+            renderedPolylineRevision.removeAll()
+        }
 
         mapView.overrideUserInterfaceStyle = dark ? .dark : .light
         if satellite {
@@ -265,6 +271,18 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             if let poly = renderedPolylines[id] { mapView.removeOverlay(poly) }
             renderedPolylines.removeValue(forKey: id)
             renderedPolylineRevision.removeValue(forKey: id)
+        }
+        reorderOverlays(items)
+    }
+
+    /** Snapshot order is draw order (alternatives, done, active route, traffic on top). */
+    private func reorderOverlays(_ items: [MapPolylineItem]) {
+        let desired = items.compactMap { renderedPolylines[$0.id] }
+        guard !desired.isEmpty else { return }
+        for (target, poly) in desired.enumerated() {
+            guard let current = mapView.overlays.firstIndex(where: { ($0 as AnyObject) === poly }), current != target else { continue }
+            guard target < mapView.overlays.count else { continue }
+            mapView.exchangeOverlay(at: current, withOverlayAt: target)
         }
     }
 
@@ -382,7 +400,6 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             guard let self else { return }
             let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
             // A short programmatic window: regionWillChange for this move must not stop following.
-            self.programmaticCameraUntil = CACurrentMediaTime() + 0.35
             self.mapView.setCamera(cam, animated: false)
         }
     }
@@ -391,9 +408,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         onMain { [weak self] in
             guard let self else { return }
             let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
-            let secs = max(0.12, min(Double(durationMs) / 1000.0, 1.5))
             // MapKit's own camera animation is interruptible by a pan/pinch; a UIView animation is not.
-            self.programmaticCameraUntil = CACurrentMediaTime() + secs + 0.35
             self.mapView.setCamera(cam, animated: true)
         }
     }
@@ -552,9 +567,6 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         idleWork?.cancel()
         if isUserCameraGestureActive() {
             // An explicit touch always wins over a follow tick or an in-flight programmatic move.
-            callbacks.onGestureStarted()
-        } else if CACurrentMediaTime() > programmaticCameraUntil {
-            // A non-programmatic camera change (double tap, accessibility action, layout): stop following.
             callbacks.onGestureStarted()
         }
     }

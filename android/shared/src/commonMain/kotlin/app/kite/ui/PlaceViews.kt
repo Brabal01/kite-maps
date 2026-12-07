@@ -210,6 +210,10 @@ private fun PlaceActions(model: AppModel, place: Place, driveSeconds: Double?, m
                 else item("Set as home", Icons.Outlined.Home) { model.setHome(place) }()
                 if (model.settings.work?.id == place.id) item("Remove work", Icons.Filled.Work) { model.setWork(null) }()
                 else item("Set as work", Icons.Outlined.WorkOutline) { model.setWork(place) }()
+                item("Measure distance", Icons.Filled.Straighten) {
+                    model.beginMeasureFrom(place.location)
+                    model.closePlace()
+                }()
                 item("Copy coordinates", Icons.Filled.ContentCopy) {
                     ctx.copy(fmt("%.6f, %.6f", place.location.lat, place.location.lng))
                 }()

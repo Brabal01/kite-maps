@@ -10,6 +10,7 @@ import kotlin.math.abs
 object ValhallaRouting {
     /** The documented FOSSGIS instance; a fork can point this at its own allowed server. */
     var endpoint: String = "https://valhalla1.openstreetmap.de/route"
+    private val client by lazy { Http.client(20) }
 
     private fun costing(mode: TravelMode) = when (mode) {
         TravelMode.DRIVE -> "auto"
@@ -44,7 +45,7 @@ object ValhallaRouting {
                 Json.write(body).encodeToByteArray(),
                 "application/json",
                 headers = mapOf("User-Agent" to "KiteMaps/0.8.2"),
-                client = Http.client(20),
+                client = client,
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -89,6 +90,7 @@ object ValhallaRouting {
                 val location = line[idx]
                 val type = maneuverType(valhallaType)
                 val distance = ((raw["length"]?.num() ?: 0.0) * 1000.0).coerceAtLeast(0.0)
+                totalSeconds += raw["time"]?.num() ?: 0.0
                 val instruction = raw["instruction"] as? String
                 val street = (raw["street_names"] as? List<*>)?.firstOrNull() as? String
                 val exit = raw["roundabout_exit_count"]?.int()

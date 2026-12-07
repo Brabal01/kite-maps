@@ -117,7 +117,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 s.home, s.work, s.parking, s.saved, LocationService.authorized, model.tab,
                 s.welcomed, s.noGoogle, s.surveillanceCameras,
                 s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports, model.measure,
-                model.previewIndex, model.nav?.route?.id, model.nav?.progress?.alongMeters)
+                model.measureFirst, model.previewIndex, model.nav?.route?.id, model.nav?.progress?.alongMeters)
         }.collect { kiteMap.render() }
     }
     // Kept on while driving; once arrived the phone goes in a pocket, so the screen may sleep.
@@ -168,6 +168,9 @@ fun KiteScreen(model: AppModel = Kite.model) {
         if (info != null) {
             WazeInfoToast(model, info, aboveTripBar = nav != null)
         }
+        if (model.measureFirst != null && nav == null && model.directions == null && model.tab == AppTab.MAP) {
+            MapMeasureHint(model)
+        }
         if (model.measure != null && nav == null && model.directions == null && model.tab == AppTab.MAP) {
             MapMeasurePanel(model, model.measure!!)
         }
@@ -185,7 +188,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
             title = { Text(if (cam.isALPR) "Plate reader" else "Surveillance camera") },
             text = { Text(details.ifEmpty { "Details not mapped in OpenStreetMap." }) })
     }
-    if (model.showLayers) LayersSheet(model.wazeLiveCount) { model.showLayers = false }
+    if (model.showLayers) LayersSheet(model.wazeLiveCount, model.map?.cameraPosition?.zoom) { model.showLayers = false }
     if (model.addingStop) StopPicker(model)
     if (model.pickingOrigin) StopPicker(model, origin = true)
     model.picking?.let { PlacePicker(model, it) }
