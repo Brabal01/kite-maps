@@ -25,6 +25,15 @@ concurrency:
 jobs:
   apk:
     name: Build Kite.apk
+    # The Aurora iPhone work lives on iOS-only branches that also touch android/shared Kotlin.
+    # Those pushes must not spend a 45-minute Android APK build; other branches keep the original
+    # workflow unchanged. A manual dispatch is never filtered.
+    if: >-
+      !(github.event_name == 'push' && (
+        github.ref_name == 'feature/aurora-ios' ||
+        startsWith(github.ref_name, 'feature/aurora-ios-') ||
+        startsWith(github.ref_name, 'feature/ios-')
+      ))
     runs-on: ubuntu-latest
     defaults:
       run:
