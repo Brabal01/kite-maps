@@ -10,7 +10,7 @@ struct KiteWidgets: WidgetBundle {
     }
 }
 
-private let teal = Color(red: 0.08, green: 0.72, blue: 0.65)
+private let teal = Color(red: 0.0, green: 0.45, blue: 1.0)
 
 struct NavLiveActivity: Widget {
     var body: some WidgetConfiguration {

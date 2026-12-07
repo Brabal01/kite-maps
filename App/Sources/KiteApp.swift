@@ -12,6 +12,7 @@ struct KiteApp: App {
     @Environment(\.scenePhase) private var phase
 
     init() {
+        AppleMaps.shared.bridge = AppleMapHostBridge()
         if #available(iOS 16.2, *) { LiveTurns.shared.bridge = LiveTurn() }
     }
 

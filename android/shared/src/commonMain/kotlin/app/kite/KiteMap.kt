@@ -45,7 +45,7 @@ class KiteMap(private val model: AppModel) {
 
     var dark = true
         private set
-    private var map: MapHandle? = null
+    private var map: MapLibreHandle? = null
     private var style: Style? = null
     /** The style the map loads: empty until Kite's is ready, then Kite's (built once per launch). */
     private val emptyStyle = BaseStyle.Json("{\"version\":8,\"sources\":{},\"layers\":[]}")
@@ -138,19 +138,27 @@ class KiteMap(private val model: AppModel) {
 
     /** The map on screen has started (or come back): keep a handle to it for the camera and the style. */
     fun attach(state: MapState, mapScope: CoroutineScope) {
-        val m = MapHandle(state, mapScope)
+        val m = MapLibreHandle(state, mapScope)
         map = m
         model.map = m
         model.glide.frames = mapScope
         m.style = style
-        if (!movedToUser) state.setCameraPosition(CameraPosition(LatLng(51.5074, -0.1278), 11.0).let {
-            org.maplibre.compose.camera.CameraPosition(org.maplibre.spatialk.geojson.Position(it.target.lng, it.target.lat), it.zoom) })
+        val savedCam = model.lastCamera
+        if (savedCam != null) {
+            movedToUser = true
+            m.moveCamera(CameraUpdateFactory.newCameraPosition(savedCam))
+        } else if (!movedToUser) {
+            state.setCameraPosition(CameraPosition(LatLng(51.5074, -0.1278), 11.0).let {
+                org.maplibre.compose.camera.CameraPosition(org.maplibre.spatialk.geojson.Position(it.target.lng, it.target.lat), it.zoom)
+            })
+        }
         WazeHistory.onChange = { render() }
         LiveCamStore.onChange = { render() }
         LocationService.last?.let { moveToUserOnce(it) }
     }
 
     fun detach() {
+        map?.let { model.lastCamera = it.cameraPosition }
         style?.detach()
         styleReady = false
         map = null
@@ -314,10 +322,10 @@ class KiteMap(private val model: AppModel) {
         // Routes you could take instead: grey and thinner, so the picked teal one stands out (Matteo, 2026-11-22).
         val altEdge = line("vela-route-alt-edge", "vela-route-alt", c(0x334155), 9f).withProperties(lineOpacity(0.9f))
         val altFill = line("vela-route-alt", "vela-route-alt", c(0x8391A5), 6f)
-        // The light look: one plain teal line, no darker edge and no chevrons along it.
-        val edge = line("vela-route-edge", "vela-route", c(0x063F39), 15f).withProperties(lineOpacity(0f))
-        val fill = line("vela-route-line", "vela-route", c(0x2DD4BF), 10f).withProperties(
-            lineGradient(interpolate(linear(), lineProgress(), stop(0, color(c(0x2DD4BF))), stop(1, color(c(0x22D3EE))))))
+        // Aurora solid blue-cyan gradient route line for driving and walking.
+        val edge = line("vela-route-edge", "vela-route", c(0x002B88), 15f).withProperties(lineOpacity(0f))
+        val fill = line("vela-route-line", "vela-route", c(0x0055FF), 10f).withProperties(
+            lineGradient(interpolate(linear(), lineProgress(), stop(0, color(c(0x009FF5))), stop(1, color(c(0x0055FF))))))
         val chevrons = SymbolLayer("vela-route-chevrons", "vela-route").withProperties(
             symbolPlacement(Property.SYMBOL_PLACEMENT_LINE), symbolSpacing(70f), iconImage("route-chevron"),
             iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true),
@@ -419,7 +427,7 @@ class KiteMap(private val model: AppModel) {
             val b = SymbolLayer("vela-route-bubble-${if (selected) 1 else 0}", "vela-route-bubbles").withProperties(
                 iconImage(if (selected) "bubble-sel" else "bubble-alt"), iconTextFit(Property.ICON_TEXT_FIT_BOTH),
                 iconTextFitPadding(arrayOf(6f, 12f, 6f, 12f)), textField(get("label")), textFont(arrayOf("Noto Sans Bold")),
-                textSize(if (selected) 16f else 14f), textColor(if (selected) c(0x04201C) else c(0xE2E8F0)), iconAllowOverlap(true), textAllowOverlap(true))
+                textSize(if (selected) 16f else 14f), textColor(if (selected) c(0xFFFFFF) else c(0xE2E8F0)), iconAllowOverlap(true), textAllowOverlap(true))
             b.setFilter(eq(get("sel"), literal(if (selected) 1 else 0)))
             style.addLayer(b)
         }
@@ -429,8 +437,8 @@ class KiteMap(private val model: AppModel) {
         val arrowShadow = line("vela-turn-arrow-shadow", "vela-turn-arrow", Color.BLACK, 22f).withProperties(
             lineOpacity(0.35f), lineBlur(4f), lineTranslate(arrayOf(0f, 2f)))
         arrowShadow.setFilter(shaft)
-        // A big white arrow with a teal edge, like Waze's, so it's clear at a glance.
-        val arrowEdge = line("vela-turn-arrow-edge", "vela-turn-arrow", c(0x0F766E), 23f); arrowEdge.setFilter(shaft)
+        // A big white arrow with an Aurora blue edge so it's clear at a glance.
+        val arrowEdge = line("vela-turn-arrow-edge", "vela-turn-arrow", c(0x0055FF), 23f); arrowEdge.setFilter(shaft)
         val arrowLine = line("vela-turn-arrow", "vela-turn-arrow", Color.WHITE, 15f); arrowLine.setFilter(shaft)
         // The head has a source of its own, updated only when the turn changes: the map fades a symbol
         // in afresh each time its source changes, which would keep the head see-through.
@@ -445,7 +453,7 @@ class KiteMap(private val model: AppModel) {
         src("vela-next-road")
         style.addLayer(SymbolLayer("vela-next-road", "vela-next-road").withProperties(
             iconImage("road-pill"), iconTextFit(Property.ICON_TEXT_FIT_BOTH), iconTextFitPadding(arrayOf(5f, 11f, 5f, 11f)),
-            textField(get("label")), textFont(arrayOf("Noto Sans Bold")), textSize(16f), textColor(c(0x06201C)),
+            textField(get("label")), textFont(arrayOf("Noto Sans Bold")), textSize(16f), textColor(c(0xFFFFFF)),
             textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT), iconAllowOverlap(true), textAllowOverlap(true)))
 
         // The road you're on, written on the road just ahead of the car like a painted marking
@@ -472,7 +480,7 @@ class KiteMap(private val model: AppModel) {
         // the way you're going once you're moving.
         src("vela-me")
         style.addLayer(CircleLayer("vela-me-accuracy", "vela-me").withProperties(
-            circleColor(c(0x14B8A6)), circleOpacity(0.15f),
+            circleColor(c(0x0055FF)), circleOpacity(0.15f),
             circleRadius(Expression(listOf("interpolate", listOf("exponential", 2), listOf("zoom"),
                 0, listOf("get", "r0"), 22, listOf("*", listOf("get", "r0"), 4_194_304))))))
         style.addLayer(SymbolLayer("vela-me-heading", "vela-me").withProperties(

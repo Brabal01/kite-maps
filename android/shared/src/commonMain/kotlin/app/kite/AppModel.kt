@@ -104,6 +104,13 @@ class AppModel {
     val scope = MainScope()
 
     var query by mutableStateOf("")
+    /** Whether the home search bar is currently focused (also triggered by bottom Search tab). */
+    var searchFocused by mutableStateOf(false)
+    /** Preserved scroll position of search results when returning from Place Detail. */
+    var resultsScrollIndex by mutableIntStateOf(0)
+    var resultsScrollOffset by mutableIntStateOf(0)
+    /** Last known camera position, carried across MapLibre <-> Apple Maps renderer switches. */
+    var lastCamera: CameraPosition? = null
     /** Autocomplete while typing: Google's, or OpenStreetMap's without Google. */
     var suggestions by mutableStateOf(SuggestParser.Result())
     private var suggestTask: Job? = null
@@ -255,6 +262,8 @@ class AppModel {
         openNowOnly = false
         rating4Only = false
         sort = SortMode.RELEVANCE
+        resultsScrollIndex = 0
+        resultsScrollOffset = 0
         val vp = viewport
         val useGoogle = !settings.noGoogle
         val user = userLatLng
@@ -376,6 +385,8 @@ class AppModel {
         query = ""
         results = emptyList()
         resultsTitle = ""
+        resultsScrollIndex = 0
+        resultsScrollOffset = 0
         selected = null
         searching = false
         notice = null

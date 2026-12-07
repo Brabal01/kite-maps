@@ -7,6 +7,8 @@ import kotlinx.datetime.toLocalDateTime
 
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -57,31 +59,89 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
 
-/** Route preview: the from/to card on top, routes on the map, the trip sheet below. */
+/** Route preview: Aurora top veil + brand + from/to card on top, routes on map, Aurora trip sheet below (R02/R04). */
 @Composable
 fun DirectionsOverlay(model: AppModel) {
     val density = LocalDensity.current
-    var cardHeight by remember { mutableStateOf(130.dp) }
+    var cardHeight by remember { mutableStateOf(160.dp) }
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val d = model.directions
         val full = maxHeight
+        AuroraTopVeil(height = statusTop + 144.dp)
         Box(Modifier.align(Alignment.BottomCenter)) {
             BottomSheet(model.detent, { model.detent = it }, full, tripPeek(d),
                 topClearance = statusTop + 6.dp + cardHeight + 16.dp,
                 header = { TripHeader(model) }, content = { TripBody(model) })
         }
         if (d != null) {
-            Box(Modifier.statusBarsPadding().padding(top = 6.dp).onSizeChanged { cardHeight = with(density) { it.height.toDp() } }) {
-                EndpointsCard(model, d)
+            Column(
+                Modifier
+                    .statusBarsPadding()
+                    .padding(top = 6.dp)
+                    .onSizeChanged { cardHeight = with(density) { it.height.toDp() } },
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NovaBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 16.dp))
+                val pickedTrip = d.pickedTrip
+                if (d.transit && pickedTrip != null) {
+                    TransitHeroBanner(model, d, pickedTrip)
+                } else {
+                    EndpointsCard(model, d)
+                }
             }
-            Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 14.dp).padding(horizontal = 16.dp).fillMaxWidth(),
+            Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 12.dp).padding(horizontal = 16.dp).fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter) {
                 AvoidRoadCard(model, d)
             }
         }
     }
     androidx.compose.ui.backhandler.BackHandler { model.closeDirections() }
+}
+
+/** R04 Transit top header banner: next boarding leg, line chip, stop name, and countdown. */
+@Composable
+private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: TransitTrip) {
+    val dark = LocalDark.current
+    val firstRide = trip.rides.firstOrNull()
+    val waitMins = firstRide?.depart?.let { max(0, ((it - nowMillis()) / 60_000L).toInt()) }
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(if (dark) Aurora.transitDarkGradient else Aurora.ctaGradient)
+                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        if (firstRide != null) "Board" else "Transit to ${d.destination.name}",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (firstRide != null) LineChip(firstRide)
+                }
+                val sub = firstRide?.let { "at ${it.fromName}" } ?: d.destination.name
+                Text(sub, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (waitMins != null) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(if (waitMins <= 0) "Now" else "$waitMins min", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    Text("${Fmt.duration(trip.durationSeconds)}", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -107,7 +167,7 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
                 }
             }
             HorizontalDivider(Modifier.padding(start = 30.dp))
-            if (state.reversed) OriginRow(model, state) else Endpoint(Icons.Filled.Place, Vela.closed, state.destination.name)
+            if (state.reversed) OriginRow(model, state) else Endpoint(Icons.Filled.Place, Aurora.pinPink, state.destination.name)
             if (!state.transit && state.stops.size < 8) {
                 HorizontalDivider(Modifier.padding(start = 30.dp))
                 Row(Modifier.fillMaxWidth().height(44.dp).tap { model.addingStop = true }, verticalAlignment = Alignment.CenterVertically,
@@ -236,14 +296,14 @@ fun closingWarning(d: DirectionsState): ClosingCheck.Warning? {
     return ClosingCheck.warning(d.destination.statusText, now.hour * 60 + now.minute, r.durationSeconds)
 }
 
-/** How tall the sheet sits at rest, so everything above the fold (cards, Go, modes) is in view. */
+/** How tall the sheet sits at rest, so route preview cards, modes and Start CTA are immediately reachable (R02/R04). */
 fun tripPeek(d: DirectionsState?): androidx.compose.ui.unit.Dp {
     if (d == null) return 300.dp
-    if (d.transit) return 200.dp
+    if (d.transit) return 240.dp
     val r = d.route
-    // One small card for the picked route, then the mode button and Go: the rest of the screen is map.
-    val base = if (r == null) 300 else 222 + if (slowNow(r)) 24 else 0
-    return (base + if (closingWarning(d) != null) 36 else 0).dp
+    val altBonus = if ((d.current.size) > 1) 76 else 0
+    val base = if (r == null) 300 else 264 + altBonus + if (slowNow(r)) 20 else 0
+    return (base + if (closingWarning(d) != null) 32 else 0).dp
 }
 
 @Composable
@@ -266,12 +326,13 @@ private fun RouteOptionsButton(model: AppModel) {
 
 @Composable
 private fun GoButton(model: AppModel) {
-    val dark = LocalDark.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).clip(CircleShape).background(Vela.accent(dark)).tap { model.startNavigation() },
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.Navigation, null, tint = Vela.onAccent(dark), modifier = Modifier.size(28.dp))
-        Text("Go", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Vela.onAccent(dark))
-    }
+    AuroraPrimaryButton(
+        title = "Start",
+        icon = Icons.Filled.NearMe,
+        modifier = Modifier.fillMaxWidth(),
+        height = 56.dp,
+        onClick = { model.startNavigation() },
+    )
 }
 
 @Composable
@@ -353,50 +414,108 @@ fun modeName(m: TravelMode): String = when (m) {
     TravelMode.WALK -> "Walk"
 }
 
-/** The part of the trip sheet always in view: how long, how you go, and a giant Go. */
+/** Aurora TripHeader matching Reference R02 (mode pills, route variant cards, and Start CTA). */
 @Composable
 fun TripHeader(model: AppModel) {
     val d = model.directions ?: return
     val dark = LocalDark.current
-    val ctx = Phone
     val picked = d.route
     if (!d.transit && picked != null) {
-        // "A · Map first" (Matteo, 2026-11-22): only the picked route here, small. The others are the grey
-        // lines on the map; tap one or its time bubble to switch. All of them are listed further down too.
-        Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PickedRoute(picked)
-            ClosingLine(d)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ModeButton(model, d)
-                Box(Modifier.weight(1f)) { if (!d.previewOnly) GoButton(model) else PreviewLine(d) }
+        val bestSec = d.current.minOfOrNull { it.durationSeconds } ?: picked.durationSeconds
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ModeTabs(model, d)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Route to destination", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                    Text(d.destination.name, fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                RouteOptionsButton(model)
+                CircleIconButton(if (AppSettings.isSaved(d.destination)) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder) {
+                    AppSettings.toggleSaved(d.destination)
+                }
             }
+            // Selectable Aurora route variant cards (up to 2 visible in header, full list in TripBody).
+            d.current.take(2).forEachIndexed { i, route ->
+                val isSelected = route.id == picked.id
+                val isFastest = route.durationSeconds <= bestSec + 30
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .auroraCard(RoundedCornerShape(16.dp), selected = isSelected)
+                        .clickable { model.selectRoute(i) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Vela.tonal(dark)), contentAlignment = Alignment.Center) {
+                        Icon(modeIcon(route.mode), null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
+                    }
+                    Column(Modifier.widthIn(min = 68.dp)) {
+                        Text(Fmt.duration(route.durationSeconds), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = if (isSelected) Aurora.accent(dark) else primaryText, maxLines = 1)
+                        Text(Fmt.distance(route.distanceMeters), fontSize = 13.sp, color = secondaryText, maxLines = 1)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(
+                                if (isFastest) Icons.Filled.Bolt else Icons.AutoMirrored.Filled.CallSplit,
+                                null,
+                                tint = if (isFastest) Aurora.violet(dark) else secondaryText,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                if (isFastest) "Fastest route" else "Alternative route",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val sub = when {
+                            slowNow(route) -> "+${Fmt.duration(route.durationSeconds - route.typicalSeconds)} traffic · arrive ${Fmt.arrivalTime(route.durationSeconds)}"
+                            route.summary != null -> "via ${route.summary} · arrive ${Fmt.arrivalTime(route.durationSeconds)}"
+                            else -> "Arrive ${Fmt.arrivalTime(route.durationSeconds)}"
+                        }
+                        Text(sub, fontSize = 12.sp, color = if (slowNow(route)) delayColor(route, dark) else secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(
+                        if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                        null,
+                        tint = if (isSelected) Aurora.accent(dark) else secondaryText.copy(alpha = 0.55f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            ClosingLine(d)
+            if (!d.previewOnly) GoButton(model) else PreviewLine(d)
         }
         return
     }
-    Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ModeTabs(model, d)
         Row(verticalAlignment = Alignment.Top) {
             Box(Modifier.weight(1f)) {
                 val r = d.route
                 when {
                     d.transit -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(d.pickedTrip?.let { Fmt.duration(it.durationSeconds) } ?: "Transit", fontSize = 40.sp, fontWeight = FontWeight.ExtraBold,
-                            color = Vela.accentText(dark))
-                        Text("By public transport", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Vela.muted(dark))
+                        Text(d.pickedTrip?.let { Fmt.duration(it.durationSeconds) } ?: "Transit", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold,
+                            color = Aurora.mint(dark))
+                        Text("Public transport · Transitous", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = secondaryText)
                     }
                     r != null -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(Fmt.duration(r.durationSeconds), fontSize = 44.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(r, dark),
-                            maxLines = 1, lineHeight = 48.sp)
-                        Text("${Fmt.distance(r.distanceMeters)} · arrive ${Fmt.arrival(r.durationSeconds)}", fontSize = 17.sp,
-                            fontWeight = FontWeight.Medium, color = Vela.muted(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(Fmt.duration(r.durationSeconds), fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(r, dark),
+                            maxLines = 1)
+                        Text("${Fmt.distance(r.distanceMeters)} · arrive ${Fmt.arrival(r.durationSeconds)}", fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    d.mode in d.loading -> Row(Modifier.height(52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp, color = Vela.accent(dark))
-                        Text("Finding routes…", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
+                    d.mode in d.loading -> Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp, color = Aurora.accent(dark))
+                        Text("Finding routes…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
                     }
-                    else -> Column(Modifier.heightIn(min = 52.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(d.errors[d.mode] ?: "No route found.", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Vela.muted(dark))
+                    else -> Column(Modifier.heightIn(min = 48.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(d.errors[d.mode] ?: "No route found.", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
                         if (model.location.denied) PillButton("Open Settings", Icons.Filled.MyLocation, filled = true) { LocationService.openSettings() }
-                        // Not when it says why (too far, sea in the way): trying again wouldn't change that.
                         else if (d.errors[d.mode]?.let { it == "No route found." || it.startsWith("Couldn't") || it.startsWith("No internet") } == true)
                             PillButton("Try again", Icons.Filled.Refresh) { model.reloadRoutes() }
                     }
@@ -405,7 +524,6 @@ fun TripHeader(model: AppModel) {
             Spacer(Modifier.width(8.dp))
             if (!d.transit) RouteOptionsButton(model)
         }
-        ModeTabs(model, d)
         ClosingLine(d)
         if (!d.transit && !d.previewOnly && d.route != null) GoButton(model) else if (d.route != null) PreviewLine(d)
     }
@@ -444,12 +562,24 @@ fun ModeTabs(model: AppModel, state: DirectionsState) {
 @Composable
 private fun RowScope.ModeTile(icon: ImageVector, on: Boolean, loading: Boolean, time: String?, onClick: () -> Unit) {
     val dark = LocalDark.current
-    val fg = if (on) Vela.onAccent(dark) else primaryText
-    Column(Modifier.weight(1f).heightIn(min = 62.dp).clip(RoundedCornerShape(18.dp)).background(if (on) Vela.accent(dark) else Vela.chip(dark))
-        .tap(onClick), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(24.dp))
-        if (loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = fg)
-        else Text(time ?: "–", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+    val fg = if (on) Color.White else primaryText
+    Column(
+        Modifier
+            .weight(1f)
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (on) Modifier.background(Aurora.ctaGradient)
+                else Modifier.auroraCard(RoundedCornerShape(18.dp))
+            )
+            .tap(onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, null, tint = fg, modifier = Modifier.size(21.dp))
+        if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = fg)
+        else Text(time ?: "–", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
     }
 }
 
@@ -701,28 +831,50 @@ fun TripRow(trip: TransitTrip, picked: Boolean) {
 
 @Composable
 fun TransitSteps(trip: TransitTrip) {
+    val dark = LocalDark.current
     fun times(t: Long?, text: String) = t?.let { "${clock(it)}  $text" } ?: text
-    Column {
-        trip.legs.forEach { leg ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Icon(vehicleIcon(leg.vehicle), null, modifier = Modifier.size(26.dp),
-                    tint = if (leg.isWalk) secondaryText else leg.color?.let { Color(0xFF000000 or it) } ?: Vela.routeBlue)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        trip.legs.forEachIndexed { idx, leg ->
+            val legColor = if (leg.isWalk) secondaryText else leg.color?.let { Color(0xFF000000 or it) } ?: Aurora.mint(dark)
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(24.dp)) {
+                    Box(Modifier.size(14.dp).clip(CircleShape).background(legColor).border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape))
+                    if (idx < trip.legs.lastIndex) {
+                        Box(Modifier.padding(top = 4.dp).width(3.dp).height(46.dp).clip(CircleShape).background(legColor.copy(alpha = 0.65f)))
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (leg.isWalk) {
-                        Text(if (leg.toName.isEmpty() || leg.toName == "END") "Walk to the destination" else "Walk to ${leg.toName}", fontSize = KType.subheadline, color = primaryText)
+                        Text(if (leg.toName.isEmpty() || leg.toName == "END") "Walk to destination" else "Walk to ${leg.toName}", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText)
                         Text("${Fmt.duration(leg.durationSeconds)} · ${Fmt.distance(leg.distanceMeters)}", fontSize = KType.caption, color = secondaryText)
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             LineChip(leg)
-                            leg.headsign?.let { Text("to $it", fontSize = KType.subheadline, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            leg.headsign?.let { Text("→ $it", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
-                        Text(times(leg.depart, leg.fromName), fontSize = KType.subheadline, color = primaryText)
-                        Text("Ride ${leg.stops} stop${if (leg.stops == 1) "" else "s"} · ${Fmt.duration(leg.durationSeconds)}", fontSize = KType.caption, color = secondaryText)
-                        Text(times(leg.arrive, "Get off at ${leg.toName}"), fontSize = KType.caption, color = secondaryText)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(leg.fromName, fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            leg.depart?.let { Text(clock(it), fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${leg.stops} stop${if (leg.stops == 1) "" else "s"} · ${Fmt.duration(leg.durationSeconds)}", fontSize = KType.caption, color = secondaryText)
+                            leg.delayMinutes?.let { late ->
+                                Text(
+                                    if (late > 0) "+$late min late" else if (late < 0) "${-late} min early" else "On time",
+                                    fontSize = KType.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (late > 1) Vela.closed else Aurora.mint(dark),
+                                )
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(leg.toName, fontSize = KType.caption, color = secondaryText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            leg.arrive?.let { Text(clock(it), fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = secondaryText) }
+                        }
                     }
                 }
             }
-            HorizontalDivider(Modifier.padding(start = 40.dp))
+            HorizontalDivider(Modifier.padding(start = 36.dp), color = Aurora.border(dark))
         }
     }
 }

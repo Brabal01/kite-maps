@@ -1,0 +1,258 @@
+package app.kite
+
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.UIKitView
+import app.kite.core.*
+import app.kite.map.*
+import platform.UIKit.UIView
+import kotlin.math.abs
+
+/** Camera position exchanged cleanly between Swift MKMapView and Kotlin. */
+data class AppleCameraState(
+    val lat: Double,
+    val lng: Double,
+    val zoom: Double,
+    val bearing: Double,
+    val tilt: Double,
+)
+
+/** Visible geographic bounds exchanged between Swift MKMapView and Kotlin. */
+data class AppleBoundsState(
+    val north: Double,
+    val east: Double,
+    val south: Double,
+    val west: Double,
+)
+
+/** Screen coordinates exchanged between Swift MKMapView and Kotlin. */
+data class AppleScreenPoint(val x: Double, val y: Double)
+
+/** Events emitted by the native Swift MKMapView host back into Kite's single AppModel. */
+interface AppleMapCallbacks {
+    fun onCameraChanged(camera: AppleCameraState)
+    fun onCameraIdle(camera: AppleCameraState)
+    fun onGestureStarted()
+    fun onPinTapped(pinId: String)
+    fun onRouteTapped(routeIndex: Int, isAlternative: Boolean, lat: Double, lng: Double)
+    fun onMapTapped(lat: Double, lng: Double)
+    fun onMapLongPressed(lat: Double, lng: Double)
+}
+
+/** Long-lived native MKMapView controller implemented in Swift (`App/Sources/AppleMapHost.swift`). */
+interface AppleMapController {
+    val view: UIView
+    fun render(snapshot: MapRenderSnapshot)
+    fun moveCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double)
+    fun animateCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double, durationMs: Int)
+    fun cameraForBounds(north: Double, east: Double, south: Double, west: Double, leftPad: Double, topPad: Double, rightPad: Double, bottomPad: Double): AppleCameraState?
+    fun getCameraPosition(): AppleCameraState
+    fun getVisibleBounds(): AppleBoundsState?
+    fun toScreenPoint(lat: Double, lng: Double): AppleScreenPoint?
+    fun fromScreenPoint(x: Double, y: Double): LatLng?
+    fun setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Boolean)
+    fun destroy()
+}
+
+/** Factory registered by Swift at launch (`KiteApp.swift`). */
+interface AppleMapBridge {
+    fun createController(callbacks: AppleMapCallbacks): AppleMapController
+}
+
+object AppleMaps {
+    var bridge: AppleMapBridge? = null
+}
+
+/** Implements Kite's [MapHandle] over the native Swift [AppleMapController]. */
+private class AppleMapHandle(private val ctrl: AppleMapController) : MapHandle {
+    override val style: Style? = null
+
+    override val cameraPosition: CameraPosition
+        get() = ctrl.getCameraPosition().let {
+            CameraPosition(LatLng(it.lat, it.lng), it.zoom, it.bearing, it.tilt)
+        }
+
+    override val visibleBounds: LatLngBounds?
+        get() = ctrl.getVisibleBounds()?.let {
+            LatLngBounds(it.north, it.east, it.south, it.west)
+        }
+
+    override fun moveCamera(change: CameraChange) {
+        val next = change.apply(cameraPosition)
+        ctrl.moveCamera(next.target.lat, next.target.lng, next.zoom, next.bearing, next.tilt, next.padding[1], next.padding[3])
+    }
+
+    override fun animateCamera(change: CameraChange, ms: Int) {
+        val next = change.apply(cameraPosition)
+        if (ms <= 0) {
+            ctrl.moveCamera(next.target.lat, next.target.lng, next.zoom, next.bearing, next.tilt, next.padding[1], next.padding[3])
+        } else {
+            ctrl.animateCamera(next.target.lat, next.target.lng, next.zoom, next.bearing, next.tilt, next.padding[1], next.padding[3], ms)
+        }
+    }
+
+    override suspend fun cameraFor(b: LatLngBounds, padding: IntArray): CameraPosition? =
+        ctrl.cameraForBounds(
+            b.latitudeNorth, b.longitudeEast, b.latitudeSouth, b.longitudeWest,
+            padding[0].toDouble(), padding[1].toDouble(), padding[2].toDouble(), padding[3].toDouble(),
+        )?.let { CameraPosition(LatLng(it.lat, it.lng), it.zoom, it.bearing, it.tilt) }
+
+    override fun toScreenLocation(p: LatLng): ScreenPoint? =
+        ctrl.toScreenPoint(p.lat, p.lng)?.let { ScreenPoint(it.x.toFloat(), it.y.toFloat()) }
+
+    override fun fromScreenLocation(p: ScreenPoint): LatLng? =
+        ctrl.fromScreenPoint(p.x.toDouble(), p.y.toDouble())
+
+    override suspend fun queryRenderedFeatures(left: Float, top: Float, right: Float, bottom: Float, vararg layers: String): List<FoundFeature> =
+        emptyList()
+
+    override fun setNavPuck(coord: LatLng?, bearing: Double) {
+        if (coord == null) ctrl.setNavPuck(0.0, 0.0, 0.0, false)
+        else ctrl.setNavPuck(coord.lat, coord.lng, bearing, true)
+    }
+}
+
+/**
+ * Long-lived native Apple Maps (`MKMapView`) hosted via Compose `UIKitView`.
+ * Reuses the exact same [AppModel], [LocationService], and route geometry as MapLibre.
+ */
+@Composable
+actual fun AppleMapView(model: AppModel, modifier: Modifier) {
+    val bridge = AppleMaps.bridge ?: return
+    val dark = LocalDark.current
+    val scope = rememberCoroutineScope()
+    val movedToUser = remember { mutableStateOf(false) }
+
+    val controller = remember(bridge) {
+        bridge.createController(object : AppleMapCallbacks {
+            override fun onCameraChanged(camera: AppleCameraState) {
+                val h = camera.bearing
+                val north = (h % 360.0) == 0.0
+                if (abs(h - model.mapHeading) > 2.0 || north != (model.mapHeading == 0.0)) {
+                    model.mapHeading = if (north) 0.0 else h
+                }
+            }
+
+            override fun onCameraIdle(camera: AppleCameraState) {
+                model.lastCamera = CameraPosition(LatLng(camera.lat, camera.lng), camera.zoom, camera.bearing, camera.tilt)
+                onCameraChanged(camera)
+            }
+
+            override fun onGestureStarted() {
+                model.nav?.let { if (it.following) it.following = false }
+                if (model.nav == null && model.browseFollowing) model.browseFollowing = false
+            }
+
+            override fun onPinTapped(pinId: String) {
+                if (model.nav != null) return
+                when {
+                    pinId.startsWith("result:") -> {
+                        val id = pinId.removePrefix("result:")
+                        model.results.firstOrNull { it.id == id }?.let { haptic(); model.select(it) }
+                    }
+                    pinId.startsWith("mine:") -> {
+                        val id = pinId.removePrefix("mine:")
+                        model.myPlace(id)?.let { haptic(); model.select(it) }
+                    }
+                    pinId.startsWith("waze:") -> {
+                        val id = pinId.removePrefix("waze:")
+                        val list = model.nav?.liveAlerts ?: model.routeReports
+                        list.firstOrNull { it.id == id }?.let { haptic(); model.wazeInfo = it }
+                    }
+                }
+            }
+
+            override fun onRouteTapped(routeIndex: Int, isAlternative: Boolean, lat: Double, lng: Double) {
+                if (model.nav != null || model.directions == null) return
+                if (isAlternative && routeIndex >= 0) {
+                    haptic()
+                    model.selectRoute(routeIndex)
+                } else {
+                    model.askAvoid(LatLng(lat, lng))
+                }
+            }
+
+            override fun onMapTapped(lat: Double, lng: Double) {
+                if (model.nav != null || model.directions != null) return
+                if (model.selected != null) model.closePlace()
+                else if (model.results.isNotEmpty()) model.detent = SheetDetent.PEEK
+            }
+
+            override fun onMapLongPressed(lat: Double, lng: Double) {
+                if (model.nav != null || model.directions != null) return
+                haptic(long = true)
+                model.dropPin(LatLng(lat, lng))
+            }
+        })
+    }
+
+    val handle = remember(controller) { AppleMapHandle(controller) }
+
+    DisposableEffect(controller) {
+        model.map = handle
+        model.glide.frames = scope
+        val savedCam = model.lastCamera
+        if (savedCam != null) {
+            movedToUser.value = true
+            handle.moveCamera(CameraUpdateFactory.newCameraPosition(savedCam))
+        } else {
+            val initialFix = LocationService.last
+            if (initialFix != null) {
+                movedToUser.value = true
+                handle.moveCamera(CameraUpdateFactory.newLatLngZoom(initialFix.coord, 15.0))
+            } else {
+                handle.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(51.5074, -0.1278), 11.0))
+            }
+        }
+        onDispose {
+            model.lastCamera = handle.cameraPosition
+            if (model.map === handle) model.map = null
+            controller.destroy()
+        }
+    }
+
+    // Center once on the first real GPS fix if no place/route/camera was already active.
+    val latestFix = LocationService.last
+    LaunchedEffect(latestFix?.lat, latestFix?.lng) {
+        val f = latestFix ?: return@LaunchedEffect
+        if (!movedToUser.value) {
+            movedToUser.value = true
+            if (model.results.isEmpty() && model.selected == null && model.directions == null && model.nav == null) {
+                handle.moveCamera(CameraUpdateFactory.newLatLngZoom(f.coord, 15.0))
+            }
+        }
+    }
+
+    // Push updated snapshot into the native MKMapView whenever AppModel, settings, theme or GPS change.
+    LaunchedEffect(controller, dark) {
+        val s = AppSettings
+        snapshotFlow {
+            // Read every state value that affects map rendering.
+            model.mapTick
+            model.results
+            model.selected?.id
+            model.directions
+            model.nav
+            model.openNowOnly
+            model.rating4Only
+            model.routeReports
+            s.traffic
+            s.satellite
+            s.wazeOnMap
+            s.home
+            s.work
+            s.parking
+            s.saved
+            LocationService.authorized
+            val fix = LocationService.last
+            buildMapRenderSnapshot(model, dark, fix)
+        }.collect { snap ->
+            controller.render(snap)
+        }
+    }
+
+    UIKitView(
+        factory = { controller.view },
+        modifier = modifier,
+    )
+}

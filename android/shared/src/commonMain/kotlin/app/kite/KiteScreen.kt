@@ -100,8 +100,11 @@ fun KiteScreen(model: AppModel = Kite.model) {
     }
     LaunchedEffect(dark) { kiteMap.applyDark(dark) }
 
-    // Redraw the map's layers whenever anything they show changes.
-    LaunchedEffect(Unit) {
+    val useAppleMaps = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE
+
+    // Redraw the MapLibre layers whenever anything they show changes (Apple Maps reacts in AppleMapView).
+    LaunchedEffect(useAppleMaps) {
+        if (useAppleMaps) return@LaunchedEffect
         snapshotFlow {
             listOf(model.mapTick, model.results, model.selected?.id, model.directions, model.nav, model.openNowOnly, model.rating4Only,
                 s.traffic, s.satellite, s.terrain, s.transitLines, s.speedCameras, s.plateCameras, s.wazeOnMap, s.wazeHeatmap,
@@ -129,7 +132,11 @@ fun KiteScreen(model: AppModel = Kite.model) {
         model.mapWidthDp = maxWidth.value
         model.mapHeightDp = maxHeight.value
         model.glide.heightDp = maxHeight.value
-        KiteMapView(model, kiteMap, Modifier.fillMaxSize())
+        if (useAppleMaps) {
+            AppleMapView(model, Modifier.fillMaxSize())
+        } else {
+            KiteMapView(model, kiteMap, Modifier.fillMaxSize())
+        }
         // Satellite: a soft band at the very top, so the phone's clock and battery stay readable over
         // bright fields. Dark behind white icons, light behind dark ones.
         if (s.satellite && (model.tab == AppTab.MAP || model.nav != null || model.directions != null || model.cruise != null)) {

@@ -50,3 +50,11 @@ actual fun matchSystemLook(dark: Boolean) {
         for (w in ws.windows) (w as? UIWindow)?.overrideUserInterfaceStyle = style
     }
 }
+
+actual val googlePlacesApiKey: String?
+    get() = (NSBundle.mainBundle.infoDictionary?.get("GOOGLE_PLACES_API_KEY") as? String)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !it.startsWith("\$(") }
+
+actual val appleMapsAvailable: Boolean
+    get() = AppleMaps.bridge != null

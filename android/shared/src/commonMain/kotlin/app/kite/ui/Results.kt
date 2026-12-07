@@ -5,12 +5,15 @@ package app.kite.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -19,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,15 +30,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.kite.*
 import app.kite.core.*
+import coil3.compose.AsyncImage
 
+/** Aurora Search Results header matching References R05 (dark) and R10 (light). */
 @Composable
 fun ResultsHeader(model: AppModel) {
+    val dark = LocalDark.current
     Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(model.resultsTitle.replaceFirstChar { it.uppercase() }, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold,
-                    color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${model.visibleResults.size} results", fontSize = KType.subheadline, color = secondaryText)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.Place, null, tint = Aurora.accent(dark), modifier = Modifier.size(22.dp))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    model.resultsTitle.ifBlank { "Results" }.replaceFirstChar { it.uppercase() },
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = primaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text("(${model.visibleResults.size})", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
             }
             CircleIconButton(if (model.detent == SheetDetent.FULL) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp) {
                 model.detent = if (model.detent == SheetDetent.FULL) SheetDetent.HALF else SheetDetent.FULL
@@ -61,65 +76,171 @@ fun ResultsHeader(model: AppModel) {
 @Composable
 fun FilterChipLabel(title: String, on: Boolean, menu: Boolean, onClick: () -> Unit) {
     val dark = LocalDark.current
-    Row(Modifier.height(44.dp).clip(CircleShape)
-        .background(if (on) Vela.tonal(dark) else Color.Transparent)
-        .border(BorderStroke(1.dp, if (on) Color.Transparent else secondaryText.copy(alpha = 0.5f)), CircleShape)
-        .tap(onClick).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        val fg = if (on) Vela.onTonal(dark) else primaryText
-        if (on && !menu) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = fg)
-        Text(title, fontSize = KType.body, fontWeight = FontWeight.SemiBold, color = fg)
+    Row(
+        Modifier
+            .heightIn(min = 44.dp)
+            .clip(CircleShape)
+            .then(
+                if (on) Modifier.background(Aurora.ctaGradient)
+                else Modifier
+                    .background(Aurora.card(dark))
+                    .border(BorderStroke(1.dp, Aurora.border(dark)), CircleShape)
+            )
+            .tap(onClick)
+            .padding(horizontal = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        val fg = if (on) Color.White else primaryText
+        if (on && !menu) Icon(Icons.Filled.Check, null, Modifier.size(15.dp), tint = fg)
+        Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = fg)
         if (menu) Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp), tint = fg)
     }
 }
 
 @Composable
 fun ResultsList(model: AppModel, modifier: Modifier = Modifier) {
-    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    val list = rememberLazyListState(
+        initialFirstVisibleItemIndex = model.resultsScrollIndex,
+        initialFirstVisibleItemScrollOffset = model.resultsScrollOffset,
+    )
+    // Persist scroll position so returning from Place Detail restores exact query & scroll.
+    LaunchedEffect(list) {
+        snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
+            .collect { (idx, off) ->
+                model.resultsScrollIndex = idx
+                model.resultsScrollOffset = off
+            }
+    }
     Box(modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 60.dp)) {
-            item { HorizontalDivider() }
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = list,
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 68.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (model.visibleResults.isEmpty() && model.results.isNotEmpty()) {
                 item {
-                    Text("Nothing here matches these filters. Turn one off to see more.", fontSize = KType.body, color = secondaryText,
-                        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 20.dp))
+                    Text(
+                        "Nothing here matches these filters. Turn one off to see more.",
+                        fontSize = KType.body,
+                        color = secondaryText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 20.dp),
+                    )
                 }
             }
             items(model.visibleResults, key = { it.id }) { p ->
                 ResultRow(model, p)
-                HorizontalDivider()
+            }
+            if (model.visibleResults.isNotEmpty()) {
+                item {
+                    val hasGoogle = model.visibleResults.any { it.source == "google" }
+                    val sourceLabel = if (hasGoogle) "Results from Google · Open-data fallback active" else "Results from OpenStreetMap (open data)"
+                    Text(
+                        sourceLabel,
+                        fontSize = KType.caption,
+                        color = secondaryText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp),
+                    )
+                }
             }
         }
-        // Screenshot run only: the list scrolled with the sheet full height, and a label saying which.
         if (DemoScript.step == "listscroll") {
             LaunchedEffect(Unit) { kotlinx.coroutines.delay(6000); list.scrollToItem(4) }
             val atTop = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0
-            Text(if (atTop) "list at top" else "list scrolled", fontSize = KType.caption, fontWeight = FontWeight.Bold, color = Color.White,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 80.dp).clip(CircleShape).background(Color.Red).padding(6.dp))
+            Text(
+                if (atTop) "list at top" else "list scrolled",
+                fontSize = KType.caption,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 80.dp).clip(CircleShape).background(Color.Red).padding(6.dp),
+            )
         }
     }
 }
 
+/** Aurora Result Row card matching R05 (dark) & R10 (light) — real photo shown only when present. */
 @Composable
 fun ResultRow(model: AppModel, place: Place) {
-    val ctx = Phone
-    Column(Modifier.fillMaxWidth().tap { model.select(place) }.padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(place.name, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = primaryText)
-        PlaceMetaLine(place, here = model.userLatLng)
-        StatusText(place)
-        if (place.rating == null) place.address?.let {
-            Text(it, fontSize = KType.subheadline, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val dark = LocalDark.current
+    val photoUrl = remember(place.id, place.photoUrls, AppSettings.noGoogle) {
+        val allowed = if (AppSettings.noGoogle) place.photoUrls.filterNot(::isGooglePhoto) else place.photoUrls
+        allowed.firstOrNull()
+    }
+    val distanceText = remember(place.location, place.distanceMeters, model.userLatLng) {
+        val meters = model.userLatLng?.distanceTo(place.location) ?: place.distanceMeters
+        meters?.let { Fmt.distance(it) }
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .auroraCard(RoundedCornerShape(18.dp))
+            .clickable { model.select(place) }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (photoUrl != null) {
+            AsyncImage(
+                model = photoUrl,
+                contentDescription = place.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(secondaryText.copy(alpha = 0.16f)),
+            )
         }
-        if (place.photoUrls.isNotEmpty()) Box(Modifier.padding(top = 6.dp)) { PhotoStrip(place.photoUrls, height = 110.dp) }
-        Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            PillButton("Directions", Icons.Filled.Directions, filled = true) { model.selected = place; model.openDirections(place) }
-            telUrl(place.phone)?.let { t -> PillButton("Call", Icons.Filled.Phone) { ctx.open(t) } }
-            webUrl(place.website)?.let { w -> PillButton("Website", Icons.Filled.Language) { ctx.open(w) } }
-            Box(Modifier.size(40.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.18f)).tap { ctx.share(place.shareUrl) },
-                contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Share, "Share", Modifier.size(18.dp), tint = primaryText)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                place.name,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = primaryText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 20.sp,
+            )
+            if (place.rating != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Filled.Star, null, tint = Vela.star, modifier = Modifier.size(14.dp))
+                    Text(fmt("%.1f", place.rating!!), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                    place.reviewCount?.let { Text("(${Fmt.count(it)})", fontSize = 13.sp, color = secondaryText) }
+                    place.category?.let {
+                        Text("· $it", fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            } else {
+                val sub = listOfNotNull(place.category, place.address).joinToString(" · ")
+                if (sub.isNotEmpty()) {
+                    Text(sub, fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (place.permanentlyClosed || place.statusText != null) {
+                StatusText(place, fontSize = 13.sp)
+            } else if (place.rating != null) {
+                place.address?.let {
+                    Text(it, fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (distanceText != null) {
+                Text(distanceText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 1)
+            }
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (dark) Color(0xFF1D4D80) else Color(0xFFE7F0FF))
+                    .border(1.dp, Aurora.activeBorder(dark), CircleShape)
+                    .clickable { model.selected = place; model.openDirections(place) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.NearMe, "Directions to ${place.name}", tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
             }
         }
     }

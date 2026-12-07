@@ -34,7 +34,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -127,17 +129,15 @@ fun BottomSheet(
     }
 
     val floating = detent != SheetDetent.FULL
-    val shape = RoundedCornerShape(if (floating) 34.dp else 28.dp)
+    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = if (floating) 28.dp else 0.dp, bottomEnd = if (floating) 28.dp else 0.dp)
     Column(
         Modifier
             .padding(horizontal = if (floating) 8.dp else 0.dp)
             .padding(bottom = if (floating) 8.dp else 0.dp)
             .fillMaxWidth()
             .height(with(density) { current.toDp() })
-            .shadow(14.dp, shape)
-            .clip(shape)
-            .background(Vela.sheet(dark).copy(alpha = 0.97f))
-            .border(0.75.dp, Color.White.copy(alpha = if (dark) 0.12f else 0.5f), shape)
+            .shadow(if (dark) 18.dp else 14.dp, shape)
+            .auroraPanel(shape)
             .nestedScroll(connection)
     ) {
         Column(
@@ -146,10 +146,21 @@ fun BottomSheet(
                     onDragStarted = { dragging = true }, onDragStopped = { v -> settle(v) })
                 .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {
                     if (detent == SheetDetent.PEEK) onDetent(SheetDetent.HALF)
+                }
+                .semantics {
+                    contentDescription = "Sheet handle"
+                    customActions = buildList {
+                        if (detent != SheetDetent.FULL) add(CustomAccessibilityAction("Expand") {
+                            onDetent(if (detent == SheetDetent.PEEK) SheetDetent.HALF else SheetDetent.FULL); true
+                        })
+                        if (detent != SheetDetent.PEEK) add(CustomAccessibilityAction("Collapse") {
+                            onDetent(if (detent == SheetDetent.FULL) SheetDetent.HALF else SheetDetent.PEEK); true
+                        })
+                    }
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.padding(top = 8.dp, bottom = 6.dp).size(36.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.45f)))
+            Box(Modifier.padding(top = 10.dp, bottom = 8.dp).size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
             Column(Modifier.fillMaxWidth()) { header() }
         }
         Column(Modifier.fillMaxWidth().weight(1f)) { content() }
@@ -157,36 +168,75 @@ fun BottomSheet(
 }
 
 /**
- * The bar along the bottom: Map, Saved and Settings as three icons in one slim see-through pill,
- * each with its name under it (the page you're on in the accent colour). Each is still a big target (72 by 60).
+ * Aurora bottom navigation bar matching Reference R07: Map, Search, Saved places, Settings.
+ * Keeps every tab >= 50 dp tall with clear active highlight.
  */
 @Composable
 fun KiteDock(model: AppModel, modifier: Modifier = Modifier) {
     val dark = LocalDark.current
-    Box(modifier.navigationBarsPadding().padding(bottom = 10.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Row(Modifier.height(60.dp).glass(CircleShape).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val activeTint = if (dark) Aurora.mintDark else Aurora.lightAccent
+    val dockShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .shadow(if (dark) 18.dp else 12.dp, dockShape)
+            .auroraPanel(dockShape)
+            .navigationBarsPadding()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             @Composable
-            fun item(tab: AppTab, icon: ImageVector, title: String) {
-                val on = model.tab == tab
-                // Tabs you're not on in a softer grey, so the one you're on stands out.
-                val c = if (on) Vela.accentText(dark) else if (dark) Color(0xFF7B8798) else Color(0xFF9AA5B4)
+            fun RowScope.item(active: Boolean, icon: ImageVector, title: String, onClick: () -> Unit) {
+                val fg = if (active) activeTint else Aurora.textSecondary(dark)
+                val pillShape = RoundedCornerShape(16.dp)
                 Column(
-                    Modifier.size(72.dp, 60.dp).clip(CircleShape).clickable {
-                        if (tab != model.tab && model.tab == AppTab.SETTINGS) model.reloadRoutes()
-                        // Settings tapped again from inside a settings page: back to the main list.
-                        if (tab == model.tab && tab == AppTab.SETTINGS) model.settingsHome++
-                        model.tab = tab
-                    },
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
+                        .clip(pillShape)
+                        .then(
+                            if (active) Modifier
+                                .background(activeTint.copy(alpha = if (dark) 0.16f else 0.12f))
+                                .border(1.dp, activeTint.copy(alpha = 0.38f), pillShape)
+                            else Modifier
+                        )
+                        .clickable(onClick = onClick)
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                 ) {
-                    Icon(icon, null, tint = c, modifier = Modifier.size(24.dp))
-                    Text(title, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1, color = c,
-                        fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
+                    Icon(icon, null, tint = fg, modifier = Modifier.size(22.dp))
+                    Text(
+                        title,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = fg,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    )
                 }
             }
-            item(AppTab.MAP, Icons.Filled.Map, "Map")
-            item(AppTab.SAVED, Icons.Filled.Bookmark, "Saved")
-            item(AppTab.SETTINGS, Icons.Filled.Settings, "Settings")
+            item(model.tab == AppTab.MAP && !model.searchFocused, Icons.Filled.Home, "Map") {
+                if (model.tab == AppTab.SETTINGS) model.reloadRoutes()
+                model.searchFocused = false
+                model.tab = AppTab.MAP
+            }
+            item(model.tab == AppTab.MAP && model.searchFocused, Icons.Filled.Search, "Search") {
+                if (model.tab == AppTab.SETTINGS) model.reloadRoutes()
+                model.tab = AppTab.MAP
+                model.searchFocused = true
+            }
+            item(model.tab == AppTab.SAVED, Icons.Filled.Bookmark, "Saved") {
+                if (model.tab == AppTab.SETTINGS) model.reloadRoutes()
+                model.searchFocused = false
+                model.tab = AppTab.SAVED
+            }
+            item(model.tab == AppTab.SETTINGS, Icons.Filled.Settings, "Settings") {
+                if (model.tab == AppTab.SETTINGS) model.settingsHome++
+                model.searchFocused = false
+                model.tab = AppTab.SETTINGS
+            }
         }
     }
 }
@@ -263,11 +313,7 @@ fun ResumeCard(trip: SavedTrip, onGo: () -> Unit, onClose: () -> Unit) {
             }
             CircleIconButton(Icons.Filled.Close, Modifier.semantics { contentDescription = "Not now" }, onClick = onClose)
         }
-        Row(Modifier.fillMaxWidth().height(60.dp).clip(CircleShape).background(Vela.accent(dark)).clickable(onClick = onGo),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
-            Icon(Icons.Filled.Navigation, null, tint = Vela.onAccent(dark), modifier = Modifier.size(26.dp))
-            Text("Carry on", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Vela.onAccent(dark))
-        }
+        AuroraPrimaryButton("Carry on", Icons.Filled.Navigation, modifier = Modifier.fillMaxWidth(), height = 56.dp, onClick = onGo)
     }
 }
 

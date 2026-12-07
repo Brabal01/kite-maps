@@ -42,15 +42,25 @@ import kotlinx.coroutines.delay
 fun PlaceHeader(model: AppModel, place: Place) {
     val dark = LocalDark.current
     val ctx = Phone
-    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val saved = AppSettings.isSaved(place)
+    val distanceText = remember(place.location, place.distanceMeters, model.userLatLng) {
+        (model.userLatLng?.distanceTo(place.location) ?: place.distanceMeters)?.let { Fmt.distance(it) }
+    }
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
                 Copyable(place.name) {
-                    Text(place.name, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis, lineHeight = 30.sp)
+                    Text(
+                        place.name,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 28.sp,
+                    )
                 }
             }
-            CircleIconButton(if (AppSettings.isSaved(place)) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder) { AppSettings.toggleSaved(place) }
             CircleIconButton(Icons.Filled.Share) { ctx.share(place.shareUrl) }
             CircleIconButton(Icons.Filled.Close) { model.closePlace() }
         }
@@ -60,17 +70,42 @@ fun PlaceHeader(model: AppModel, place: Place) {
         }
         StatusText(place)
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.weight(1f).heightIn(min = 56.dp).clip(CircleShape).background(Vela.accent(dark))
-                .clickable { model.openDirections(place) }, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Directions, null, tint = Vela.onAccent(dark), modifier = Modifier.size(24.dp))
-                Text("Directions", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Vela.onAccent(dark))
+            if (dark) {
+                AuroraMintButton(
+                    title = "Navigate",
+                    icon = Icons.Filled.NearMe,
+                    subtitle = distanceText,
+                    modifier = Modifier.weight(1.35f),
+                    height = 54.dp,
+                    onClick = { model.openDirections(place) },
+                )
+            } else {
+                AuroraPrimaryButton(
+                    title = "Navigate",
+                    icon = Icons.Filled.NearMe,
+                    subtitle = distanceText,
+                    modifier = Modifier.weight(1.35f),
+                    height = 54.dp,
+                    onClick = { model.openDirections(place) },
+                )
             }
-            Row(Modifier.heightIn(min = 56.dp).clip(CircleShape).background(Vela.tonal(dark))
-                .clickable { model.openDirections(place); model.autoStart = true }.padding(horizontal = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Navigation, null, tint = Vela.onTonal(dark), modifier = Modifier.size(22.dp))
-                Text("Go", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Vela.onTonal(dark))
+            Row(
+                Modifier
+                    .weight(0.95f)
+                    .heightIn(min = 54.dp)
+                    .auroraCard(CircleShape, selected = saved)
+                    .clickable { AppSettings.toggleSaved(place) }
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    if (saved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    null,
+                    tint = if (saved) Aurora.favoritePink(dark) else primaryText,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(if (saved) "Saved" else "Save", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
             }
         }
     }
@@ -105,9 +140,27 @@ fun PlaceBody(model: AppModel, place: Place) {
         }
         val tabs = listOfNotNull(0 to "Overview", if (hasReviews) 2 to "Reviews" else null, if (place.about.isNotEmpty()) 1 to "About" else null)
         if (tabs.size > 1) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                tabs.forEachIndexed { i, (id, label) ->
-                    SegmentedButton(tab == id, { tab = id }, SegmentedButtonDefaults.itemShape(i, tabs.size)) { Text(label) }
+            val dark = LocalDark.current
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .auroraCard(CircleShape)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                tabs.forEach { (id, label) ->
+                    val on = tab == id
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clip(CircleShape)
+                            .then(if (on) Modifier.background(Aurora.ctaGradient) else Modifier)
+                            .clickable { tab = id },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(label, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) Color.White else secondaryText, maxLines = 1)
+                    }
                 }
             }
         }
@@ -116,8 +169,11 @@ fun PlaceBody(model: AppModel, place: Place) {
             2 -> ReviewsList(place)
             else -> PlaceOverview(place)
         }
-        Text(if (place.source == "google") "Place details from Google Maps" else "Map data © OpenStreetMap contributors",
-            fontSize = KType.caption, color = secondaryText)
+        val attribution = when {
+            place.source == "google" -> "Place details from Google · Map: ${AppSettings.mapEngine.label}"
+            else -> "Place data © OpenStreetMap contributors · Map: ${AppSettings.mapEngine.label}"
+        }
+        Text(attribution, fontSize = KType.caption, color = secondaryText)
     }
 }
 
@@ -127,13 +183,14 @@ private fun PlaceActions(model: AppModel, place: Place, driveSeconds: Double?, m
     val dark = LocalDark.current
     var more by remember { mutableStateOf(false) }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        PillButton("Start", Icons.Filled.Navigation) { model.openDirections(place); model.autoStart = true }
         driveSeconds?.let {
-            Row(Modifier.height(52.dp).border(1.dp, secondaryText.copy(alpha = 0.35f), CircleShape).padding(horizontal = 16.dp),
+            Row(Modifier.heightIn(min = 46.dp).auroraCard(CircleShape).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(when (mode) { TravelMode.DRIVE -> Icons.Filled.DirectionsCar; TravelMode.BIKE -> Icons.AutoMirrored.Filled.DirectionsBike
-                    TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk }, null, tint = primaryText, modifier = Modifier.size(20.dp))
+                    TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk }, null, tint = Aurora.accent(dark), modifier = Modifier.size(19.dp))
                 Text("${Fmt.duration(it)} " + when (mode) { TravelMode.DRIVE -> "drive"; TravelMode.BIKE -> "cycle"; TravelMode.WALK -> "walk" },
-                    fontWeight = FontWeight.Bold, color = primaryText)
+                    fontWeight = FontWeight.Bold, fontSize = KType.subheadline, color = primaryText)
             }
         }
         telUrl(place.phone)?.let { PillButton("Call", Icons.Filled.Phone) { ctx.open(it) } }

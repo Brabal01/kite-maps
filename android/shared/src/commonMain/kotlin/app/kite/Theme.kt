@@ -3,15 +3,15 @@
 package app.kite
 
 import kotlinx.datetime.toLocalDateTime
-import app.kite.resources.Res
-import app.kite.resources.nunito
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
@@ -22,15 +22,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -39,65 +41,137 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.kite.core.*
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Kite's colors: a deep navy night look with one bright teal for "go".
- * Sized and colored for a phone in a car holder. The same values as the iPhone app.
+ * Semantic Aurora visual tokens for Nova Maps Aurora on Kite.
+ * Light mode anchors to R01/R02/R03/R09/R10; dark mode adapts to the deep-navy palette of R04/R05/R06/R07/R08.
+ */
+object Aurora {
+    val lightCanvas = Color(0xFFF8F7FC)
+    val darkCanvas = Color(0xFF0A1327)
+
+    val lightPanel = Color(0xFFFFFFFF)
+    val darkPanel = Color(0xFF14233F)
+    val darkPanelEnd = Color(0xFF202855)
+
+    val lightCard = Color(0xFFF0F2FC)
+    val darkCard = Color(0xFF192C4A)
+    val darkCardElevated = Color(0xFF203654)
+
+    val lightTextPrimary = Color(0xFF10132D)
+    val darkTextPrimary = Color(0xFFF5F7FF)
+
+    val lightTextSecondary = Color(0xFF505477)
+    val darkTextSecondary = Color(0xFFB7C7E4)
+
+    val lightAccent = Color(0xFF0648F6)
+    val darkAccent = Color(0xFF40DAF7)
+
+    val lightViolet = Color(0xFF5430EB)
+    val darkViolet = Color(0xFF9D8AF8)
+
+    val lightActionFill = Color(0xFF0648F6)
+    val darkActionFill = Color(0xFF0051D9)
+    val actionForeground = Color.White
+
+    val mintLight = Color(0xFF007D65)
+    val mintDark = Color(0xFF32F5D0)
+    val mintBright = Color(0xFF36EE9D)
+    val mintOnFill = Color(0xFF071B29)
+
+    val pinPink = Color(0xFFFF1680)
+    val favoritePinkLight = Color(0xFFE80070)
+    val favoritePinkDark = Color(0xFFFF68B2)
+
+    val cyanEdge = Color(0xFF40DAF7)
+    val ctaStart = Color(0xFF009FF5)
+    val ctaMid = Color(0xFF0055FF)
+    val ctaEnd = Color(0xFF4438FF)
+
+    val routeBlueLight = Color(0xFF0055FF)
+    val routeBlueDark = Color(0xFF00A8FF)
+
+    val ctaGradient = Brush.horizontalGradient(listOf(ctaStart, ctaMid, ctaEnd))
+    val mintGradient = Brush.horizontalGradient(listOf(mintBright, mintDark, cyanEdge))
+    val searchDarkGradient = Brush.horizontalGradient(listOf(Color(0xFF0B7CE6), Color(0xFF1F4BFF), Color(0xFF5B3EFF)))
+    val transitDarkGradient = Brush.horizontalGradient(listOf(Color(0xFF0B5D6B), Color(0xFF0D7D82), Color(0xFF11A89D)))
+
+    fun canvas(dark: Boolean) = if (dark) darkCanvas else lightCanvas
+    fun panel(dark: Boolean) = if (dark) darkPanel else lightPanel
+    fun card(dark: Boolean) = if (dark) darkCard else lightCard
+    fun cardElevated(dark: Boolean) = if (dark) darkCardElevated else Color.White
+    fun textPrimary(dark: Boolean) = if (dark) darkTextPrimary else lightTextPrimary
+    fun textSecondary(dark: Boolean) = if (dark) darkTextSecondary else lightTextSecondary
+    fun accent(dark: Boolean) = if (dark) darkAccent else lightAccent
+    fun violet(dark: Boolean) = if (dark) darkViolet else lightViolet
+    fun mint(dark: Boolean) = if (dark) mintDark else mintLight
+    fun favoritePink(dark: Boolean) = if (dark) favoritePinkDark else favoritePinkLight
+    fun border(dark: Boolean) = if (dark) cyanEdge.copy(alpha = 0.26f) else Color(0xFFE2E5F3)
+    fun activeBorder(dark: Boolean) = if (dark) cyanEdge.copy(alpha = 0.62f) else lightAccent.copy(alpha = 0.55f)
+
+    fun panelBrush(dark: Boolean): Brush = if (dark) {
+        Brush.verticalGradient(listOf(Color(0xF514233F), Color(0xF7162547), Color(0xFA1B264F)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFAFFFFFF), Color(0xFAFCFBFF)))
+    }
+
+    fun glassFill(dark: Boolean): Color = if (dark) Color(0xDE14233F) else Color(0xF2FFFFFF)
+}
+
+/**
+ * Compatibility palette object backed by Aurora semantic tokens so every existing Kite screen
+ * automatically inherits Aurora colors without breaking shared references.
  */
 object Vela {
-    val teal = Color(0xFF0F766E)
-    val tealLight = Color(0xFF2DD4BF)
-    val routeBlue = Color(0xFF2F7BFF)
-    val open = Color(0xFF16A34A)
-    val openDark = Color(0xFF4ADE80)
+    val teal = Aurora.mintLight
+    val tealLight = Aurora.mintDark
+    val routeBlue = Aurora.routeBlueLight
+    val open = Color(0xFF007D65)
+    val openDark = Color(0xFF36EE9D)
     val closed = Color(0xFFDC2626)
     val closedDark = Color(0xFFF87171)
     val star = Color(0xFFF9AB00)
     val camera = Color(0xFFFF8A00)
-    val police = Color(0xFF2F7BFF)
+    val police = Color(0xFF0055FF)
 
-    fun accent(dark: Boolean) = if (dark) tealLight else Color(0xFF14B8A6)
-    fun onAccent(@Suppress("UNUSED_PARAMETER") dark: Boolean) = Color(0xFF04241F)
-    fun accentText(dark: Boolean) = if (dark) tealLight else teal
-    fun sheet(dark: Boolean) = if (dark) Color(0xFF151F30) else Color.White
-    fun surface(dark: Boolean) = if (dark) Color(0xFF1A2638) else Color.White
-    fun ground(dark: Boolean) = if (dark) Color(0xFF0E1726) else Color(0xFFF2F5F9)
-    fun chip(dark: Boolean) = if (dark) Color(0xFF243349) else Color(0xFFEDF1F6)
+    fun accent(dark: Boolean) = if (dark) Aurora.mintBright else Aurora.lightAccent
+    fun onAccent(dark: Boolean) = if (dark) Aurora.mintOnFill else Color.White
+    fun accentText(dark: Boolean) = Aurora.accent(dark)
+    fun sheet(dark: Boolean) = Aurora.panel(dark)
+    fun surface(dark: Boolean) = Aurora.cardElevated(dark)
+    fun ground(dark: Boolean) = Aurora.canvas(dark)
+    fun chip(dark: Boolean) = Aurora.card(dark)
     /** A soft amber for "worth knowing" chips, like a longer route or a road charge. */
     fun warnFill(dark: Boolean) = if (dark) Color(0xFF3A2A10) else Color(0xFFFDEFD9)
     fun warnText(dark: Boolean) = if (dark) Color(0xFFFBBF24) else Color(0xFF9A4A08)
-    fun tonal(dark: Boolean) = if (dark) Color(0xFF12403C) else Color(0xFFCCFBF1)
-    fun onTonal(dark: Boolean) = if (dark) Color(0xFF99F6E4) else Color(0xFF134E4A)
-    fun muted(dark: Boolean) = if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
-    fun primary(dark: Boolean) = if (dark) Color.White else Color(0xFF0F172A)
+    fun tonal(dark: Boolean) = if (dark) Color(0xFF1D3457) else Color(0xFFE9EEFF)
+    fun onTonal(dark: Boolean) = if (dark) Aurora.darkTextPrimary else Aurora.lightAccent
+    fun muted(dark: Boolean) = Aurora.textSecondary(dark)
+    fun primary(dark: Boolean) = Aurora.textPrimary(dark)
 }
 
 /** Whether the screen is in dark colors right now. */
 val LocalDark = staticCompositionLocalOf { true }
 
-/** The rounded type, like the iPhone's SF Rounded. */
+/** System font family (San Francisco on iOS, Roboto on Android) per Aurora spec. */
 val Rounded: FontFamily
-    @Composable get() {
-        val fonts = listOf(400, 500, 600, 700, 800, 900).map { w ->
-            org.jetbrains.compose.resources.Font(Res.font.nunito, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
-        }
-        return remember(fonts) { FontFamily(fonts) }
-    }
+    @Composable get() = FontFamily.Default
 
-/** Text sizes matching iOS's at the "xLarge" type size the iPhone app never goes below. */
+/** Text sizes matching iOS Dynamic Type roles while keeping driving legibility. */
 object KType {
-    val largeTitle = 36.sp
-    val title = 30.sp
-    val title2 = 24.sp
-    val title3 = 22.sp
-    val headline = 19.sp
-    val body = 19.sp
-    val callout = 18.sp
-    val subheadline = 17.sp
-    val footnote = 15.sp
-    val caption = 14.sp
-    val caption2 = 13.sp
+    val largeTitle = 32.sp
+    val title = 28.sp
+    val title2 = 22.sp
+    val title3 = 20.sp
+    val headline = 18.sp
+    val body = 17.sp
+    val callout = 16.sp
+    val subheadline = 15.sp
+    val footnote = 14.sp
+    val caption = 13.sp
+    val caption2 = 12.sp
 }
 
 @Composable
@@ -108,34 +182,37 @@ fun KiteTheme(content: @Composable () -> Unit) {
         ThemeMode.DARK -> true
     }
     val scheme = if (dark) darkColorScheme(
-        primary = Vela.tealLight, onPrimary = Vela.onAccent(true), background = Vela.ground(true),
-        surface = Vela.sheet(true), onSurface = Color.White, onBackground = Color.White,
-        surfaceVariant = Vela.chip(true), onSurfaceVariant = Vela.muted(true),
+        primary = Aurora.darkAccent, onPrimary = Aurora.mintOnFill, background = Aurora.darkCanvas,
+        surface = Aurora.darkPanel, onSurface = Aurora.darkTextPrimary, onBackground = Aurora.darkTextPrimary,
+        surfaceVariant = Aurora.darkCard, onSurfaceVariant = Aurora.darkTextSecondary,
         secondaryContainer = Vela.tonal(true), onSecondaryContainer = Vela.onTonal(true),
+        outline = Aurora.border(true),
     ) else lightColorScheme(
-        primary = Vela.teal, onPrimary = Color.White, background = Vela.ground(false),
-        surface = Color.White, onSurface = Vela.primary(false), onBackground = Vela.primary(false),
-        surfaceVariant = Vela.chip(false), onSurfaceVariant = Vela.muted(false),
+        primary = Aurora.lightAccent, onPrimary = Color.White, background = Aurora.lightCanvas,
+        surface = Aurora.lightPanel, onSurface = Aurora.lightTextPrimary, onBackground = Aurora.lightTextPrimary,
+        surfaceVariant = Aurora.lightCard, onSurfaceVariant = Aurora.lightTextSecondary,
         secondaryContainer = Vela.tonal(false), onSecondaryContainer = Vela.onTonal(false),
+        outline = Aurora.border(false),
     )
     val base = Typography()
+    val sys = FontFamily.Default
     val type = Typography(
-        displayLarge = base.displayLarge.copy(fontFamily = Rounded),
-        headlineLarge = base.headlineLarge.copy(fontFamily = Rounded),
-        headlineMedium = base.headlineMedium.copy(fontFamily = Rounded),
-        titleLarge = base.titleLarge.copy(fontFamily = Rounded, fontSize = KType.title3),
-        titleMedium = base.titleMedium.copy(fontFamily = Rounded, fontSize = KType.headline),
-        titleSmall = base.titleSmall.copy(fontFamily = Rounded),
-        bodyLarge = base.bodyLarge.copy(fontFamily = Rounded, fontSize = KType.body),
-        bodyMedium = base.bodyMedium.copy(fontFamily = Rounded, fontSize = KType.subheadline),
-        bodySmall = base.bodySmall.copy(fontFamily = Rounded, fontSize = KType.footnote),
-        labelLarge = base.labelLarge.copy(fontFamily = Rounded, fontSize = KType.callout),
-        labelMedium = base.labelMedium.copy(fontFamily = Rounded),
-        labelSmall = base.labelSmall.copy(fontFamily = Rounded),
+        displayLarge = base.displayLarge.copy(fontFamily = sys),
+        headlineLarge = base.headlineLarge.copy(fontFamily = sys),
+        headlineMedium = base.headlineMedium.copy(fontFamily = sys),
+        titleLarge = base.titleLarge.copy(fontFamily = sys, fontSize = KType.title3, fontWeight = FontWeight.Bold),
+        titleMedium = base.titleMedium.copy(fontFamily = sys, fontSize = KType.headline, fontWeight = FontWeight.SemiBold),
+        titleSmall = base.titleSmall.copy(fontFamily = sys),
+        bodyLarge = base.bodyLarge.copy(fontFamily = sys, fontSize = KType.body),
+        bodyMedium = base.bodyMedium.copy(fontFamily = sys, fontSize = KType.subheadline),
+        bodySmall = base.bodySmall.copy(fontFamily = sys, fontSize = KType.footnote),
+        labelLarge = base.labelLarge.copy(fontFamily = sys, fontSize = KType.callout, fontWeight = FontWeight.SemiBold),
+        labelMedium = base.labelMedium.copy(fontFamily = sys),
+        labelSmall = base.labelSmall.copy(fontFamily = sys),
     )
     CompositionLocalProvider(LocalDark provides dark) {
         MaterialTheme(colorScheme = scheme, typography = type) {
-            CompositionLocalProvider(LocalTextStyle provides TextStyle(fontFamily = Rounded, fontSize = KType.body)) {
+            CompositionLocalProvider(LocalTextStyle provides TextStyle(fontFamily = sys, fontSize = KType.body, color = Aurora.textPrimary(dark))) {
                 content()
             }
         }
@@ -143,8 +220,183 @@ fun KiteTheme(content: @Composable () -> Unit) {
 }
 
 /** Primary and secondary text colors for the current look. */
-val primaryText: Color @Composable get() = Vela.primary(LocalDark.current)
-val secondaryText: Color @Composable get() = Vela.muted(LocalDark.current)
+val primaryText: Color @Composable get() = Aurora.textPrimary(LocalDark.current)
+val secondaryText: Color @Composable get() = Aurora.textSecondary(LocalDark.current)
+
+/** Four-point Nova Aurora spark emblem matching NovaBrandChrome.swift. */
+@Composable
+fun NovaSparkEmblem(size: Dp = 26.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(size).clearAndSetSemantics {}) {
+        val w = this.size.width
+        val h = this.size.height
+        val midX = w / 2f
+        val midY = h / 2f
+        val inner = min(w, h) * 0.22f
+        val path = Path().apply {
+            moveTo(midX, 0f)
+            quadraticTo(midX + inner * 0.55f, midY - inner * 0.55f, w, midY)
+            quadraticTo(midX + inner * 0.55f, midY + inner * 0.55f, midX, h)
+            quadraticTo(midX - inner * 0.55f, midY + inner * 0.55f, 0f, midY)
+            quadraticTo(midX - inner * 0.55f, midY - inner * 0.55f, midX, 0f)
+            close()
+        }
+        drawPath(
+            path = path,
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF24D8FA), Color(0xFF5442F1), Color(0xFFA855F7)),
+                start = Offset(w, 0f),
+                end = Offset(0f, h),
+            )
+        )
+    }
+}
+
+/** Nova Maps Aurora top brand header (spark emblem + "Nova Maps" wordmark + optional trailing slot). */
+@Composable
+fun NovaBrandHeader(
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val dark = LocalDark.current
+    val fontSize = if (compact) 19.sp else 23.sp
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        NovaSparkEmblem(size = if (compact) 22.dp else 26.dp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Nova", fontSize = fontSize, fontWeight = FontWeight.Bold, color = Aurora.textPrimary(dark), maxLines = 1)
+            Text(
+                "Maps",
+                fontSize = fontSize,
+                fontWeight = FontWeight.Normal,
+                color = if (dark) Color(0xFFA6C4FC) else Aurora.textSecondary(false),
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        trailing?.invoke()
+    }
+}
+
+/** Static 3-layer Aurora top veil (soft rose/violet + turquoise atmospheric glow) without intercepting touches. */
+@Composable
+fun AuroraTopVeil(height: Dp = 164.dp, modifier: Modifier = Modifier) {
+    val dark = LocalDark.current
+    Canvas(modifier.fillMaxWidth().height(height).clearAndSetSemantics {}) {
+        val w = size.width
+        val h = size.height
+        if (dark) {
+            drawRect(
+                Brush.verticalGradient(
+                    0f to Color(0xF20A1327),
+                    0.58f to Color(0xBA0A1327),
+                    1f to Color.Transparent,
+                )
+            )
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(Color(0x61702EF2), Color.Transparent),
+                    center = Offset(w * 0.68f, 0f),
+                    radius = max(w * 0.52f, h * 0.95f),
+                )
+            )
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(Color(0x5200C7F0), Color.Transparent),
+                    center = Offset(w * 0.96f, h * 0.32f),
+                    radius = max(w * 0.40f, h * 0.78f),
+                )
+            )
+        } else {
+            drawRect(
+                Brush.verticalGradient(
+                    0f to Color(0xF5F8F7FC),
+                    0.56f to Color(0xB8F8F7FC),
+                    1f to Color.Transparent,
+                )
+            )
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(Color(0x61F5B8E6), Color.Transparent),
+                    center = Offset(w * 0.66f, 0f),
+                    radius = max(w * 0.54f, h * 0.95f),
+                )
+            )
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(Color(0x5A8CE0FF), Color.Transparent),
+                    center = Offset(w * 0.96f, h * 0.34f),
+                    radius = max(w * 0.42f, h * 0.78f),
+                )
+            )
+        }
+    }
+}
+
+/** Primary full-width or pill Aurora gradient CTA (#009FF5 -> #0055FF -> #4438FF). */
+@Composable
+fun AuroraPrimaryButton(
+    title: String,
+    icon: ImageVector? = null,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    height: Dp = 54.dp,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier
+            .heightIn(min = height)
+            .shadow(8.dp, CircleShape, ambientColor = Aurora.ctaMid.copy(alpha = 0.35f), spotColor = Aurora.ctaEnd.copy(alpha = 0.35f))
+            .clip(CircleShape)
+            .background(Aurora.ctaGradient)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        if (icon != null) Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1)
+            if (subtitle != null) {
+                Text(subtitle, color = Color.White.copy(alpha = 0.88f), fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** High-contrast mint/cyan CTA used on dark Place Detail & Transit accents (R06/R04). */
+@Composable
+fun AuroraMintButton(
+    title: String,
+    icon: ImageVector? = null,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    height: Dp = 54.dp,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier
+            .heightIn(min = height)
+            .shadow(8.dp, CircleShape, ambientColor = Aurora.mintDark.copy(alpha = 0.3f), spotColor = Aurora.cyanEdge.copy(alpha = 0.3f))
+            .clip(CircleShape)
+            .background(Aurora.mintGradient)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        if (icon != null) Icon(icon, null, tint = Aurora.mintOnFill, modifier = Modifier.size(22.dp))
+        Column(horizontalAlignment = Alignment.Start) {
+            Text(title, color = Aurora.mintOnFill, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1)
+            if (subtitle != null) {
+                Text(subtitle, color = Aurora.mintOnFill.copy(alpha = 0.82f), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+            }
+        }
+    }
+}
 
 object Fmt {
     /** The phone's 12/24-hour setting, read again each time Kite comes back, so open screens redraw with it. */
@@ -160,7 +412,6 @@ object Fmt {
             UnitsMode.AUTO -> !autoImperial
         }
 
-    /** Short distances in yards, the British way. */
     /** The UK word for the big roads: "motorways" in Britain and Ireland whatever the units, else "highways". */
     val motorways: String get() = if (yards || country in setOf("GB", "UK", "IE")) "motorways" else "highways"
 
@@ -198,15 +449,12 @@ object Fmt {
         }
         if (yards) {
             val yd = m * 1.09361
-            // Up to 650 yards in yards: 542 m was being said as "half a mile" (it's a third).
             if (yd < 650) return "${max(r(yd / 50) * 50, 50)} yards"
         } else {
             val ft = m * 3.28084
             if (ft < 1000) return "${max(r(ft / 100) * 100, 100)} feet"
         }
         val mi = m / 1609.344
-        // Each said for what it's nearest: a quarter up to 3/8 of a mile, a half up to 0.55, and the
-        // far warning at about 1000 m as "0.6 miles" (it was "half a mile", a good 200 yards short).
         if (mi < 0.375) return if (yards) "a quarter of a mile" else "a quarter mile"
         if (mi < 0.55) return "half a mile"
         if (mi < 0.68) return "0.6 miles"
@@ -218,13 +466,8 @@ object Fmt {
     fun spokenSpeed(kmh: Double): String =
         if (metric) "${max(5, r(kmh / 5) * 5)} kilometers per hour" else "${postedMph(kmh)} miles per hour"
 
-    /**
-     * A limit in mph as the sign shows it, to the nearest 5. Never 0: a road mapped "walk" (about
-     * 7 km/h, a car park or a living street) would round down to a "0" sign; the lowest sign is 5.
-     */
     fun postedMph(kmh: Double): Int = max(5, r(kmh / 1.609344 / 5) * 5)
 
-    /** A speed in the user's units, without the unit. */
     fun speed(kmh: Double): Int = r(if (metric) kmh else kmh / 1.609344)
 
     val speedUnit: String get() = if (metric) "km/h" else "mph"
@@ -243,15 +486,12 @@ object Fmt {
         return if (m == 0) "${h}h" else "${h}h ${m}m"
     }
 
-    /** "4 min" on foot, from metres in a straight line (a little slower than walking pace for the corners). */
     fun walkMinutes(meters: Double): String = "${maxOf(1, (meters / 70).roundToInt())} min"
 
-    /** "18:47", or "tomorrow 18:47" (or "Wed 18:47") when the trip ends on another day. */
     fun arrival(s: Double): String = arrivalDay(s).let { d -> if (d.isEmpty()) arrivalTime(s) else "$d ${arrivalTime(s)}" }
 
     fun arrivalTime(s: Double): String = time(nowMillis() + (s * 1000).toLong())
 
-    /** "" today, "tomorrow", or the day's short name further on. */
     fun arrivalDay(s: Double): String {
         val tz = kotlinx.datetime.TimeZone.currentSystemDefault()
         fun day(ms: Long) = kotlin.time.Instant.fromEpochMilliseconds(ms).toLocalDateTime(tz).date
@@ -268,13 +508,8 @@ object Fmt {
 
     fun time(epochMillis: Long): String = LocalFormat.time(epochMillis)
 
-    /**
-     * Times written in words ("Closes 10 pm", "Charged 6 am to 10 pm") on the phone's own clock:
-     * "Closes 22:00" when the phone is set to 24 hours, left as they are otherwise.
-     */
     fun clock(text: String): String {
         if (!h24) {
-            // A 12-hour phone: "Closes 23:00" becomes "Closes 11 pm", like Google's own hours lines.
             return Regex("""(?<![\d:.])(\d{1,2}):(\d{2})(?![\d:])(?![\s\u202F\u00A0]?(?:[AaPp]\.?[Mm]))""").replace(text) { m ->
                 val h = m.groupValues[1].toInt()
                 val min = m.groupValues[2]
@@ -306,24 +541,24 @@ fun statusColor(p: Place): Color {
     }
 }
 
-/** "Open" in green, then "· Closes 9:30 PM" in gray, the way Vela splits Google's status. */
+/** "Open" in green, then "· Closes 9:30 PM" in gray. */
 @Composable
 fun StatusText(place: Place, fontSize: androidx.compose.ui.unit.TextUnit = KType.subheadline) {
     val c = statusColor(place)
     val gray = secondaryText
     if (place.permanentlyClosed) {
-        Text("Permanently closed", color = c, fontSize = fontSize)
+        Text("Permanently closed", color = c, fontSize = fontSize, fontWeight = FontWeight.Medium)
     } else place.statusText?.let { s ->
         val parts = Fmt.clock(s).split(" · ")
         Text(buildAnnotatedString {
-            withStyle(SpanStyle(color = c)) { append(parts[0]) }
+            withStyle(SpanStyle(color = c, fontWeight = FontWeight.SemiBold)) { append(parts[0]) }
             if (parts.size > 1) withStyle(SpanStyle(color = gray)) { append(" · " + parts.drop(1).joinToString(" · ")) }
         }, fontSize = fontSize)
     }
 }
 
 @Composable
-fun Stars(rating: Double, size: Dp = 13.dp) {
+fun Stars(rating: Double, size: Dp = 14.dp) {
     Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
         for (i in 0 until 5) {
             val fill = rating - i
@@ -340,8 +575,8 @@ fun Stars(rating: Double, size: Dp = 13.dp) {
 fun PlaceMetaLine(place: Place, showStars: Boolean = true, here: LatLng? = null) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         place.rating?.let { r ->
-            Text(fmt("%.1f", r), color = primaryText, fontSize = KType.subheadline)
-            if (showStars) Stars(r) else Icon(Icons.Filled.Star, null, tint = Vela.star, modifier = Modifier.size(12.dp))
+            Text(fmt("%.1f", r), color = primaryText, fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold)
+            if (showStars) Stars(r) else Icon(Icons.Filled.Star, null, tint = Vela.star, modifier = Modifier.size(13.dp))
             place.reviewCount?.let { Text("(${Fmt.count(it)})", color = secondaryText, fontSize = KType.subheadline) }
         }
         val meters = here?.distanceTo(place.location) ?: place.distanceMeters
@@ -368,47 +603,81 @@ fun maneuverIcon(t: ManeuverType): ImageVector = when (t) {
     ManeuverType.ROUNDABOUT -> Icons.Filled.RoundaboutLeft
 }
 
-/**
- * See-through look for everything floating over the map (the light look): the surface color with the
- * map showing faintly through it and a thin bright edge. No shadow: one would show through the glass.
- */
+/** Frosted Aurora floating surface with crisp light/dark rim. */
 @Composable
 fun Modifier.glass(shape: Shape): Modifier {
     val dark = LocalDark.current
     return this
         .clip(shape)
-        .background(Vela.surface(dark).copy(alpha = if (dark) 0.84f else 0.88f))
-        .border(0.75.dp, Color.White.copy(alpha = if (dark) 0.10f else 0.6f), shape)
+        .background(Aurora.glassFill(dark))
+        .border(1.dp, Aurora.border(dark), shape)
 }
 
-/** Round buttons floating on the map (layers, location, compass). */
+/** Rounded inner Aurora card surface (16-20 pt radius). */
+@Composable
+fun Modifier.auroraCard(shape: Shape = RoundedCornerShape(18.dp), selected: Boolean = false): Modifier {
+    val dark = LocalDark.current
+    return this
+        .clip(shape)
+        .background(if (selected && !dark) Color(0xFFEBF1FF) else Aurora.card(dark))
+        .border(if (selected) 1.5.dp else 1.dp, if (selected) Aurora.activeBorder(dark) else Aurora.border(dark), shape)
+}
+
+/** Translucent Aurora sheet panel with subtle vertical navy gradient in dark mode. */
+@Composable
+fun Modifier.auroraPanel(shape: Shape = RoundedCornerShape(28.dp)): Modifier {
+    val dark = LocalDark.current
+    return this
+        .clip(shape)
+        .background(Aurora.panelBrush(dark))
+        .border(1.dp, Aurora.border(dark), shape)
+}
+
+/** Round buttons floating on the map (layers, location, compass) — >=48dp hit target. */
 @Composable
 fun MapFab(icon: ImageVector, tint: Color? = null, size: Dp = 48.dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(modifier.size(size).glass(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+    val dark = LocalDark.current
+    Box(
+        modifier
+            .size(size)
+            .shadow(if (dark) 8.dp else 6.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.25f))
+            .glass(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(icon, null, tint = tint ?: primaryText, modifier = Modifier.size(size * 0.46f))
     }
 }
 
-/** Pill buttons in sheets: filled teal for the main one, tonal for the rest. */
+/** Pill buttons in sheets: Aurora gradient for filled primary, tonal Aurora pill for secondary. */
 @Composable
 fun PillButton(title: String, icon: ImageVector, filled: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val dark = LocalDark.current
+    val base = modifier.heightIn(min = 46.dp).clip(CircleShape)
     Row(
-        modifier.height(52.dp).clip(CircleShape)
-            .background(if (filled) Vela.accent(dark) else Vela.tonal(dark))
-            .clickable(onClick = onClick).padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        if (filled) base.background(Aurora.ctaGradient).clickable(onClick = onClick).padding(horizontal = 18.dp)
+        else base.background(Vela.tonal(dark)).border(1.dp, Aurora.border(dark), CircleShape).clickable(onClick = onClick).padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
-        val c = if (filled) Vela.onAccent(dark) else Vela.onTonal(dark)
-        Icon(icon, null, tint = c, modifier = Modifier.size(20.dp))
-        Text(title, color = c, fontWeight = FontWeight.Bold, fontSize = KType.body, maxLines = 1)
+        val c = if (filled) Color.White else Vela.onTonal(dark)
+        Icon(icon, null, tint = c, modifier = Modifier.size(19.dp))
+        Text(title, color = c, fontWeight = FontWeight.Bold, fontSize = KType.callout, maxLines = 1)
     }
 }
 
 @Composable
 fun CircleIconButton(icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(modifier.size(44.dp).clip(CircleShape).background(Vela.chip(LocalDark.current)).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center) {
+    val dark = LocalDark.current
+    Box(
+        modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Aurora.card(dark))
+            .border(1.dp, Aurora.border(dark), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(icon, null, tint = primaryText, modifier = Modifier.size(20.dp))
     }
 }

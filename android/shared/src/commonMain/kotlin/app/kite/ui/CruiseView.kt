@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -48,12 +49,13 @@ fun CruiseOverlay(model: AppModel, cruise: Cruise) {
             Spacer(Modifier.weight(1f))
         }
         if (!model.browseFollowing) {
-            Row(Modifier.align(Alignment.CenterHorizontally).height(52.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(Vela.accent(dark))
-                .tap { model.recenterCruise() }.padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.Navigation, null, tint = Vela.onAccent(dark))
-                Text("Re-centre", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark))
-            }
+            AuroraPrimaryButton(
+                title = "Re-centre",
+                icon = Icons.Filled.NearMe,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+                height = 48.dp,
+                onClick = { model.recenterCruise() },
+            )
         }
         CruiseBar(cruise.ref) { model.endCruise(closed = true) }
     }

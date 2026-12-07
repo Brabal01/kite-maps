@@ -9,6 +9,8 @@ import kotlin.reflect.KProperty
 
 enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
 
+enum class MapEngineKind(val label: String) { APPLE("Apple Maps"), MAPLIBRE("MapLibre") }
+
 enum class UnitsMode(val label: String) {
     AUTO("Automatic"), METRIC("Kilometers"), IMPERIAL("Miles and feet"), YARDS("Miles and yards (UK)")
 }
@@ -39,6 +41,12 @@ object AppSettings {
 
     var theme: ThemeMode by Pref("theme", { p -> ThemeMode.entries.firstOrNull { it.name == p.getString("theme") } ?: ThemeMode.SYSTEM },
         { e, v -> e.putString("theme", v.name) })
+    var mapEngine: MapEngineKind by Pref("mapEngine", { p ->
+        val saved = MapEngineKind.entries.firstOrNull { it.name == p.getString("mapEngine") }
+        val def = if (isIos) MapEngineKind.APPLE else MapEngineKind.MAPLIBRE
+        val picked = saved ?: def
+        if (!isIos && picked == MapEngineKind.APPLE) MapEngineKind.MAPLIBRE else picked
+    }, { e, v -> e.putString("mapEngine", v.name) })
     var units: UnitsMode by Pref("units", { p -> UnitsMode.entries.firstOrNull { it.name == p.getString("units") } ?: UnitsMode.AUTO },
         { e, v -> e.putString("units", v.name) })
     var voice by bool("voice", true)

@@ -1,0 +1,183 @@
+name: Aurora Kite iOS Fast IPA
+
+on:
+  push:
+    branches: ['feature/aurora-ios', 'feature/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aurora-fast-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fast-ipa:
+    name: Build Aurora-Kite-iOS-Fast.ipa
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Select available Xcode
+        id: xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          CANDIDATE=""
+          for p in \
+            /Applications/Xcode_27.2.app/Contents/Developer \
+            /Applications/Xcode_27.1.app/Contents/Developer \
+            /Applications/Xcode_27.app/Contents/Developer \
+            /Applications/Xcode.app/Contents/Developer; do
+            if [ -d "$p" ]; then
+              CANDIDATE="$p"
+              break
+            fi
+          done
+          if [ -z "$CANDIDATE" ]; then
+            CANDIDATE=$(xcode-select -p)
+          fi
+          echo "DEVELOPER_DIR=$CANDIDATE" >> "$GITHUB_ENV"
+          echo "developer_dir=$CANDIDATE" >> "$GITHUB_OUTPUT"
+          XCODE_VER=$(DEVELOPER_DIR="$CANDIDATE" xcodebuild -version | tr '\n' ' ')
+          echo "xcode_version=$XCODE_VER" >> "$GITHUB_OUTPUT"
+          echo "Using runner: xcode-27 | DEVELOPER_DIR=$CANDIDATE | $XCODE_VER"
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Kite core JVM unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon -PcoreOnly :core:jvmTest
+
+      - name: Build shared iOS Release XCFramework and Compose resources
+        run: .github/ios/shared-app.sh release
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Configure optional Google Places API key
+        env:
+          GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
+        run: |
+          if [ -n "${GOOGLE_PLACES_API_KEY:-}" ]; then
+            /usr/libexec/PlistBuddy -c "Set :GOOGLE_PLACES_API_KEY $GOOGLE_PLACES_API_KEY" App/Info.plist
+            echo "GOOGLE_PLACES_CONFIGURED=true" >> "$GITHUB_ENV"
+          else
+            echo "GOOGLE_PLACES_CONFIGURED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build generic iOS arm64 Release (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Kite.xcodeproj \
+            -scheme Kite \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build > build-ios.log 2>&1 || {
+              echo "=== XCODEBUILD ERRORS ==="
+              grep -E "error:|BUILD FAILED" build-ios.log | head -60 || true
+              echo "=== LAST 80 LINES ==="
+              tail -n 80 build-ios.log
+              exit 1
+            }
+          tail -n 20 build-ios.log
+
+      - name: Stamp build number
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Kite.app
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" "$APP/Info.plist"
+          for p in "$APP"/PlugIns/*.appex/Info.plist; do
+            [ -e "$p" ] && /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" "$p"
+          done
+
+      - name: Ad-hoc sign nested frameworks, widget and app
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Release-iphoneos/Kite.app
+          for f in "$APP"/Frameworks/*.framework; do
+            [ -e "$f" ] && codesign --force --sign - --timestamp=none "$f"
+          done
+          for f in "$APP"/PlugIns/*.appex; do
+            [ -e "$f" ] && codesign --force --sign - --timestamp=none "$f"
+          done
+          codesign --force --sign - --timestamp=none "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Verify app bundle and package Aurora-Kite-iOS-Fast.ipa
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Release-iphoneos/Kite.app
+          test -d "$APP"
+          test -d "$APP/Frameworks/KiteShared.framework"
+          test -d "$APP/compose-resources"
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist")
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BUILD_NUM=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          echo "Verified Payload/Kite.app: $DISPLAY_NAME ($BUNDLE_ID) v$VERSION ($BUILD_NUM)"
+          rm -rf Payload Aurora-Kite-iOS-Fast.ipa
+          mkdir -p Payload
+          ditto "$APP" Payload/Kite.app
+          zip -qr -X Aurora-Kite-iOS-Fast.ipa Payload
+          unzip -tq Aurora-Kite-iOS-Fast.ipa
+          ls -lh Aurora-Kite-iOS-Fast.ipa
+
+          cat <<EOF > DEVICE-TEST-BUILD.txt
+          DEVICE TEST BUILD — Aurora-Kite-iOS-Fast
+          =========================================
+          Artifact: Aurora-Kite-iOS-Fast
+          IPA: Aurora-Kite-iOS-Fast.ipa
+          Display Name: $DISPLAY_NAME
+          Bundle ID: $BUNDLE_ID
+          Version: $VERSION ($BUILD_NUM)
+          Commit SHA: ${{ github.sha }}
+          Branch: ${{ github.ref_name }}
+          Runner: xcode-27 (${{ steps.xcode.outputs.xcode_version }})
+          Checks executed:
+            - Kite core JVM unit tests (:core:jvmTest): PASSED
+            - iOS Release XCFramework + Compose resources: PASSED
+            - XcodeGen + Release arm64 iphoneos build: PASSED
+            - Ad-hoc deep strict codesign verify: PASSED
+            - IPA zip integrity + Payload/Kite.app + KiteShared.framework + compose-resources: PASSED
+            - Official Google Places UI Kit key configured: ${GOOGLE_PLACES_CONFIGURED}
+            - Physical iPhone device test: PENDING MANUAL TEST (unverified on device)
+
+          Install via SideStore:
+            1. Download artifact ZIP 'Aurora-Kite-iOS-Fast' from this GitHub Actions run
+            2. Extract Aurora-Kite-iOS-Fast.ipa
+            3. Open/Share Aurora-Kite-iOS-Fast.ipa in SideStore and sign with your Apple ID
+          EOF
+          cat DEVICE-TEST-BUILD.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Aurora-Kite-iOS-Fast artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aurora-Kite-iOS-Fast
+          path: |
+            Aurora-Kite-iOS-Fast.ipa
+            DEVICE-TEST-BUILD.txt
+          retention-days: 14
+          if-no-files-found: error

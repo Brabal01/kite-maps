@@ -80,22 +80,41 @@ class FoundFeature(private val props: Map<String, Any?>, val point: LatLng?, val
 }
 
 /**
- * The running map, for code that moves the camera, asks what's at a spot, or changes the style:
- * a thin layer over maplibre-compose's [MapState], shaped like MapLibre Android's map object.
+ * Narrow shared map rendering contract implemented by both MapLibre ([MapLibreHandle]) and iOS Apple Maps.
+ * Allows AppModel, MapCam and NavGlide to control camera, viewport and navigation puck identically across renderers.
  */
-class MapHandle internal constructor(val state: MapState, private val scope: CoroutineScope) {
-    var style: Style? = null
+interface MapHandle {
+    val style: Style?
+    val cameraPosition: CameraPosition
+    val visibleBounds: LatLngBounds?
+
+    fun moveCamera(change: CameraChange)
+    fun animateCamera(change: CameraChange, ms: Int = 300)
+    suspend fun cameraFor(b: LatLngBounds, padding: IntArray): CameraPosition?
+    fun toScreenLocation(p: LatLng): ScreenPoint?
+    fun fromScreenLocation(p: ScreenPoint): LatLng?
+    suspend fun queryRenderedFeatures(left: Float, top: Float, right: Float, bottom: Float, vararg layers: String): List<FoundFeature>
+
+    /** Optional hook for non-MapLibre renderers (Apple Maps) to position the off-center navigation arrow. */
+    fun setNavPuck(coord: LatLng?, bearing: Double) {}
+}
+
+/**
+ * MapLibre implementation of [MapHandle]: wraps maplibre-compose's [MapState].
+ */
+class MapLibreHandle internal constructor(val state: MapState, private val scope: CoroutineScope) : MapHandle {
+    override var style: Style? = null
         internal set
     private var animation: Job? = null
 
-    val cameraPosition: CameraPosition get() = CameraPosition.from(state.cameraPosition)
+    override val cameraPosition: CameraPosition get() = CameraPosition.from(state.cameraPosition)
 
-    fun moveCamera(change: CameraChange) {
+    override fun moveCamera(change: CameraChange) {
         animation?.cancel(); animation = null
         runCatching { state.setCameraPosition(change.apply(cameraPosition).ml()) }
     }
 
-    fun animateCamera(change: CameraChange, ms: Int = 300) {
+    override fun animateCamera(change: CameraChange, ms: Int) {
         val to = change.apply(cameraPosition)
         if (ms <= 0) { moveCamera(change); return }
         animation?.cancel()
@@ -108,25 +127,22 @@ class MapHandle internal constructor(val state: MapState, private val scope: Cor
         }
     }
 
-    /** The camera that shows [b] with [padding] dp round it (left, top, right, bottom), facing north and flat. */
-    suspend fun cameraFor(b: LatLngBounds, padding: IntArray): CameraPosition? = runCatching {
+    override suspend fun cameraFor(b: LatLngBounds, padding: IntArray): CameraPosition? = runCatching {
         val box = BoundingBox(b.longitudeWest, b.latitudeSouth, b.longitudeEast, b.latitudeNorth)
         CameraPosition.from(state.cameraForBounds(box, CameraFit(0.0, 0.0, DpPadding.Zero,
             DpPadding(padding[0].dp, padding[1].dp, padding[2].dp, padding[3].dp))))
     }.getOrNull()
 
-    fun toScreenLocation(p: LatLng): ScreenPoint? =
+    override fun toScreenLocation(p: LatLng): ScreenPoint? =
         state.screenLocationFromPosition(Position(p.lng, p.lat))?.let { ScreenPoint(it.x.value, it.y.value) }
 
-    fun fromScreenLocation(p: ScreenPoint): LatLng? =
+    override fun fromScreenLocation(p: ScreenPoint): LatLng? =
         state.positionFromScreenLocation(DpOffset(p.x.dp, p.y.dp))?.let { LatLng(it.latitude, it.longitude) }
 
-    /** What's on screen now, or null before the map has a size. */
-    val visibleBounds: LatLngBounds?
+    override val visibleBounds: LatLngBounds?
         get() = state.getVisibleBounds()?.let { LatLngBounds(it.north, it.east, it.south, it.west) }
 
-    /** The features of [layers] drawn inside the box (in dp), top first. */
-    suspend fun queryRenderedFeatures(left: Float, top: Float, right: Float, bottom: Float, vararg layers: String): List<FoundFeature> =
+    override suspend fun queryRenderedFeatures(left: Float, top: Float, right: Float, bottom: Float, vararg layers: String): List<FoundFeature> =
         runCatching {
             state.queryRenderedFeatures(DpRect(left.dp, top.dp, right.dp, bottom.dp), layers.toSet()).map { f -> found(f) }
         }.getOrDefault(emptyList())

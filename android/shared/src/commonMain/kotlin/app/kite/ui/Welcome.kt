@@ -37,15 +37,17 @@ private fun IntroPage(button: String, onButton: () -> Unit, content: @Composable
     // the screen on a Pixel, which hid the button. Back does nothing here; the choice comes first.
     androidx.compose.ui.backhandler.BackHandler {}
     val dark = LocalDark.current
-    Column(Modifier.fillMaxSize().background(Vela.ground(dark)).pointerInput(Unit) { }.systemBarsPadding()) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
-            Spacer(Modifier.height(20.dp))
+    Column(Modifier.fillMaxSize().background(Aurora.canvas(dark)).pointerInput(Unit) { }.systemBarsPadding()) {
+        AuroraTopVeil(height = 128.dp)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             content()
         }
-        Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp).fillMaxWidth().height(54.dp).clip(CircleShape).background(Vela.accent(dark)).tap(onButton),
-            contentAlignment = Alignment.Center) {
-            Text(button, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = Vela.onAccent(dark))
-        }
+        AuroraPrimaryButton(
+            title = button,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp).fillMaxWidth(),
+            height = 54.dp,
+            onClick = onButton,
+        )
     }
 }
 
@@ -75,10 +77,13 @@ fun WelcomeScreen() {
         if (openOnly) s.wazeAsked = true
         s.welcomed = true
     }) {
-        Image(painterResource(Res.drawable.kite_logo), null, Modifier.size(72.dp).clip(RoundedCornerShape(16.dp)))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Image(painterResource(Res.drawable.kite_logo), null, Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)))
+            NovaBrandHeader()
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Welcome to Kite", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = primaryText)
-            Text("Maps, search and turn-by-turn directions with no account and no tracking.", fontSize = 20.sp, color = secondaryText)
+            Text("Welcome to Nova Maps Aurora", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = primaryText)
+            Text("Powered by Kite Maps: search, native Apple Maps or MapLibre, and turn-by-turn navigation with no account and no tracking.", fontSize = 18.sp, color = secondaryText)
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             IntroOption("Best results", "Search, place details, live traffic and routes from Google, asked anonymously. The map itself is open data.",

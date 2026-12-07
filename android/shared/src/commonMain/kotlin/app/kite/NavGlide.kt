@@ -127,6 +127,7 @@ class NavGlide {
 
     private fun clearPuck() {
         (map?.style?.getSource(PUCK) as? GeoJsonSource)?.setGeoJson(emptyList())
+        map?.setNavPuck(null, 0.0)
     }
 
     private fun start() {
@@ -182,7 +183,7 @@ class NavGlide {
         shownAcross += (targetAcross - shownAcross) * (if (dt == 0.0) 1.0 else 1 - exp(-dt / zoomTime))
         shownPitch += (targetPitch - shownPitch) * (if (dt == 0.0) 1.0 else 1 - exp(-dt / zoomTime))
 
-        val style = m.style ?: return
+        val style = m.style
         if (n.following) {
             if (!carOnScreen) carOnScreen = true
             if (puckOnMap) { clearPuck(); puckOnMap = false }
@@ -193,7 +194,8 @@ class NavGlide {
             val last = puckPushed
             val turned = abs(((shownBearing - puckPushedBearing + 540) % 360) - 180)
             if (last == null || now - puckPushedAt > 1_000_000_000L || last.distanceTo(coordNow) > 25 || turned > 20) {
-                (style.getSource(PUCK) as? GeoJsonSource)?.setGeoJson(Feature.point(coordNow, mapOf("bearing" to shownBearing)))
+                (style?.getSource(PUCK) as? GeoJsonSource)?.setGeoJson(Feature.point(coordNow, mapOf("bearing" to shownBearing)))
+                m.setNavPuck(coordNow, shownBearing)
                 puckPushed = coordNow; puckPushedAt = now; puckPushedBearing = shownBearing; puckOnMap = true
             }
         }

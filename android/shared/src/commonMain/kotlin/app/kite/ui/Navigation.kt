@@ -28,10 +28,13 @@ import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.ui.text.drawText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -121,9 +124,8 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val h = maxHeight
         val w = maxWidth
-        // The car, while the camera follows it: always at the same spot, pointing up the screen and
-        // lying flat on the tilted map.
-        // In 2D it lies round, and north up it moves up to the middle and turns the way you're going.
+        AuroraTopVeil(height = 154.dp)
+        // Standard Aurora navigation arrow while camera follows (used for driving & walking per spec).
         if (model.glide.carOnScreen) {
             val puck = remember(dark) { MapIcons.puck(dark) }
             val density = LocalDensity.current
@@ -138,7 +140,8 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         }
         // One column, so however many warnings are up, they push the map buttons down rather than cover them.
         Column(Modifier.fillMaxSize().systemBarsPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.padding(horizontal = 12.dp).padding(top = 4.dp).animateContentSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp).padding(top = 4.dp).animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                NovaBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 4.dp))
                 if (nav.arrived) {
                     ArrivedCard(nav.destination.name, if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking() }) else null,
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
@@ -202,21 +205,23 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             Spacer(Modifier.weight(1f))
             Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val limitDrop = nav.limitDropAhead
-                    SpeedBadge(nav.speedMps, nav.speedLimitKmh, limitDrop)
+                    if (nav.route.mode == TravelMode.DRIVE) {
+                        val limitDrop = nav.limitDropAhead
+                        SpeedBadge(nav.speedMps, nav.speedLimitKmh, limitDrop)
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     buttonNote?.let { (title, detail) ->
-                        // Says which of the three the speaker (or the map view) is on now, for a moment.
                         Column(Modifier.shadow(6.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(hex(0x0F172A).copy(alpha = 0.95f))
                             .padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(true))
-                            Text(detail, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Aurora.darkAccent)
+                            Text(detail, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
                         }
                     }
+                    MapFab(Icons.Outlined.Layers, size = 48.dp) { model.showLayers = true }
                     // 3D, 2D or north up: one tap each, and the drive carries on.
-                    MapLookButton(AppSettings.driveLook, size = 52.dp) {
+                    MapLookButton(AppSettings.driveLook, size = 48.dp) {
                         model.cycleDriveLook()
                         val look = AppSettings.driveLook
                         buttonNote = look.title to look.detail
@@ -226,7 +231,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                         VoiceMode.ALERTS -> Icons.Filled.Notifications
                         VoiceMode.OFF -> Icons.AutoMirrored.Filled.VolumeOff
                     }
-                    MapFab(icon, tint = if (nav.voiceMode == VoiceMode.ALERTS) Vela.accentText(dark) else null, size = 52.dp,
+                    MapFab(icon, tint = if (nav.voiceMode == VoiceMode.ALERTS) Aurora.accent(dark) else null, size = 48.dp,
                         modifier = Modifier.semantics { contentDescription = "Voice: ${nav.voiceMode.title}" }) {
                         nav.voiceMode = nav.voiceMode.next
                         buttonNote = nav.voiceMode.title to nav.voiceMode.detail
@@ -234,12 +239,13 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                 }
             }
             if (!nav.following) {
-                Row(Modifier.align(Alignment.CenterHorizontally).height(52.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(Vela.accent(dark))
-                    .tap { model.recenterNav() }.padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.Navigation, null, tint = Vela.onAccent(dark))
-                    Text("Re-centre", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark))
-                }
+                AuroraPrimaryButton(
+                    title = "Re-centre",
+                    icon = Icons.Filled.NearMe,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    height = 48.dp,
+                    onClick = { model.recenterNav() },
+                )
             }
             // A faster way: two big buttons instead of the route just changing under you.
             // Arriving answers the end-trip question: the trip bar's Done takes over.
@@ -335,8 +341,8 @@ object Banner {
 }
 
 /**
- * The next turn on one see-through strip (the light look): the arrow or the real roundabout in teal,
- * the distance the biggest thing on it, the road, and a second row only when there are lanes to show.
+ * Aurora blue gradient instruction banner (R03, R08, R09):
+ * bold white maneuver arrow, instruction/street, distance on right, optional driving-only lane bar, and frosted "Then" bar.
  */
 @Composable
 fun InstructionBanner(nav: Navigator) {
@@ -345,63 +351,120 @@ fun InstructionBanner(nav: Navigator) {
     val leftTraffic = Geo.drivesOnLeft(m?.location ?: LatLng(0.0, 0.0))
     val refs = RoadRefs.find(m?.instruction ?: "")
     val p = nav.progress
-    // A long way to the next turn (over 2 miles, on a motorway say): one slim line, and the map gets
-    // the room. It grows back to full size well before the first spoken heads-up.
-    if (nav.route.mode == TravelMode.DRIVE && p != null && p.distanceToNext > 3200 && m?.type != ManeuverType.ARRIVE) {
+    val isDriving = nav.route.mode == TravelMode.DRIVE
+
+    // Compact pill on very long highway stretches (> 3.2 km).
+    if (isDriving && p != null && p.distanceToNext > 3200 && m?.type != ManeuverType.ARRIVE) {
         val head = Banner.headline(m)
         Row(Modifier.fillMaxWidth()) {
-            Row(Modifier.height(48.dp).glass(CircleShape).padding(horizontal = 16.dp)
-                .clearAndSetSemantics { contentDescription = "In ${Fmt.distance(p.distanceToNext)}, $head" },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (m?.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(m.roundabout, m.exit ?: 1, Geo.drivesOnLeft(m.location), Modifier.size(32.dp), number = false)
-                else Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Vela.accentText(dark), modifier = Modifier.size(28.dp))
-                Text(Fmt.distance(p.distanceToNext), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
+            Row(
+                Modifier
+                    .height(50.dp)
+                    .shadow(8.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(Aurora.ctaGradient)
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                    .padding(horizontal = 16.dp)
+                    .clearAndSetSemantics { contentDescription = "In ${Fmt.distance(p.distanceToNext)}, $head" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (m?.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(m.roundabout, m.exit ?: 1, leftTraffic, Modifier.size(32.dp), number = false)
+                else Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(28.dp))
+                Text(Fmt.distance(p.distanceToNext), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
                 if (refs.isNotEmpty()) refs.take(2).forEach { RoadShield(it) }
-                else Text(Banner.split(head)?.second ?: head, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                else Text(
+                    Banner.split(head)?.second ?: head,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
             }
         }
         return
     }
-    val lanes = if (m != null && p != null && p.distanceToNext < 1_500) LaneGuide.lanes(m, leftTraffic) else null
-    Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (m?.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(m.roundabout, m.exit ?: 1, leftTraffic, Modifier.size(76.dp))
-            else Box(Modifier.size(64.dp, 72.dp), contentAlignment = Alignment.Center) {
-                Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Vela.accentText(dark), modifier = Modifier.size(58.dp))
+
+    // Driving lane guidance only — never shown in walking mode (R09 / spec 3.4).
+    val lanes = if (isDriving && m != null && p != null && p.distanceToNext < 1_500) LaneGuide.lanes(m, leftTraffic) else null
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Main vibrant Aurora blue gradient maneuver card
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .shadow(10.dp, RoundedCornerShape(24.dp), ambientColor = Aurora.ctaMid.copy(alpha = 0.35f))
+                .clip(RoundedCornerShape(24.dp))
+                .background(Aurora.ctaGradient)
+                .border(1.dp, Color.White.copy(alpha = if (dark) 0.30f else 0.24f), RoundedCornerShape(24.dp))
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (m?.type == ManeuverType.ROUNDABOUT) {
+                Box(Modifier.size(62.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                    RoundaboutDiagram(m.roundabout, m.exit ?: 1, leftTraffic, Modifier.size(54.dp))
+                }
+            } else {
+                Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                    Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(46.dp))
+                }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (p != null) Text(Fmt.distance(p.distanceToNext), fontSize = 38.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1, lineHeight = 40.sp)
                 val head = Banner.headline(m)
                 val parts = Banner.split(head)
                 if (parts != null) {
-                    // "At the end of the road, turn left" small, the road you turn onto big, like Waze.
-                    Text(parts.first, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Vela.muted(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(parts.second, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+                    Text(parts.first, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.86f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(parts.second, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
                 } else {
-                    Text(head, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+                    Text(head, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
                 }
                 if (refs.isNotEmpty()) Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { refs.forEach { RoadShield(it) } }
                 else if (m?.type == ManeuverType.ROUNDABOUT) m.road?.takeUnless { it.contains("roundabout", ignoreCase = true) }?.let {
-                    Text("onto $it", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Vela.muted(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("onto $it", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-        }
-        // No lanes to show: "Then" gets a row of its own under the turn, so the distance and road
-        // keep the full width.
-        if (lanes == null && nav.thenManeuver != null) Row(Modifier.padding(start = 4.dp)) { ThenView(nav) }
-        if (lanes != null && m != null) BoxWithConstraints(Modifier.fillMaxWidth()) {
-          // Room for the lanes, their words and "Then" side by side only on a wide screen.
-          val wideBanner = maxWidth >= 440.dp
-          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LaneStrip(lanes.first, m.type, m.roundabout?.let { it.exits.getOrNull(it.taken) })
-                // Words never broken mid-word ("Le / ft"): on a narrow phone "Then" moves to its own line.
-                Text(lanes.second, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2, modifier = Modifier.weight(1f))
-                if (wideBanner) ThenView(nav)
+            if (p != null) {
+                Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
+                Text(
+                    Fmt.distance(p.distanceToNext),
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1,
+                )
             }
-            if (!wideBanner && nav.thenManeuver != null) Row(Modifier.padding(start = 4.dp)) { ThenView(nav) }
-          }
+        }
+
+        // Driving-only lane bar matching R03/R08
+        if (lanes != null && m != null) {
+            Row(
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xE81C2B54))
+                    .border(1.dp, Aurora.cyanEdge.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LaneStrip(lanes.first, m.type, m.roundabout?.let { it.exits.getOrNull(it.taken) })
+            }
+        }
+
+        // Secondary "Then" frosted pill (R03/R08/R09)
+        if (nav.thenManeuver != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .glass(RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ThenView(nav)
+            }
         }
     }
 }
@@ -579,44 +642,91 @@ fun EndTripCard(destination: String, onKeep: () -> Unit, onEnd: () -> Unit) {
     }
 }
 
-/** The bottom bar while driving, one slim see-through pill: end, when you get there, time and miles left, and the trip menu. */
+/** Aurora bottom ETA card while navigating (R03, R08, R09). */
 @Composable
 fun TripBar(nav: Navigator, onEnd: () -> Unit, onSteps: () -> Unit) {
     val dark = LocalDark.current
     val remaining = nav.progress?.remainingSeconds ?: nav.route.durationSeconds
     val meters = nav.progress?.remainingMeters ?: nav.route.distanceMeters
-    Row(Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth().height(64.dp).glass(CircleShape).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(Modifier.size(56.dp).clip(CircleShape).tap(onEnd), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Close, "End trip", tint = if (dark) hex(0xFCA5A5) else Vela.closed, modifier = Modifier.size(28.dp))
+    val badgeLabel = when (nav.route.mode) {
+        TravelMode.WALK -> "Walk"
+        TravelMode.BIKE -> "Cycle"
+        TravelMode.DRIVE -> "ETA"
+    }
+    val modeIc = when (nav.route.mode) {
+        TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
+        TravelMode.BIKE -> Icons.AutoMirrored.Filled.DirectionsBike
+        TravelMode.DRIVE -> Icons.Filled.DirectionsCar
+    }
+    val shape = RoundedCornerShape(26.dp)
+    Row(
+        Modifier
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 4.dp)
+            .fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .shadow(if (dark) 12.dp else 8.dp, shape)
+            .auroraPanel(shape)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (dark) Color(0xFF1A3A63) else Color(0xFFE7F0FF))
+                .tap(onEnd),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.Close, "End trip", tint = if (dark) hex(0xFCA5A5) else Vela.closed, modifier = Modifier.size(22.dp))
         }
-        // One slim line: when you get there in teal, then the minutes and miles left.
-        // The arrival time turns orange (or red) when traffic is making you late.
         val arrive = arrivalParts(remaining)
-        val left = timeParts(remaining)
-        val dist = distanceParts(meters)
         val spoken = "Arrive at ${Fmt.arrival(remaining)}, ${Fmt.duration(remaining)}, ${Fmt.distance(meters)} to go"
-        // There: no "1 min · 20 yd" left over from the last moment of the drive.
-        if (nav.arrived) Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            Text("Arrived", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Vela.accentText(dark))
-        } else BoxWithConstraints(Modifier.weight(1f).clearAndSetSemantics { contentDescription = spoken }, contentAlignment = Alignment.Center) {
-            // The biggest size where the whole line fits, dropping the small "am"/"pm" only when even that won't.
-            val measurer = rememberTextMeasurer()
-            val avail = with(LocalDensity.current) { maxWidth.toPx() }
-            val late = delayColor(nav.route, dark)
-            fun line(size: Int, ampm: Boolean) = buildAnnotatedString {
-                withStyle(SpanStyle(color = late, fontSize = size.sp, fontWeight = FontWeight.ExtraBold)) { append(arrive.first) }
-                if (ampm && arrive.second.isNotEmpty()) withStyle(SpanStyle(color = late, fontSize = (size * 0.58f).sp, fontWeight = FontWeight.Bold)) { append(arrive.second) }
-                withStyle(SpanStyle(fontSize = (size * 0.73f).sp, fontWeight = FontWeight.SemiBold)) { append("   ${left.first} ${left.second} · ${dist.first} ${dist.second}") }
+        if (nav.arrived) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Text("Arrived", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Aurora.mint(dark))
             }
-            val candidates = listOf(26 to true, 24 to true, 22 to true, 22 to false, 20 to false, 18 to false)
-            val (size, ampm) = candidates.firstOrNull { (s, a) ->
-                measurer.measure(line(s, a), TextStyle(fontFamily = Rounded), maxLines = 1, softWrap = false).size.width <= avail
-            } ?: candidates.last()
-            Text(line(size, ampm), color = primaryText, maxLines = 1, softWrap = false)
+        } else {
+            Row(
+                Modifier.weight(1f).clearAndSetSemantics { contentDescription = spoken },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(Fmt.duration(remaining), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark), maxLines = 1)
+                        Row(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(Aurora.mint(dark).copy(alpha = if (dark) 0.22f else 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(modeIc, null, tint = Aurora.mint(dark), modifier = Modifier.size(12.dp))
+                            Text(badgeLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Aurora.mint(dark), maxLines = 1)
+                        }
+                    }
+                    Text(Fmt.distance(meters), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1)
+                }
+                Box(Modifier.width(1.dp).height(34.dp).background(Aurora.border(dark)))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Arrive", fontSize = 12.sp, color = secondaryText, maxLines = 1)
+                    Text(arrive.first + arrive.second, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
+                }
+            }
         }
-        Box(Modifier.size(56.dp).clip(CircleShape).tap(onSteps), contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Filled.List, "Trip and steps", tint = primaryText, modifier = Modifier.size(28.dp))
+        Box(
+            Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(Aurora.card(dark))
+                .border(1.dp, Aurora.border(dark), CircleShape)
+                .tap(onSteps),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.AutoMirrored.Filled.List, "Trip and steps", tint = primaryText, modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -1165,12 +1275,16 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
         }
         return want.firstOrNull { it in lane.indications } ?: lane.indications[0]
     }
-    val dark = LocalDark.current
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         lanes.take(6).forEach { lane ->
-            Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(if (lane.valid) Vela.accent(dark) else Vela.primary(dark).copy(alpha = 0.08f)),
-                contentAlignment = Alignment.Center) {
-                Icon(laneIcon(pick(lane)), null, tint = if (lane.valid) Vela.onAccent(dark) else Vela.muted(dark).copy(alpha = 0.8f), modifier = Modifier.size(28.dp))
+            Box(
+                Modifier
+                    .size(44.dp, 38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (lane.valid) Color(0xFF0084FF) else Color.White.copy(alpha = 0.08f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(laneIcon(pick(lane)), null, tint = if (lane.valid) Color.White else Color.White.copy(alpha = 0.55f), modifier = Modifier.size(26.dp))
             }
         }
     }

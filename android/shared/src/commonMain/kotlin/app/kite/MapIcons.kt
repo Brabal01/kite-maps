@@ -114,10 +114,10 @@ object MapIcons {
         style.addImage("puck", puck(dark))
         style.addImage("me-dot", meDot())
         style.addImage("me-heading", meHeading())
-        // The picked route's time in bright teal; the others dark grey (Matteo, 2026-11-22).
-        style.addImage("bubble-sel", bubble(c(0x2DD4BF), c(0x063F39)))
-        style.addImage("bubble-alt", bubble(c(0x1B2433), c(0x475569)))
-        style.addImage("road-pill", bubble(c(0x2DD4BF), c(0x0F766E)))
+        // Aurora route time bubbles: blue gradient tone for selected, deep navy for alternatives.
+        style.addImage("bubble-sel", bubble(c(0x0055FF), c(0x40DAF7)))
+        style.addImage("bubble-alt", bubble(c(0x14233F), c(0x40DAF7)))
+        style.addImage("road-pill", bubble(c(0x0055FF), c(0x009FF5)))
         style.addImage("cam-speed", speedCamera())
         style.addImage("cam-plate", plateCamera())
         style.addImage("cam-surveillance", badge(c(0x22863A)) { cv, _ -> drawIcon(cv, Icons.Filled.Videocam, RectF(12f, 12f, 34f, 34f), Color.WHITE) })
@@ -142,7 +142,7 @@ object MapIcons {
         cv.save(); cv.translate(0f, 2f)
         cv.drawPath(p, paint(c(0x000000, 0.18f), Fill.STROKE, 14f))
         cv.restore()
-        cv.drawPath(p, paint(c(0x0F766E), Fill.STROKE, 8f))
+        cv.drawPath(p, paint(c(0x0055FF), Fill.STROKE, 8f))
         cv.drawPath(p, paint(Color.WHITE))
     }
 
@@ -213,42 +213,42 @@ object MapIcons {
             cubicTo(28f, 29f, 21f, 37f, 17f, 44f)
             close()
         }
-        cv.drawPath(p, paint(c(0xEA4335)))
-        cv.drawPath(p, paint(c(0xA50E0E), Fill.STROKE, 1.5f))
-        cv.drawOval(RectF(12f, 12f, 22f, 22f), paint(c(0x7A0B0B)))
+        cv.drawPath(p, paint(c(0xFF1680)))
+        cv.drawPath(p, paint(c(0xB8005B), Fill.STROKE, 1.5f))
+        cv.drawOval(RectF(12f, 12f, 22f, 22f), paint(Color.WHITE))
     }
 
     private fun originDot() = image(22f, 22f) { cv ->
         cv.drawOval(RectF(1f, 1f, 21f, 21f), paint(Color.WHITE))
-        cv.drawOval(RectF(4f, 4f, 18f, 18f), paint(c(0x14B8A6), Fill.STROKE, 4f))
+        cv.drawOval(RectF(4f, 4f, 18f, 18f), paint(c(0x0055FF), Fill.STROKE, 4f))
     }
 
-    /** The car while navigating, in Kite's teal: just the arrow, with no disc or ring around it (the light look). */
+    /** Standard Aurora navigation arrow (blue-cyan gradient, used for both driving and walking). */
     fun puck(@Suppress("UNUSED_PARAMETER") dark: Boolean) = image(76f, 76f) { cv ->
         val outline = Path().apply { moveTo(38f, 13f); lineTo(58f, 60f); lineTo(38f, 50f); lineTo(18f, 60f); close() }
         cv.save(); cv.translate(0f, 2f)
-        cv.drawPath(outline, paint(c(0x000000, 0.2f), Fill.STROKE, 8f))
+        cv.drawPath(outline, paint(c(0x000000, 0.22f), Fill.STROKE, 8f))
         cv.restore()
         cv.drawPath(outline, paint(Color.WHITE, Fill.STROKE, 5f))
         cv.drawPath(outline, Paint().apply {
             isAntiAlias = true
-            shader = LinearGradientShader(Offset(38f, 13f), Offset(52f, 60f), listOf(CColor(c(0x99F6E4)), CColor(c(0x0D9488))))
+            shader = LinearGradientShader(Offset(38f, 13f), Offset(52f, 60f), listOf(CColor(c(0x009FF5)), CColor(c(0x0055FF))))
         })
         val shade = Path().apply { moveTo(38f, 13f); lineTo(58f, 60f); lineTo(38f, 50f); close() }
-        cv.drawPath(shade, paint(c(0x064E3B, 0.3f)))
+        cv.drawPath(shade, paint(c(0x002B88, 0.28f)))
     }
 
-    /** You, off a route: Kite's teal dot in a white ring, with a soft shadow. */
+    /** You, off a route: Aurora blue dot in a white ring, with a soft shadow. */
     fun meDot() = image(26f, 26f) { cv ->
         cv.drawOval(RectF(2f, 3f, 24f, 25f), paint(c(0x000000, 0.18f)))
         cv.drawOval(RectF(2f, 2f, 24f, 24f), paint(Color.WHITE))
-        cv.drawOval(RectF(5.5f, 5.5f, 20.5f, 20.5f), paint(c(0x14B8A6)))
+        cv.drawOval(RectF(5.5f, 5.5f, 20.5f, 20.5f), paint(c(0x0055FF)))
     }
 
     /** The pointer round your dot, the way you're going (drawn pointing up, the map turns it). */
     fun meHeading() = image(48f, 48f) { cv ->
         val p = Path().apply { moveTo(24f, 2f); lineTo(32f, 14f); quadraticTo(24f, 10f, 16f, 14f); close() }
-        cv.drawPath(p, paint(c(0x14B8A6)))
+        cv.drawPath(p, paint(c(0x009FF5)))
     }
 
     /** A chevron along the route line, pointing the way you go. */

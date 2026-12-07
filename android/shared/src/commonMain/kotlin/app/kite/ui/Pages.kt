@@ -70,10 +70,12 @@ fun SavedPage(model: AppModel) {
     fun show(p: Place) { model.tab = AppTab.MAP; model.openSaved(p) }
     fun distance(p: Place) = model.userLatLng?.let { Fmt.distance(it.distanceTo(p.location)) }
 
-    Box(Modifier.fillMaxSize().background(Vela.ground(dark))) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 140.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Text("Saved", fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, modifier = Modifier.padding(horizontal = 4.dp))
+    Box(Modifier.fillMaxSize().background(Aurora.canvas(dark))) {
+        AuroraTopVeil(height = 156.dp)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 140.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            NovaBrandHeader(compact = true)
+            Text("Saved places", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, modifier = Modifier.padding(horizontal = 2.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MineTile(model, Icons.Filled.Home, Vela.routeBlue, "Home", s.home, PickKind.HOME, ::go, ::distance) {
                     val was = s.home ?: return@MineTile
@@ -211,18 +213,27 @@ fun SettingsPage(model: AppModel) {
     }) }
     var homeSeen by remember { mutableStateOf(model.settingsHome) }
     if (model.settingsHome != homeSeen) { homeSeen = model.settingsHome; screen = SettingsScreen.MENU }
-    Box(Modifier.fillMaxSize().background(Vela.ground(dark))) {
+    Box(Modifier.fillMaxSize().background(Aurora.canvas(dark))) {
+        AuroraTopVeil(height = 156.dp)
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            NovaBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             if (screen == SettingsScreen.MENU) {
-                Text("Settings", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 8.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircleIconButton(Icons.AutoMirrored.Filled.ArrowBack) { model.reloadRoutes(); model.tab = AppTab.MAP }
+                    Text("Settings", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
+                }
             } else {
-                Box(Modifier.fillMaxWidth().height(56.dp)) {
-                    Row(Modifier.align(Alignment.CenterStart).padding(start = 4.dp).clip(RoundedCornerShape(8.dp)).tap { screen = screen.parent }
+                Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp)) {
+                    Row(Modifier.align(Alignment.CenterStart).clip(CircleShape).tap { screen = screen.parent }
                         .padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Vela.accentText(dark))
-                        Text(screen.parent.title, fontSize = KType.body, color = Vela.accentText(dark), modifier = Modifier.padding(start = 4.dp))
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Aurora.accent(dark))
+                        Text(screen.parent.title, fontSize = KType.body, color = Aurora.accent(dark), modifier = Modifier.padding(start = 4.dp))
                     }
-                    Text(screen.title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.align(Alignment.Center))
+                    Text(screen.title, fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.align(Alignment.Center))
                 }
             }
             AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "settings") { sc ->
@@ -249,15 +260,20 @@ fun SettingsPage(model: AppModel) {
     BackHandler { if (screen != SettingsScreen.MENU) screen = screen.parent else { model.reloadRoutes(); model.tab = AppTab.MAP } }
 }
 
-/** A rounded group of rows, like the iPhone's Settings. */
+/** Aurora translucent grouped settings card matching Reference R07. */
 @Composable
 fun SettingsGroup(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
     val dark = LocalDark.current
     Column(Modifier.padding(top = 10.dp)) {
-        if (header != null) Text(header.uppercase(), fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = secondaryText,
-            modifier = Modifier.padding(start = 16.dp, bottom = 6.dp))
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Vela.surface(dark))) { content() }
-        if (footer != null) Text(footer, fontSize = KType.caption, color = secondaryText, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp))
+        if (header != null) Text(
+            header.uppercase(),
+            fontSize = KType.caption,
+            fontWeight = FontWeight.Bold,
+            color = if (dark) Aurora.mintDark else Aurora.lightAccent,
+            modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
+        )
+        Column(Modifier.fillMaxWidth().auroraCard(RoundedCornerShape(20.dp))) { content() }
+        if (footer != null) Text(footer, fontSize = KType.caption, color = secondaryText, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp))
     }
 }
 
@@ -279,8 +295,18 @@ fun ToggleRow(title: String, icon: ImageVector?, color: Long, on: Boolean, enabl
         verticalAlignment = Alignment.CenterVertically) {
         if (leading != null) { leading(); Spacer(Modifier.width(10.dp)); Text(title, fontSize = KType.body, color = primaryText, modifier = Modifier.weight(1f)) }
         else SettingLabel(title, icon, color, Modifier.weight(1f))
-        Switch(on, { if (enabled) set(it) }, enabled = enabled,
-            colors = SwitchDefaults.colors(checkedTrackColor = Vela.accent(dark), checkedThumbColor = Color.White))
+        Switch(
+            checked = on,
+            onCheckedChange = { if (enabled) set(it) },
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = if (dark) Aurora.mintBright else Aurora.lightAccent,
+                checkedThumbColor = Color.White,
+                uncheckedTrackColor = if (dark) Color(0xFF283E61) else Color(0xFFD9DFF0),
+                uncheckedThumbColor = Color.White,
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
     }
 }
 
@@ -416,8 +442,21 @@ private fun LiveCamSettings() {
 @Composable
 private fun MapSettings() {
     val s = AppSettings
-    SettingsGroup {
-        PickRow("Theme", Icons.Filled.Contrast, 0x334155, s.theme, ThemeMode.entries.toList(), { it.label }) { s.theme = it }
+    if (appleMapsAvailable) {
+        SettingsGroup(
+            header = "Map renderer",
+            footer = "Apple Maps renders the native iOS MKMapView basemap, satellite/hybrid imagery and attribution. Switch to MapLibre at any time without losing your active selection, route or navigation.",
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingLabel("Map engine", Icons.Filled.Layers, 0x0055FF)
+                Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { s.mapEngine = it }
+            }
+        }
+    }
+    SettingsGroup("Appearance & units") {
+        PickRow("Theme", Icons.Filled.Contrast, 0x4438FF, s.theme, ThemeMode.entries.toList(), { it.label }) { s.theme = it }
+        RowDivider()
+        ToggleRow("Satellite / Hybrid map", Icons.Filled.Public, 0x0284C7, s.satellite) { s.satellite = it }
         RowDivider()
         PickRow("Distance units", Icons.Filled.Straighten, 0x0891B2, s.units, UnitsMode.entries.toList(), { it.label }) { s.units = it }
         RowDivider()
@@ -468,8 +507,25 @@ private fun PlacesSettings(model: AppModel) {
 @Composable
 private fun PrivacySettings() {
     val s = AppSettings
-    SettingsGroup(footer = "Off (the usual): search, place details, routes and live traffic come from Google, asked anonymously with no account. On: everything comes from free open-data services instead and nothing goes to Google, but search and routes are less complete.") {
-        ToggleRow("Use Kite without Google", Icons.Filled.Lock, 0x475569, s.noGoogle) { s.noGoogle = it }
+    val hasPlacesKey = googlePlacesApiKey != null
+    SettingsGroup(
+        header = "Search & Places source",
+        footer = if (hasPlacesKey)
+            "Google Places API key detected in app configuration. Open-data fallback (OpenStreetMap/Photon) remains available whenever needed."
+        else
+            "Off (default): uses Kite's built-in Google search, photos and ratings with automatic OpenStreetMap/Photon fallback. On: strictly OpenStreetMap open data only. Official iOS Places UI Kit requires a Google Cloud project + GOOGLE_PLACES_API_KEY.",
+    ) {
+        ToggleRow("Use open data only (without Google)", Icons.Filled.Lock, 0x475569, s.noGoogle) { s.noGoogle = it }
+        RowDivider()
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            SettingLabel("Official Places UI Kit", Icons.Filled.Place, 0x0055FF, Modifier.weight(1f))
+            Text(
+                if (hasPlacesKey) "Key configured" else "Key not set",
+                fontSize = KType.subheadline,
+                fontWeight = FontWeight.SemiBold,
+                color = if (hasPlacesKey) Aurora.mint(LocalDark.current) else secondaryText,
+            )
+        }
     }
 }
 
@@ -508,7 +564,7 @@ private fun CreditsSettings() {
         Text(text, fontSize = KType.body, color = Vela.accentText(dark), modifier = Modifier.fillMaxWidth().tap { Phone.open(url) }.padding(horizontal = 14.dp, vertical = 14.dp))
     }
     SettingsGroup("Maps and data") {
-        Text("Map \u00A9 OpenFreeMap, OpenMapTiles, OpenStreetMap contributors. Routing \u00A9 FOSSGIS OSRM. Imagery \u00A9 Esri.",
+        Text("Native iOS basemap © Apple MapKit. Open map © OpenFreeMap, OpenMapTiles, OpenStreetMap contributors. Routing © FOSSGIS OSRM. Transit © Transitous. Imagery © Esri.",
             fontSize = KType.subheadline, color = primaryText, modifier = Modifier.padding(14.dp))
         HorizontalDivider()
         link("UK road camera list from OpenHighways (MIT)", "https://github.com/JamesDillonDev/openhighways")
@@ -639,6 +695,10 @@ fun LayersSheet(liveCount: Int? = null, close: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Layers", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, modifier = Modifier.weight(1f))
                 CircleIconButton(Icons.Filled.Close, onClick = close)
+            }
+            if (appleMapsAvailable) {
+                Text("Map renderer", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
+                Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { s.mapEngine = it }
             }
             Text("Map type", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
