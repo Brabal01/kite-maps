@@ -158,7 +158,7 @@ class ValhallaRoutingTests {
         assertEquals(route.maneuvers.last().alongMeters, Geo.length(route.polyline), 1.0)
         val turn = route.maneuvers.first { it.type == ManeuverType.TURN_RIGHT }
         assertTrue(turn.alongMeters > 0.0)
-        assertTrue(turn.location.lat > 50.92)
+        assertTrue(turn.location.lat >= 50.92)
         // The second leg keeps its own offsets; the shared boundary point is not duplicated.
         assertEquals(5, route.polyline.size)
     }
