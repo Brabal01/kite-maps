@@ -172,6 +172,6 @@ object ValhallaRouting {
         if (dirs and 32 != 0) ind += "slight right"
         if (dirs and 64 != 0) ind += "right"
         if (dirs and 128 != 0) ind += "sharp right"
-        Lane(ind.distinct(), valid = validMask != 0, active = activeMask != 0)
+        Lane(ind.distinct(), valid = validMask != 0 && ind.isNotEmpty(), active = activeMask != 0 && ind.isNotEmpty())
     }
 }

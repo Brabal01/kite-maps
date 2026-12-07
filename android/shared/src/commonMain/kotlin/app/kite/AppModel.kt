@@ -1303,7 +1303,8 @@ class AppModel {
             return
         }
         val b = LatLngBounds.Builder().apply { points.forEach { include(it) } }.build()
-        MapCam.fit(m, scope, b, intArrayOf(40, top, 40, (mapHeightDp * bottomFraction + 20).toInt()), ms = 600)
+        MapCam.fit(m, scope, b, intArrayOf(40, top, 40, (mapHeightDp * bottomFraction + 20).toInt()), ms = 600,
+            widthDp = mapWidthDp, heightDp = mapHeightDp)
     }
 
     companion object {

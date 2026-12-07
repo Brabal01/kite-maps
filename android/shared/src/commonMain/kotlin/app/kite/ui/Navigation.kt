@@ -1347,6 +1347,10 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         val anyActive = lanes.any { it.active }
         lanes.take(6).forEach { lane ->
+            if (lane.indications.isEmpty()) {
+                Box(Modifier.size(44.dp, 38.dp).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.08f)))
+                return@forEach
+            }
             val usable = lane.valid || lane.active
             // Provider-native active is the strongest; otherwise a valid OSRM lane is the recommendation.
             val recommended = lane.active || (!anyActive && lane.valid)

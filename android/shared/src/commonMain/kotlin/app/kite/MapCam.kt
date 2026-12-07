@@ -1,5 +1,6 @@
 package app.kite
 
+import app.kite.core.Geo
 import app.kite.core.LatLng
 import app.kite.map.*
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +23,22 @@ object MapCam {
         else m.animateCamera(CameraUpdateFactory.newCameraPosition(p), ms)
     }
 
-    fun fit(m: MapHandle, scope: CoroutineScope, b: LatLngBounds, padding: IntArray, ms: Int = 600) {
+    fun fit(m: MapHandle, scope: CoroutineScope, b: LatLngBounds, padding: IntArray, ms: Int = 600,
+            widthDp: Float = 400f, heightDp: Float = 800f) {
+        // A route crossing the antimeridian: use the short arc instead of the 358° min/max box.
+        val span = b.longitudeEast - b.longitudeWest
+        if (span > 180.0) {
+            val shortSpan = 360.0 - span
+            val midLat = (b.latitudeNorth + b.latitudeSouth) / 2
+            val w = (widthDp - padding[0] - padding[2]).coerceAtLeast(120f)
+            val h = (heightDp - padding[1] - padding[3]).coerceAtLeast(160f)
+            val zx = zoomFor(shortSpan * 111_320.0 * kotlin.math.cos(midLat * kotlin.math.PI / 180), midLat, w)
+            val zy = zoomFor((b.latitudeNorth - b.latitudeSouth) * 111_320.0, midLat, h)
+            val center = LatLng(midLat, Geo.norm(b.longitudeWest - shortSpan / 2))
+            m.animateCamera(CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder().target(center).zoom(max(1.0, min(zx, zy) - 0.35)).tilt(0.0).bearing(0.0).build()), ms)
+            return
+        }
         scope.launch {
             val pos = m.cameraFor(b, padding) ?: return@launch
             val z = min(pos.zoom, 17.5)

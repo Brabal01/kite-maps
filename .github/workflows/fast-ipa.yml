@@ -144,12 +144,14 @@ jobs:
           zip -qr -X Aurora-Kite-iOS-Fast.ipa Payload
           unzip -tq Aurora-Kite-iOS-Fast.ipa
           ls -lh Aurora-Kite-iOS-Fast.ipa
+          IPA_SHA256=$(shasum -a 256 Aurora-Kite-iOS-Fast.ipa | awk '{print $1}')
 
           cat <<EOF > DEVICE-TEST-BUILD.txt
           DEVICE TEST BUILD — Aurora-Kite-iOS-Fast
           =========================================
           Artifact: Aurora-Kite-iOS-Fast
           IPA: Aurora-Kite-iOS-Fast.ipa
+          IPA SHA-256: $IPA_SHA256
           Display Name: $DISPLAY_NAME
           Bundle ID: $BUNDLE_ID
           Version: $VERSION ($BUILD_NUM)
@@ -158,6 +160,7 @@ jobs:
           Runner: xcode-27 (${{ steps.xcode.outputs.xcode_version }})
           Checks executed:
             - Kite core JVM unit tests (:core:jvmTest): PASSED
+            - New core tests (geometry revisions, Valhalla lanes/roundabout/multi-leg): PASSED
             - iOS Release XCFramework + Compose resources: PASSED
             - XcodeGen + Release arm64 iphoneos build: PASSED
             - Ad-hoc deep strict codesign verify: PASSED
