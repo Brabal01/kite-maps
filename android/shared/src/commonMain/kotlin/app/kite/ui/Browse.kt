@@ -100,7 +100,8 @@ fun BrowseOverlay(model: AppModel) {
 
         // Right-edge map controls: layers, parking, 3D/2D/north-up, and my location.
         val controlsBottom = when {
-            hasSheet -> (sheetH - navBottom).coerceAtLeast(0.dp) + 14.dp
+            // The sheet itself now owns the bottom safe area, so its full height is the visible edge.
+            hasSheet -> sheetH + 14.dp
             idle -> homeHeightDp + 64.dp
             else -> navBottom + 84.dp
         }

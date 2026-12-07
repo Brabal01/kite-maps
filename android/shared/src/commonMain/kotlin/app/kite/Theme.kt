@@ -359,7 +359,7 @@ fun AuroraPrimaryButton(
     ) {
         if (icon != null) Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1)
+            Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
                 Text(subtitle, color = Color.White.copy(alpha = 0.88f), fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1)
             }

@@ -4,23 +4,64 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * How far out the driving map sits and how much it tilts, from your speed and the next turn.
- * On a long stretch it pulls back and tilts up so you see far ahead; in the last 300 m before a turn it
- * glides in and flattens so the whole junction and the road you turn onto fill the screen; after the
- * turn it eases back out. Moving faster keeps it further out, so a motorway exit still shows the slip road.
- * Same as the iPhone's NavZoom.
+ * How far out the navigation map sits and how much it tilts, from the mode, your speed and the next turn.
+ * Walking and cycling now use their own continuous profile: a wide context early, then a close view
+ * of the actual junction (about 35 m across on foot), instead of one fixed 300 m frame.
  */
 object NavZoom {
     /** Meters across the screen, and the camera's tilt in degrees. */
     data class View(val across: Double, val pitch: Double)
 
-    /** Where the zoom starts closing in before a turn, and where it is fully in. */
+    /** Where the zoom starts closing in before a turn, and where it is fully in (driving). */
     const val NEAR_START = 300.0
     const val NEAR_END = 60.0
 
-    /** The view for driving at [speed] m/s with the next maneuver [toNext] meters away, or a fixed close view on foot or by bike. */
-    fun view(speed: Double, toNext: Double?, next: ManeuverType?, driving: Boolean): View {
-        if (!driving) return View(300.0, 50.0)
+    /** Walking: context, detail and the distance over which they blend. */
+    const val WALK_CONTEXT = 230.0
+    const val WALK_DETAIL = 34.0
+    const val WALK_FAR = 150.0
+    const val WALK_NEAR = 25.0
+
+    /** Cycling needs more road ahead than walking, but less than a car at speed. */
+    const val BIKE_CONTEXT = 420.0
+    const val BIKE_DETAIL = 70.0
+    const val BIKE_FAR = 230.0
+    const val BIKE_NEAR = 30.0
+
+    private fun smooth(t: Double): Double = t * t * (3 - 2 * t)
+
+    /**
+     * Continuous slow-mode profile. [toNext] is distance along the route to the action turn (not a
+     * straight line). A roundabout opens a little earlier so all its exits fit.
+     */
+    private fun slowView(speed: Double, toNext: Double?, next: ManeuverType?, bike: Boolean): View {
+        val s = max(0.0, speed)
+        val far = if (bike) BIKE_FAR else WALK_FAR
+        val near = if (bike) BIKE_NEAR else WALK_NEAR
+        val context = if (bike) BIKE_CONTEXT + min(160.0, max(0.0, s - 4.0) * 12.0)
+            else WALK_CONTEXT + min(20.0, max(0.0, s - 1.2) * 25.0)
+        val detail = if (bike) BIKE_DETAIL else WALK_DETAIL
+        var across = context
+        val turning = next != null && next != ManeuverType.STRAIGHT && next != ManeuverType.ARRIVE &&
+            next != ManeuverType.DEPART && next != ManeuverType.UNKNOWN
+        if (toNext != null && turning) {
+            val d = max(0.0, toNext)
+            // A roundabout gets its approach and exit into the same frame a little earlier.
+            val open = if (next == ManeuverType.ROUNDABOUT) far + 45.0 else far
+            val t = smooth(min(1.0, max(0.0, (d - near) / max(1.0, open - near))))
+            across = detail + (context - detail) * t
+        }
+        return View(across, if (bike) 46.0 else 42.0)
+    }
+
+    /** The view for driving at [speed] m/s with the next maneuver [toNext] meters away. */
+    fun view(speed: Double, toNext: Double?, next: ManeuverType?, driving: Boolean): View =
+        view(speed, toNext, next, if (driving) TravelMode.DRIVE else TravelMode.WALK)
+
+    /** The view for a concrete travel mode, including walking and cycling. */
+    fun view(speed: Double, toNext: Double?, next: ManeuverType?, mode: TravelMode): View {
+        if (mode == TravelMode.WALK) return slowView(speed, toNext, next, bike = false)
+        if (mode == TravelMode.BIKE) return slowView(speed, toNext, next, bike = true)
         val v = max(0.0, speed)
         var across = min(1400.0, max(450.0, 300 + v * 30))
         var pitch = 50.0
@@ -40,8 +81,12 @@ object NavZoom {
                 across = min(1800.0, across * (1 + 0.25 * f))
                 pitch = 50 + 5 * f
             }
-            // Close to a roundabout, the whole of it and its exits fill the view.
-            if (next == ManeuverType.ROUNDABOUT && d < 350) across = min(across, 380.0)
+            // Close to a roundabout, the whole of it and its exits fill the view. Blend the cap in
+            // from 500 m to 340 m so crossing the boundary does not snap the camera.
+            if (next == ManeuverType.ROUNDABOUT && d < 500) {
+                val f = smooth(min(1.0, max(0.0, (500.0 - d) / 160.0)))
+                across = across * (1 - f) + min(across, 380.0) * f
+            }
         }
         return View(across, pitch)
     }

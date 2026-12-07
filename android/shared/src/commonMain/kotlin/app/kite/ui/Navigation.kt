@@ -9,7 +9,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import kotlinx.coroutines.async
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -19,6 +21,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +65,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -129,6 +135,52 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val h = maxHeight
         val w = maxWidth
+        val density = LocalDensity.current
+        val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        val statusInset = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+        val collapsed = 84.dp
+        val expandedBase = minOf(h * 0.58f, 440.dp)
+        val offer = nav.fasterOffer?.takeIf { !nav.arrived }
+        val expandedMax = when {
+            confirmEnd -> minOf(h * 0.50f, 310.dp)
+            offer != null -> minOf(h * 0.64f, 480.dp)
+            nav.arrived -> minOf(h * 0.62f, 380.dp)
+            else -> expandedBase
+        }
+        var expanded by rememberSaveable(nav.route.id) { mutableStateOf(false) }
+        var dragging by remember { mutableStateOf(false) }
+        var dragPx by remember { mutableFloatStateOf(0f) }
+        val collapsedPx = with(density) { collapsed.toPx() }
+        val expandedPx = with(density) { expandedMax.toPx() }
+        val settledPx = if (expanded) expandedPx else collapsedPx
+        val livePx = (settledPx - dragPx).coerceIn(collapsedPx, expandedPx)
+        val animatedPx by animateFloatAsState(
+            if (dragging) livePx else settledPx,
+            if (dragging) spring(stiffness = Spring.StiffnessHigh * 4)
+            else spring(dampingRatio = 0.88f, stiffness = 420f),
+            label = "navsheet",
+        )
+        val sheet = with(density) { animatedPx.toDp() }
+        val panelLift = sheet + navInset + 10.dp
+        // On a short/partly open screen the panel owns the room: the rail keeps one primary control
+        // and the secondary map/voice choices move into the sheet's action grid.
+        val tight = sheet > h * 0.40f
+        val showExpanded = expanded || (dragging && livePx > collapsedPx + 18f)
+        SideEffect {
+            // The camera fit and the Waze card above the bar read the real panel edge, not a guess.
+            model.navPanelHeightDp = (sheet + navInset + 8.dp).value
+        }
+        LaunchedEffect(confirmEnd, offer?.untilMillis) { if (confirmEnd || offer != null) expanded = true }
+        fun dragBy(delta: Float) {
+            dragging = true
+            dragPx = (dragPx - delta).coerceIn(0f, expandedPx - collapsedPx)
+        }
+        fun settleSheet(velocity: Float) {
+            val end = livePx - velocity * 0.18f
+            expanded = end > (collapsedPx + expandedPx) / 2f
+            dragging = false
+            dragPx = 0f
+        }
         AuroraTopVeil(height = 154.dp)
         // Standard Aurora navigation arrow while camera follows (used for driving & walking per spec).
         if (model.glide.carOnScreen) {
@@ -144,8 +196,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             }
         }
         // One column, so however many warnings are up, they push the map buttons down rather than cover them.
-        Column(Modifier.fillMaxSize().systemBarsPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.padding(horizontal = 12.dp).padding(top = 4.dp).animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp).padding(top = 4.dp).animateContentSize()
+                .onSizeChanged { model.navHeaderHeightDp = it.height / density.density + statusInset.value },
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 NovaBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 4.dp))
                 if (nav.arrived) {
                     ArrivedCard(nav.destination.name, if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking() }) else null,
@@ -207,58 +261,190 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (nav.route.mode == TravelMode.DRIVE) {
-                        val limitDrop = nav.limitDropAhead
-                        SpeedBadge(nav.speedMps, nav.speedLimitKmh, limitDrop)
-                    }
+            // The top column ends here. The rail, CTA and sheet are siblings so the panel's real
+            // animated top edge moves them in the same frame, without recreating the map.
+        }
+
+        val sheetDrag = Modifier.draggable(
+            state = rememberDraggableState { dragBy(it) },
+            orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
+            onDragStarted = { dragging = true },
+            onDragStopped = { v -> settleSheet(v) },
+        )
+
+        // Right rail: layers, 3D/2D/north, voice. It rides on the actual sheet edge plus ~10 pt.
+        Column(
+            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp).padding(bottom = panelLift),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            buttonNote?.let { (title, detail) ->
+                Column(Modifier.shadow(6.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(hex(0x0F172A).copy(alpha = 0.95f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Aurora.darkAccent)
+                    Text(detail, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
                 }
-                Spacer(Modifier.weight(1f))
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    buttonNote?.let { (title, detail) ->
-                        Column(Modifier.shadow(6.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp)).background(hex(0x0F172A).copy(alpha = 0.95f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Aurora.darkAccent)
-                            Text(detail, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+            }
+            MapFab(Icons.Outlined.Layers, size = 48.dp) { model.showLayers = true }
+            if (!tight) {
+                // 3D, 2D or north up: one tap each, and the drive carries on.
+                MapLookButton(AppSettings.driveLook, size = 48.dp) {
+                    model.cycleDriveLook()
+                    val look = AppSettings.driveLook
+                    buttonNote = look.title to look.detail
+                }
+                val icon = when (nav.voiceMode) {
+                    VoiceMode.ALL -> Icons.AutoMirrored.Filled.VolumeUp
+                    VoiceMode.ALERTS -> Icons.Filled.Notifications
+                    VoiceMode.OFF -> Icons.AutoMirrored.Filled.VolumeOff
+                }
+                MapFab(icon, tint = if (nav.voiceMode == VoiceMode.ALERTS) Aurora.accent(dark) else null, size = 48.dp,
+                    modifier = Modifier.semantics { contentDescription = "Voice: ${nav.voiceMode.title}" }) {
+                    nav.voiceMode = nav.voiceMode.next
+                    buttonNote = nav.voiceMode.title to nav.voiceMode.detail
+                }
+            }
+        }
+        // Speed is the one left-hand number, kept clear of the panel and the arrow.
+        if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight) {
+            Box(Modifier.align(Alignment.BottomStart).padding(start = 16.dp).padding(bottom = panelLift)) {
+                SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitDropAhead)
+            }
+        }
+        if (!nav.following) {
+            AuroraPrimaryButton(
+                title = if (previewing) "Back to navigation" else "Re-centre",
+                icon = Icons.Filled.NearMe,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = panelLift),
+                height = 48.dp,
+                onClick = { if (previewing) model.endManeuverPreview(true) else model.recenterNav() },
+            )
+        }
+
+        // One bottom sheet for all states. Fully collapsed keeps only a handle and the next action;
+        // ending the trip is inside the expanded sheet, never the result of a downward swipe.
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                .padding(horizontal = 12.dp).padding(bottom = 6.dp),
+        ) {
+            val shape = RoundedCornerShape(28.dp)
+            Column(
+                Modifier.fillMaxWidth().height(sheet)
+                    .shadow(if (dark) 12.dp else 8.dp, shape)
+                    .auroraPanel(shape)
+                    .clip(shape),
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().height(26.dp).then(sheetDrag)
+                        .tap { expanded = !expanded }
+                        .semantics {
+                            contentDescription = if (expanded) "Collapse trip panel" else "Expand trip panel"
+                            customActions = listOf(
+                                CustomAccessibilityAction("Expand") { expanded = true; true },
+                                CustomAccessibilityAction("Collapse") { expanded = false; true },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
+                }
+                Row(
+                    Modifier.fillMaxWidth().height(58.dp).then(sheetDrag)
+                        .tap { expanded = !expanded }.padding(horizontal = 14.dp)
+                        .semantics { contentDescription = if (nav.arrived) "Arrived. Trip details" else "Trip: ${Fmt.duration(nav.progress?.remainingSeconds ?: nav.route.durationSeconds)} remaining" },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val modeIc = when (nav.route.mode) {
+                        TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
+                        TravelMode.BIKE -> Icons.AutoMirrored.Filled.DirectionsBike
+                        TravelMode.DRIVE -> Icons.Filled.DirectionsCar
+                    }
+                    Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (dark) Color(0xFF1A3A63) else Color(0xFFE7F0FF)), contentAlignment = Alignment.Center) {
+                        Icon(modeIc, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
+                    }
+                    if (nav.arrived) {
+                        Text("Arrived", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Aurora.mint(dark), modifier = Modifier.weight(1f))
+                    } else {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(Fmt.duration(nav.progress?.remainingSeconds ?: nav.route.durationSeconds),
+                                fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark), maxLines = 1)
+                            Text(Fmt.distance(nav.progress?.remainingMeters ?: nav.route.distanceMeters),
+                                fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1)
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text("Arrive", fontSize = 11.sp, color = secondaryText, maxLines = 1)
+                            Text(arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).first +
+                                arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).second,
+                                fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
                         }
                     }
-                    MapFab(Icons.Outlined.Layers, size = 48.dp) { model.showLayers = true }
-                    // 3D, 2D or north up: one tap each, and the drive carries on.
-                    MapLookButton(AppSettings.driveLook, size = 48.dp) {
-                        model.cycleDriveLook()
-                        val look = AppSettings.driveLook
-                        buttonNote = look.title to look.detail
-                    }
-                    val icon = when (nav.voiceMode) {
-                        VoiceMode.ALL -> Icons.AutoMirrored.Filled.VolumeUp
-                        VoiceMode.ALERTS -> Icons.Filled.Notifications
-                        VoiceMode.OFF -> Icons.AutoMirrored.Filled.VolumeOff
-                    }
-                    MapFab(icon, tint = if (nav.voiceMode == VoiceMode.ALERTS) Aurora.accent(dark) else null, size = 48.dp,
-                        modifier = Modifier.semantics { contentDescription = "Voice: ${nav.voiceMode.title}" }) {
-                        nav.voiceMode = nav.voiceMode.next
-                        buttonNote = nav.voiceMode.title to nav.voiceMode.detail
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null,
+                            tint = primaryText, modifier = Modifier.size(26.dp))
                     }
                 }
-            }
-            if (!nav.following) {
-                AuroraPrimaryButton(
-                    title = if (previewing) "Back to navigation" else "Re-centre",
-                    icon = Icons.Filled.NearMe,
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                    height = 48.dp,
-                    onClick = { if (previewing) model.endManeuverPreview(true) else model.recenterNav() },
-                )
-            }
-            // A faster way: two big buttons instead of the route just changing under you.
-            // Arriving answers the end-trip question: the trip bar's Done takes over.
-            val offer = nav.fasterOffer?.takeIf { !nav.arrived }
-            AnimatedContent(if (offer != null) 2 else if (confirmEnd && !nav.arrived) 1 else 0, label = "tripbar") { showing ->
-                if (showing == 2) (offer ?: nav.fasterOffer)?.let { FasterRouteCard(it, onKeep = { nav.keepRoute() }, onTake = { nav.takeFaster() }) }
-                else if (showing == 1) EndTripCard(nav.destination.name, onKeep = { confirmEnd = false }, onEnd = { model.endNavigation() })
-                else TripBar(nav, onEnd = { if (nav.arrived) model.endNavigation() else confirmEnd = true }, onSteps = { showSteps = true })
+                if (showExpanded) {
+                    Column(
+                        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp).padding(top = 2.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        when {
+                            confirmEnd && !nav.arrived -> EndTripCard(nav.destination.name,
+                                onKeep = { confirmEnd = false; expanded = false },
+                                onEnd = { model.endNavigation() })
+                            offer != null -> FasterRouteCard(offer,
+                                onKeep = { nav.keepRoute(); expanded = false },
+                                onTake = { nav.takeFaster(); expanded = false })
+                            nav.arrived -> ArrivedCard(nav.destination.name,
+                                if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking() }) else null,
+                                note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
+                                model.endNavigation()
+                            }
+                            else -> {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    TripAction(Icons.AutoMirrored.Filled.List, "Steps") { expanded = false; showSteps = true }
+                                    TripAction(Icons.Filled.ZoomOutMap, "Overview") { expanded = false; model.overviewNav() }
+                                    TripAction(Icons.Filled.Share, "Share ETA") { ctx.share(etaText()) }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    TripAction(Icons.Filled.Search, "Find on route") { showAlong = true }
+                                    TripAction(Icons.Filled.NearMe, "Re-centre") { expanded = false; model.recenterNav() }
+                                    TripAction(if (previewing) Icons.Filled.Visibility else Icons.Filled.MoreHoriz,
+                                        if (previewing) "Follow" else "Preview") {
+                                        if (previewing) model.endManeuverPreview(true) else { expanded = false; model.previewManeuver(1) }
+                                    }
+                                }
+                                if (tight) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        TripAction(Icons.Filled.Layers, AppSettings.driveLook.title) { model.cycleDriveLook() }
+                                        TripAction(
+                                            when (nav.voiceMode) {
+                                                VoiceMode.ALL -> Icons.AutoMirrored.Filled.VolumeUp
+                                                VoiceMode.ALERTS -> Icons.Filled.Notifications
+                                                VoiceMode.OFF -> Icons.AutoMirrored.Filled.VolumeOff
+                                            },
+                                            if (nav.voiceMode == VoiceMode.OFF) "Voice on" else "Mute",
+                                        ) { nav.voiceMode = if (nav.voiceMode == VoiceMode.OFF) VoiceMode.ALL else VoiceMode.OFF }
+                                    }
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape)
+                                        .background(Vela.closed.copy(alpha = if (dark) 0.22f else 0.12f))
+                                        .tap { confirmEnd = true }.padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Filled.Close, null, tint = if (dark) hex(0xFCA5A5) else Vela.closed, modifier = Modifier.size(20.dp))
+                                    Text("End trip", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                        color = if (dark) hex(0xFCA5A5) else Vela.closed)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -371,6 +557,13 @@ private fun Modifier.maneuverSwipe(model: AppModel, nav: Navigator, previewIndex
         )
     }
 
+@Composable
+private fun PreviewAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(Modifier.size(44.dp).clip(CircleShape).tap(onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = primaryText, modifier = Modifier.size(22.dp))
+    }
+}
+
 /**
  * Aurora blue gradient instruction banner (R03, R08, R09):
  * bold white maneuver arrow, instruction/street, distance on right, optional driving-only lane bar, and frosted "Then" bar.
@@ -441,15 +634,16 @@ fun InstructionBanner(model: AppModel, nav: Navigator) {
     ) {
         if (preview && m != null) {
             Row(
-                Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Icon(Icons.Filled.Visibility, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
-                Text("Instruction preview", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text("Instruction preview", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.weight(1f))
-                Text("Next", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark), modifier = Modifier.tap { model.previewManeuver(1) }.padding(6.dp))
-                Text("Recentre", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark), modifier = Modifier.tap { model.recenterPreview() }.padding(6.dp))
-                Text("Back", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark), modifier = Modifier.tap { model.endManeuverPreview(true) }.padding(6.dp))
+                PreviewAction(Icons.Filled.KeyboardArrowLeft, "Previous instruction") { model.previewManeuver(-1) }
+                PreviewAction(Icons.Filled.KeyboardArrowRight, "Next instruction") { model.previewManeuver(1) }
+                PreviewAction(Icons.Filled.MyLocation, "Recentre preview") { model.recenterPreview() }
             }
         }
         // Main vibrant Aurora blue gradient maneuver card
@@ -645,12 +839,17 @@ fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) 
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Faster route · saves ${offer.minutes} min", fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
-            // A countdown, so it's clear how long there is to keep yours.
+            val title = when (offer.kind) {
+                FasterKind.SAME -> "Another route · same speed"
+                FasterKind.APPROX -> "Another route · about the same speed"
+                FasterKind.FASTER -> "Different route · saves ${offer.minutes} min"
+            }
+            Text(title, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 2,
+                softWrap = true, overflow = TextOverflow.Ellipsis)
+            // A countdown, so it's clear how long there is to decide. Expiry never takes it.
             var secs by remember(offer) { mutableStateOf(max(0L, (offer.untilMillis - nowMillis() + 999) / 1000)) }
             LaunchedEffect(offer) { while (secs > 0) { delay(1000); secs = max(0L, (offer.untilMillis - nowMillis() + 999) / 1000) } }
-            Text((offer.via?.let { "via $it · " } ?: "") + (if (secs > 0) "switching in $secs s" else "switching now"), fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            Text((offer.via?.let { "via $it · " } ?: "") + (if (secs > 0) "offer expires in $secs s" else "offer expired"), fontSize = 16.sp, fontWeight = FontWeight.Bold,
                 color = Vela.accentText(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         // What else changes: only shown when something does, so a plain faster way looks as before.
@@ -674,10 +873,10 @@ fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) 
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.weight(1f).height(60.dp).clip(CircleShape).background(Vela.chip(dark)).tap(onKeep), contentAlignment = Alignment.Center) {
-                Text("Keep mine", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text("Stay on route", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, softWrap = false)
             }
             Box(Modifier.weight(1f).height(60.dp).clip(CircleShape).background(Vela.accent(dark)).tap(onTake), contentAlignment = Alignment.Center) {
-                Text("Take it", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark))
+                Text("Use it", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark), maxLines = 1, softWrap = false)
             }
         }
     }
@@ -940,9 +1139,10 @@ fun WazeInfoToast(model: AppModel, info: WazeAlert, aboveTripBar: Boolean = fals
         if (model.wazeInfo?.id == info.id) model.wazeInfo = null
     }
     if (aboveTripBar) {
-        // During guidance: low on the screen, above the trip bar, so the next instruction stays visible.
-        Box(Modifier.fillMaxSize().navigationBarsPadding(), contentAlignment = Alignment.BottomCenter) {
-            Box(Modifier.padding(bottom = 104.dp)) { WazeInfoCard(info) { model.wazeInfo = null } }
+        // During guidance: low on the screen, above the real animated trip sheet, so the next
+        // instruction stays visible and a panel drag never covers the alert.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.padding(bottom = (model.navPanelHeightDp + 12f).dp)) { WazeInfoCard(info) { model.wazeInfo = null } }
         }
     } else {
         Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 64.dp)) { WazeInfoCard(info) { model.wazeInfo = null } }

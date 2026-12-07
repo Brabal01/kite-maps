@@ -198,6 +198,12 @@ class AppModel {
     /** The map view's size in dp, for framing. */
     var mapWidthDp = 400f
     var mapHeightDp = 800f
+    /** Actual navigation sheet height (including the bottom safe area), written by NavigationOverlay. */
+    var navPanelHeightDp by mutableStateOf(96f)
+    /** Actual measured top banner height (including the status bar), for preview camera padding. */
+    var navHeaderHeightDp by mutableStateOf(240f)
+    /** Generation of the last camera fit; an older async fit must not move the map. */
+    private var fitGeneration = 0
     /** Moves the nav arrow and camera every frame between GPS fixes. */
     val glide = NavGlide()
     private var routesRequest = 0
@@ -980,6 +986,7 @@ class AppModel {
     }
 
     fun endManeuverPreview(recenter: Boolean) {
+        fitGeneration++
         clearPreview()
         val n = nav ?: return
         if (recenter) {
@@ -996,12 +1003,18 @@ class AppModel {
 
     /** The user moved the map during a preview: keep their scale on later preview swipes. */
     fun onPreviewGesture() {
-        if (previewIndex != null) previewManual = true
+        if (previewIndex != null) {
+            previewManual = true
+            fitGeneration++
+        }
     }
 
     /** A manual pan/pinch/rotate while planning owns the map until the next explicit planning action. */
     fun onPlanningGesture() {
-        if (nav == null) plannerFitAllowed = false
+        if (nav == null) {
+            plannerFitAllowed = false
+            fitGeneration++
+        }
     }
 
     private fun framePreview(n: Navigator, index: Int) {
@@ -1010,20 +1023,32 @@ class AppModel {
         if (line.size < 2) return
         val cum = Geo.cumulative(line)
         val total = cum.last()
-        val along = m.alongMeters.coerceIn(0.0, total)
-        val reach = when (m.type) {
-            ManeuverType.ROUNDABOUT -> 220.0
-            ManeuverType.ARRIVE -> 120.0
-            else -> 150.0
+        // The provider's alongMeters should be the junction itself. If its location projects onto a
+        // different part of the current geometry (a reroute with the same ends), trust the geometry.
+        val projected = Geo.project(m.location, line, cum)
+        val anchor = (if (projected.offset <= 35.0) projected.along else m.alongMeters).coerceIn(0.0, total)
+        // Roundabout: keep the entry, the circulating part and the requested exit in one frame.
+        val exit = if (m.type == ManeuverType.ROUNDABOUT && m.leavesRoundabout.not()) {
+            n.route.maneuvers.drop(index + 1).firstOrNull { it.leavesRoundabout && it.alongMeters > anchor }
+        } else null
+        val after = when {
+            exit != null -> min(total, exit.alongMeters + 45.0)
+            m.type == ManeuverType.ARRIVE -> min(total, anchor + 120.0)
+            else -> min(total, anchor + 150.0)
         }
-        val piece = Geo.slice(line, max(0.0, along - 90.0), min(total, along + reach), cum)
-        if (piece.size >= 2) frame(piece, bottomFraction = 0.5f, top = 210)
+        val piece = Geo.slice(line, max(0.0, anchor - 90.0), after, cum)
+        if (piece.size >= 2) {
+            // The real header and the animated sheet decide the free map area: no fixed 210/0.5 guess.
+            frame(piece, top = (navHeaderHeightDp + 12f).toInt(),
+                bottom = (navPanelHeightDp + 62f).toInt())
+        }
     }
 
     /** Later preview swipes after a manual pinch/rotate: move to the junction, keep the user's scale. */
     private fun panPreview(n: Navigator, index: Int) {
         val m = map ?: return
         val point = n.route.maneuvers.getOrNull(index)?.location ?: return
+        fitGeneration++
         val now = m.cameraPosition
         MapCam.animate(m, CameraPosition.Builder(now).target(point).padding(0.0, 0.0, 0.0, 0.0).build(), ms = 500)
     }
@@ -1161,7 +1186,7 @@ class AppModel {
         val p = n.progress
         // Further out on long stretches, closer in and flatter just before a turn (see NavZoom).
         // Then the zoom setting (Closer, Normal, Wider) and the 3D, 2D or north-up button.
-        val view = NavZoom.view(f.speed, p?.distanceToNext, n.nextManeuver?.type, n.route.mode == TravelMode.DRIVE)
+        val view = NavZoom.view(f.speed, p?.distanceToNext, n.nextManeuver?.type, n.route.mode)
             .applying(settings.mapZoom, settings.driveLook)
         glide.look = settings.driveLook
         glide.fix(n, f, view.across, view.pitch, jump = !animated)
@@ -1294,20 +1319,27 @@ class AppModel {
         MapCam.animate(m, CameraPosition.Builder().target(p).zoom(15.0).build(), ms = 500)
     }
 
-    fun frame(points: List<LatLng>, bottomFraction: Float = 0.45f, top: Int = 130) {
+    /** Called when the map viewport changes (rotation, window resize, keyboard): stale fits are void. */
+    fun onViewportChanged() {
+        fitGeneration++
+    }
+
+    fun frame(points: List<LatLng>, bottomFraction: Float = 0.45f, top: Int = 130, bottom: Int? = null) {
         val m = map ?: return
         if (points.isEmpty()) return
         // Showing a place or a route: stop following, or the next fix would pull the map away.
         browseFollowing = false
         if (nav == null) browseLook = MapLook.NORTH
+        val generation = ++fitGeneration
         if (points.size == 1) {
             MapCam.animate(m, CameraPosition.Builder().target(points[0]).zoom(MapCam.zoomFor(1200.0, points[0].lat, mapWidthDp))
                 .tilt(0.0).bearing(0.0).build(), ms = 300)
             return
         }
         val b = LatLngBounds.Builder().apply { points.forEach { include(it) } }.build()
-        MapCam.fit(m, scope, b, intArrayOf(40, top, 40, (mapHeightDp * bottomFraction + 20).toInt()), ms = 600,
-            widthDp = mapWidthDp, heightDp = mapHeightDp)
+        val bottomPad = bottom ?: (mapHeightDp * bottomFraction + 20).toInt()
+        MapCam.fit(m, scope, b, intArrayOf(40, top, 40, bottomPad), ms = 600,
+            widthDp = mapWidthDp, heightDp = mapHeightDp, valid = { generation == fitGeneration && nav?.following != true })
     }
 
     companion object {

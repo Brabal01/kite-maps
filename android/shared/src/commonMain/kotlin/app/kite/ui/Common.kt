@@ -138,6 +138,7 @@ fun BottomSheet(
             .height(with(density) { current.toDp() })
             .shadow(if (dark) 18.dp else 14.dp, shape)
             .auroraPanel(shape)
+            .navigationBarsPadding()
             .nestedScroll(connection)
     ) {
         Column(

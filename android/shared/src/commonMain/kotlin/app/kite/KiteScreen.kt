@@ -140,6 +140,8 @@ fun KiteScreen(model: AppModel = Kite.model) {
         model.mapWidthDp = maxWidth.value
         model.mapHeightDp = maxHeight.value
         model.glide.heightDp = maxHeight.value
+        model.glide.widthDp = maxWidth.value
+        LaunchedEffect(maxWidth.value, maxHeight.value) { model.onViewportChanged() }
         if (useAppleMaps) {
             AppleMapView(model, Modifier.fillMaxSize())
         } else {

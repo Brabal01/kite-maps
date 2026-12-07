@@ -24,7 +24,7 @@ object MapCam {
     }
 
     fun fit(m: MapHandle, scope: CoroutineScope, b: LatLngBounds, padding: IntArray, ms: Int = 600,
-            widthDp: Float = 400f, heightDp: Float = 800f) {
+            widthDp: Float = 400f, heightDp: Float = 800f, valid: () -> Boolean = { true }) {
         // A route crossing the antimeridian: use the short arc instead of the 358° min/max box.
         val span = b.longitudeEast - b.longitudeWest
         if (span > 180.0) {
@@ -35,12 +35,15 @@ object MapCam {
             val zx = zoomFor(shortSpan * 111_320.0 * kotlin.math.cos(midLat * kotlin.math.PI / 180), midLat, w)
             val zy = zoomFor((b.latitudeNorth - b.latitudeSouth) * 111_320.0, midLat, h)
             val center = LatLng(midLat, Geo.norm(b.longitudeWest - shortSpan / 2))
+            if (!valid()) return
             m.animateCamera(CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder().target(center).zoom(max(1.0, min(zx, zy) - 0.35)).tilt(0.0).bearing(0.0).build()), ms)
             return
         }
         scope.launch {
             val pos = m.cameraFor(b, padding) ?: return@launch
+            // A newer swipe, reroute, rotation or user gesture owns the map now.
+            if (!valid()) return@launch
             val z = min(pos.zoom, 17.5)
             m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(pos).zoom(z).tilt(0.0).bearing(0.0).padding(0.0, 0.0, 0.0, 0.0).build()), ms)
         }
