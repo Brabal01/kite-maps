@@ -14,8 +14,12 @@ actual object GpsHardware {
 
     private val delegate = object : NSObject(), CLLocationManagerDelegateProtocol {
         override fun locationManager(manager: CLLocationManager, didUpdateLocations: List<*>) {
-            for (l in didUpdateLocations) (l as? CLLocation)?.let { loc ->
-                if (loc.horizontalAccuracy < 0) return@let
+            // Core Location may deliver a batch (cold start, wake from standby). Measurements carry
+            // their own timestamps: apply oldest first so the newest remains the session's last fix.
+            val batch = didUpdateLocations.mapNotNull { it as? CLLocation }.sortedBy { it.timestamp.timeIntervalSince1970 }
+            for (loc in batch) {
+                if (loc.horizontalAccuracy < 0) continue
+                if (!CLLocationCoordinate2DIsValid(loc.coordinate)) continue
                 onFix?.invoke(fix(loc), loc.horizontalAccuracy <= 100)
             }
         }
@@ -36,13 +40,14 @@ actual object GpsHardware {
     }
 
     private fun fix(loc: CLLocation): Fix {
-        // The fix's age by the clock, turned into the phone's running timer.
-        val ageMs = (-loc.timestamp.timeIntervalSinceNow * 1000).toLong()
+        // The fix's age by the clock, turned into the phone's running timer. A timestamp slightly
+        // in the future (clock skew) means "now", never a negative age that looks infinitely old.
+        val ageMs = maxOf(0L, (-loc.timestamp.timeIntervalSinceNow * 1000).toLong())
         val speed = if (loc.speed >= 0) loc.speed else -1.0
         // A heading the phone itself rates as rough (45° or worse) isn't used: it can look like driving the wrong way.
         val course = if (loc.course >= 0 && loc.speed > 0.5 && (loc.courseAccuracy < 0 || loc.courseAccuracy < 45)) loc.course else -1.0
         return Fix(loc.coordinate.useContents { latitude }, loc.coordinate.useContents { longitude }, loc.horizontalAccuracy,
-            speed, course, loc.altitude, (loc.timestamp.timeIntervalSince1970 * 1000).toLong(), elapsedRealtime() - maxOf(0L, ageMs))
+            speed, course, loc.altitude, (loc.timestamp.timeIntervalSince1970 * 1000).toLong(), elapsedRealtime() - ageMs)
     }
 
     actual fun access(onChange: () -> Unit): LocationAccess {

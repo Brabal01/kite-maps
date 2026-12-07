@@ -253,6 +253,12 @@ class KiteMap(private val model: AppModel) {
         val m = map ?: return
         if (!styleReady) return
         if (movedToUser) return
+        // An explicit "centre on me" (pending or just applied) owns the camera: the default
+        // first-fix zoom must not overwrite it a frame later.
+        if (model.recenterPending || elapsedRealtime() - model.lastCameraIntentAt < 10_000L) {
+            movedToUser = true
+            return
+        }
         movedToUser = true
         if (model.results.isNotEmpty() || model.selected != null || model.directions != null) return
         m.moveCamera(CameraUpdateFactory.newLatLngZoom(f.coord, 15.0))

@@ -1,0 +1,194 @@
+package app.kite.core
+
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+
+/** One accepted GPS fix as the puck needs it, already matched to the active route. */
+data class PuckFix(
+    val lat: Double,
+    val lng: Double,
+    val accuracyMeters: Double,
+    /** 0 when the phone reports no reliable speed. */
+    val speedMps: Double,
+    /** Compass course in degrees, or -1 when unknown. */
+    val courseDeg: Double,
+    /** Age of the measurement when it reached the app. */
+    val ageSeconds: Double,
+    /** Meters along the active route, when the fix matched it. */
+    val alongMeters: Double?,
+    val offRoute: Boolean,
+    val offsetMeters: Double,
+    val routeBearingDeg: Double,
+) {
+    val coord: LatLng get() = LatLng(lat, lng)
+    val onRoute: Boolean get() = alongMeters != null && !offRoute && offsetMeters < 40.0
+}
+
+/** What both renderers draw for one instant: one coordinate and one bearing, never two guesses. */
+data class PuckFrame(
+    val coord: LatLng,
+    val bearing: Double,
+    /** Meters along the route while snapped; null when the honest position is drawn. */
+    val alongMeters: Double?,
+    /** The short forward roll used for this frame, before the camera is moved. */
+    val aheadMeters: Double,
+)
+
+/**
+ * Deterministic puck motion shared by both renderers.
+ *
+ * The tracker owns the raw fix -> route snap -> displayed coordinate chain. The renderer only
+ * consumes [PuckFrame.coord]; the camera uses the same value, so Apple and MapLibre cannot draw
+ * two different points from one fix.
+ */
+class PuckMotion {
+    private var line: List<LatLng> = emptyList()
+    private var cum = DoubleArray(1)
+    private var lineRevision = 0L
+
+    private var fixAt = 0.0
+    private var fixAlong = 0.0
+    private var fixCoord = LatLng(0.0, 0.0)
+    private var fixBearing = 0.0
+    private var fixSpeed = 0.0
+    private var fixCourse = -1.0
+    private var fixAccuracy = 0.0
+    private var fixAgeAtPush = 0.0
+    private var onRoute = false
+    private var hasFix = false
+    /** The newest sample came too late to be a live position: no prediction and no interpolation. */
+    private var stale = false
+
+    private var shownAlong: Double? = null
+    private var shownCoord: LatLng? = null
+    private var shownBearing = 0.0
+
+    val displayedCoord: LatLng? get() = shownCoord
+    val displayedAlong: Double? get() = shownAlong
+    val displayedBearing: Double get() = shownBearing
+
+    /**
+     * A fix arrived. The route can change under it (reroute, accepted alternative); then the old
+     * cumulative table is never reused even when endpoints and point count happen to match.
+     */
+    fun push(
+        polyline: List<LatLng>,
+        fix: PuckFix,
+        mode: TravelMode,
+        nowSeconds: Double,
+        jump: Boolean,
+    ): PuckFrame {
+        val revision = Geo.revision(polyline)
+        val changed = polyline.size != line.size ||
+            polyline.firstOrNull() != line.firstOrNull() ||
+            polyline.lastOrNull() != line.lastOrNull() ||
+            revision != lineRevision
+        if (changed) {
+            line = polyline
+            lineRevision = revision
+            cum = Geo.cumulative(polyline)
+            // The old along-distance belongs to the old road. A fresh fix snaps immediately below;
+            // a stale one is ignored, but must not bring the old branch back through interpolation.
+            if (shownCoord != null) shownAlong = null
+        }
+        // A cached/old measurement can still be the first thing to show, but it must never pull an
+        // already displayed puck forward: the user may be standing still while the phone catches up.
+        val first = shownCoord == null
+        val late = fix.ageSeconds > 1.5
+        if (late && !first) {
+            stale = true
+            return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
+        }
+        stale = late
+        fixAt = nowSeconds
+        fixAlong = fix.alongMeters ?: 0.0
+        fixCoord = fix.coord
+        fixSpeed = if (fix.speedMps > 0.5) fix.speedMps else 0.0
+        fixCourse = if (fix.courseDeg >= 0 && fix.speedMps > 2.0) fix.courseDeg else -1.0
+        fixAccuracy = fix.accuracyMeters
+        fixAgeAtPush = fix.ageSeconds
+        onRoute = fix.onRoute && line.size >= 2
+        hasFix = true
+        fixBearing = if (fixCourse >= 0) fixCourse else if (onRoute) fix.routeBearingDeg else shownBearing
+        if (jump || changed || shownCoord == null) {
+            shownAlong = if (onRoute) fixAlong else null
+            shownCoord = if (onRoute) Geo.point(line, fixAlong, cum) else fixCoord
+            shownBearing = fixBearing
+            return advance(nowSeconds, 0.0, mode)
+        }
+        // A normal fix only updates the target; the next frame eases onto it, exactly as NavGlide does.
+        return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
+    }
+
+    /** Advance the displayed puck by [dtSeconds] without a new fix. */
+    fun advance(nowSeconds: Double, dtSeconds: Double, mode: TravelMode): PuckFrame {
+        if (!hasFix || shownCoord == null) {
+            return PuckFrame(shownCoord ?: LatLng(0.0, 0.0), shownBearing, shownAlong, 0.0)
+        }
+        if (stale) {
+            // The newest sample is older than the prediction window: keep the last honest point.
+            return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
+        }
+        val fixAge = fixAgeAtPush + max(0.0, nowSeconds - fixAt)
+        val predictable = fixAge <= 1.5 && fixAccuracy <= 35.0 &&
+            (fixCourse >= 0 || mode != TravelMode.WALK)
+        val ahead = if (predictable) fixSpeed * min(1.2, max(0.0, nowSeconds - fixAt)) else 0.0
+        val k = if (dtSeconds == 0.0) 1.0 else 1 - exp(-dtSeconds / 0.35)
+
+        val coordNow: LatLng
+        var bearingTarget = fixBearing
+        if (onRoute && line.size >= 2) {
+            val want = min(fixAlong + ahead, cum.last())
+            var along = shownAlong ?: want
+            if (abs(want - along) > 150) along = want
+            // A walker standing at a light has GPS jitter of a few metres. Do not creep along the
+            // road for it: the puck may only slide when the displacement is larger than the noise.
+            val holdStill = fixSpeed <= 0.5 && abs(want - along) <= max(2.0, fixAccuracy * 0.5)
+            val next = if (holdStill) along else along + (want - along) * k
+            along = if (next < along && along - want < 15) along else next
+            shownAlong = along
+            coordNow = Geo.point(line, along, cum)
+            bearingTarget = roadBearing(along)
+        } else {
+            shownAlong = null
+            var want = fixCoord
+            if (fixCourse >= 0) want = Geo.destination(fixCoord, fixCourse, ahead)
+            val from = shownCoord ?: want
+            coordNow = when {
+                from.distanceTo(want) > 200 -> want
+                fixSpeed <= 0.5 && from.distanceTo(want) <= max(2.0, fixAccuracy * 0.5) -> from
+                else -> LatLng(from.lat + (want.lat - from.lat) * k, from.lng + (want.lng - from.lng) * k)
+            }
+        }
+        shownCoord = coordNow
+        val turn = Geo.signedGap(shownBearing, bearingTarget)
+        shownBearing = Geo.norm(shownBearing + turn * (if (dtSeconds == 0.0) 1.0 else 1 - exp(-dtSeconds / 0.4)))
+        return PuckFrame(coordNow, shownBearing, if (onRoute) shownAlong else null, ahead)
+    }
+
+    fun clear() {
+        line = emptyList()
+        cum = DoubleArray(1)
+        lineRevision = 0L
+        hasFix = false
+        onRoute = false
+        shownAlong = null
+        shownCoord = null
+        shownBearing = 0.0
+        fixBearing = 0.0
+        fixCourse = -1.0
+        fixSpeed = 0.0
+        fixAccuracy = 0.0
+        fixAgeAtPush = 0.0
+        stale = false
+    }
+
+    private fun roadBearing(along: Double): Double {
+        if (line.size < 2) return shownBearing
+        val a = Geo.point(line, max(0.0, along - 5.0), cum)
+        val b = Geo.point(line, along + 15.0, cum)
+        return if (a == b) shownBearing else Geo.bearing(a, b)
+    }
+}

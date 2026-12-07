@@ -66,6 +66,7 @@ private class RouteGeometry(val routeId: String, val count: Int, val cum: Double
 
 private var geometryCache: RouteGeometry? = null
 private var lastFeedLog: String? = null
+private var lastRouteLog: String? = null
 
 private fun inside(b: LatLngBounds?, p: LatLng, margin: Double = 0.08): Boolean {
     if (b == null) return true
@@ -76,9 +77,10 @@ private fun inside(b: LatLngBounds?, p: LatLng, margin: Double = 0.08): Boolean 
 }
 
 private fun geometryFor(route: Route): RouteGeometry {
+    val revision = Geo.revision(route.polyline)
     val cached = geometryCache
-    if (cached != null && cached.routeId == route.id && cached.count == route.polyline.size) return cached
-    val g = RouteGeometry(route.id, route.polyline.size, Geo.cumulative(route.polyline), Geo.revision(route.polyline))
+    if (cached != null && cached.routeId == route.id && cached.count == route.polyline.size && cached.hash == revision) return cached
+    val g = RouteGeometry(route.id, route.polyline.size, Geo.cumulative(route.polyline), revision)
     geometryCache = g
     return g
 }
@@ -457,6 +459,15 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             lastFeedLog = signature
             klog("KiteFeed", "apple viewport zoom=${fmt("%.1f", cameraZoom)} cameras=${camPins.size} " +
                 "waze=${wazePins.size} ids=${(camPins.take(2) + wazePins.take(2)).joinToString(",") { it.id }}")
+        }
+        // The route overlay's existence and revision, not its coordinates: this is the first place
+        // to look when the Apple map shows a plan/navigation with no blue line.
+        val active = polylines.firstOrNull { it.id.startsWith("route-main-") }
+        val routeSig = "${polylines.size}/${active?.coords?.size ?: 0}/${active?.revision ?: 0L}/${navigating}"
+        if (routeSig != lastRouteLog) {
+            lastRouteLog = routeSig
+            klog("KiteRoute", "apple lines=${polylines.size} active=${active != null} " +
+                "points=${active?.coords?.size ?: 0} revision=${active?.revision ?: 0L} navigating=$navigating")
         }
     }
     return MapRenderSnapshot(

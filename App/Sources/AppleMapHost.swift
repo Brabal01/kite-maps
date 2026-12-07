@@ -70,6 +70,9 @@ private final class AuroraPolylineRenderer: MKPolylineRenderer {
         // MKOverlayRenderer works in map points; dividing by zoomScale gives a constant 1 pt edge
         // per side at every zoom. The core is drawn once, by super.draw below.
         let casingWidth = poly.lineWidth + 2.0
+        // MKOverlayPathRenderer's path can be nil before the first super.draw. Build it explicitly
+        // for the casing so a first snapshot / style refresh cannot silently drop the edge.
+        if path == nil { createPath() }
         context.saveGState()
         context.setLineCap(.round)
         context.setLineJoin(.round)
@@ -90,6 +93,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var lastSatellite: Bool?
     private var lastTraffic: Bool?
     private var lastApplePoi: Bool?
+    private var lastNavigating: Bool?
+    private var lastSnapshot: MapRenderSnapshot?
+    /** MapKit may drop overlays/annotations after a preferredConfiguration change; re-assert once. */
+    private var overlayReassert: DispatchWorkItem?
+    private var lastOverlayDebug = ""
     private var userAnnotation: AuroraAnnotation?
     private var navPuckAnnotation: AuroraAnnotation?
     /** Overlays by stable id; only changed revisions are replaced, so a GPS tick never wipes the route. */
@@ -140,11 +148,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         measure.delegate = self
         mapView.addGestureRecognizer(measure)
 
-        applyMapConfiguration(dark: true, satellite: false, traffic: true, applePoi: true)
+        applyMapConfiguration(dark: true, satellite: false, traffic: true, applePoi: true, navigating: false)
     }
 
     func destroy() {
         idleWork?.cancel()
+        overlayReassert?.cancel()
         mapView.delegate = nil
         mapView.removeOverlays(mapView.overlays)
         mapView.removeAnnotations(mapView.annotations)
@@ -167,21 +176,32 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     private func applySnapshotOnMain(_ snapshot: MapRenderSnapshot) {
-        applyMapConfiguration(dark: snapshot.dark, satellite: snapshot.satellite, traffic: snapshot.showTraffic, applePoi: snapshot.showApplePoi)
+        lastSnapshot = snapshot
+        applyMapConfiguration(
+            dark: snapshot.dark,
+            satellite: snapshot.satellite,
+            traffic: snapshot.showTraffic,
+            applePoi: snapshot.showApplePoi,
+            navigating: snapshot.navigating
+        )
         updateUserLocation(snapshot)
         updatePolylines(snapshot.polylines)
         updatePins(snapshot.pins)
+        debugOverlays(snapshot)
     }
 
-    private func applyMapConfiguration(dark: Bool, satellite: Bool, traffic: Bool, applePoi: Bool) {
-        if lastDark == dark && lastSatellite == satellite && lastTraffic == traffic && lastApplePoi == applePoi { return }
+    private func applyMapConfiguration(dark: Bool, satellite: Bool, traffic: Bool, applePoi: Bool, navigating: Bool) {
+        if lastDark == dark && lastSatellite == satellite && lastTraffic == traffic &&
+            lastApplePoi == applePoi && lastNavigating == navigating { return }
         lastDark = dark
         lastSatellite = satellite
         lastTraffic = traffic
         lastApplePoi = applePoi
+        lastNavigating = navigating
 
-        // A configuration change can drop the overlay renderers. Rebuild them with the next snapshot
-        // instead of trusting a renderer that may no longer be attached.
+        // A configuration change can drop the overlay renderers (and, on some iOS versions, the
+        // annotations too). Rebuild with the next snapshot and re-assert once after MapKit swaps
+        // the configuration, instead of trusting objects that may no longer be attached.
         if !renderedPolylines.isEmpty {
             mapView.removeOverlays(renderedPolylines.values.map { $0 as MKOverlay })
             renderedPolylines.removeAll()
@@ -190,17 +210,51 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
         mapView.overrideUserInterfaceStyle = dark ? .dark : .light
         let filter: MKPointOfInterestFilter = applePoi ? .includingAll : .excludingAll
+        // Navigation stays flat: a realistic city with 3D buildings can hide a street-level route
+        // and the puck behind extruded geometry. Browse keeps terrain.
         if satellite {
-            let cfg = MKHybridMapConfiguration(elevationStyle: .realistic)
+            let cfg = MKHybridMapConfiguration(elevationStyle: navigating ? .flat : .realistic)
             cfg.showsTraffic = traffic
             cfg.pointOfInterestFilter = filter
             mapView.preferredConfiguration = cfg
         } else {
-            let cfg = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: .default)
+            let cfg = MKStandardMapConfiguration(elevationStyle: navigating ? .flat : .realistic, emphasisStyle: .default)
             cfg.showsTraffic = traffic
             cfg.pointOfInterestFilter = filter
             mapView.preferredConfiguration = cfg
         }
+        scheduleOverlayReassert()
+    }
+
+    private func scheduleOverlayReassert() {
+        overlayReassert?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let snapshot = self.lastSnapshot else { return }
+            self.updateUserLocation(snapshot)
+            self.updatePolylines(snapshot.polylines)
+            self.updatePins(snapshot.pins)
+            if let puck = self.navPuckAnnotation,
+               !self.mapView.annotations.contains(where: { ($0 as AnyObject) === puck }) {
+                self.mapView.addAnnotation(puck)
+            }
+        }
+        overlayReassert = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    /** Counts and overlay existence only: no coordinates in the debug log. */
+    private func debugOverlays(_ snapshot: MapRenderSnapshot) {
+        #if DEBUG
+        let active = snapshot.polylines.first { $0.id.hasPrefix("route-main-") }
+        let signature = "\(snapshot.polylines.count)/\(active?.coords.count ?? 0)/\(snapshot.navigating)/\(snapshot.polylines.count)"
+        if signature != lastOverlayDebug {
+            lastOverlayDebug = signature
+            NSLog("KiteApple lines=\(snapshot.polylines.count) active=\(active != nil) " +
+                  "points=\(active?.coords.count ?? 0) overlays=\(mapView.overlays.count) " +
+                  "annotations=\(mapView.annotations.count) pitch=\(Int(mapView.camera.pitch)) " +
+                  "distance=\(Int(mapView.camera.centerCoordinateDistance))")
+        }
+        #endif
     }
 
     private func updateUserLocation(_ snapshot: MapRenderSnapshot) {
@@ -217,6 +271,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             existing.bearing = snapshot.hasUserHeading ? snapshot.userHeading : -1.0
             if let v = mapView.view(for: existing) {
                 v.image = makeUserDotImage(heading: existing.bearing)
+            }
+            if !mapView.annotations.contains(where: { ($0 as AnyObject) === existing }) {
+                mapView.addAnnotation(existing)
             }
         } else {
             let ann = AuroraAnnotation(
@@ -275,7 +332,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             renderedPolylineStyle[item.id] = styleKey
             // Added in snapshot order (alternatives, driven part, active route, traffic), so the
             // active route keeps a higher presentation priority than the grey ones.
-            mapView.addOverlay(poly, level: .aboveRoads)
+            mapView.addOverlay(poly, level: .aboveLabels)
         }
 
         let stale = renderedPolylines.keys.filter { !present.contains($0) }
@@ -356,7 +413,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         onMain { [weak self] in self?.measureMode = active }
     }
 
-    func setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Bool) {        onMain { [weak self] in
+    func setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Bool) {
+        onMain { [weak self] in
             guard let self else { return }
             if !visible {
                 if let existing = self.navPuckAnnotation {
@@ -371,6 +429,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 existing.bearing = bearing
                 if let v = self.mapView.view(for: existing) {
                     v.transform = CGAffineTransform(rotationAngle: CGFloat((bearing - self.mapView.camera.heading) * .pi / 180.0))
+                }
+                // A configuration/style swap may have detached the annotation while the reference
+                // survived: put the one native puck back instead of silently drawing nothing.
+                if !self.mapView.annotations.contains(where: { ($0 as AnyObject) === existing }) {
+                    self.mapView.addAnnotation(existing)
                 }
             } else {
                 let ann = AuroraAnnotation(
@@ -391,41 +454,38 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     // MARK: - Camera Control
 
+    private func viewSize() -> (width: Double, height: Double) {
+        let w = Double(mapView.bounds.width)
+        let h = Double(mapView.bounds.height)
+        return (w > 1.0 ? w : 390.0, h > 1.0 ? h : 844.0)
+    }
+
     private func distanceForZoom(_ zoom: Double, lat: Double) -> CLLocationDistance {
-        let widthPt = max(Double(mapView.bounds.width), 375.0)
-        let cosLat = max(cos(lat * .pi / 180.0), 0.15)
-        let metersAcross = 40_075_016.686 * cosLat * widthPt / (512.0 * pow(2.0, min(max(zoom, 1.0), 20.0)))
-        return max(metersAcross * 1.45, 60.0)
+        let size = viewSize()
+        // One source of truth with the JVM regression test: MapKit's 30° vertical aperture and the
+        // real aspect ratio, not a flat MapLibre pixel guess. The old 1.45 factor made Apple maps
+        // roughly 2.8x closer than the requested metre width.
+        return AppleCameraMath.shared.distanceForZoom(
+            zoom: zoom, lat: lat, widthPt: size.width, heightPt: size.height
+        )
     }
 
     private func zoomForDistance(_ distance: CLLocationDistance, lat: Double) -> Double {
-        let widthPt = max(Double(mapView.bounds.width), 375.0)
-        let cosLat = max(cos(lat * .pi / 180.0), 0.15)
-        let metersAcross = max(distance / 1.45, 20.0)
-        let z = log2(40_075_016.686 * cosLat * widthPt / (512.0 * metersAcross))
-        return min(max(z, 1.0), 20.0)
+        let size = viewSize()
+        return AppleCameraMath.shared.zoomForDistance(
+            distance: distance, lat: lat, widthPt: size.width, heightPt: size.height
+        )
     }
 
     private func adjustedCenter(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double = 0.0, topPad: Double, bottomPad: Double) -> CLLocationCoordinate2D {
-        let netShiftPt = (topPad - bottomPad) * 0.5
-        if abs(netShiftPt) < 1.0 {
-            return CLLocationCoordinate2D(latitude: lat, longitude: lng)
-        }
-        // A pitched view compresses ground distance vertically. Move the target by the screen
-        // offset divided by cos(pitch): MapKit's pitch is measured from straight down, so 0° is
-        // the flat 1:1 view and 60° compresses the ground to 0.5. Keep it continuous at 0°.
-        let clampedTilt = min(max(tilt, 0.0), 65.0)
-        let projection = max(0.35, cos(clampedTilt * .pi / 180.0))
-        // Shift camera target along the current heading so the user's anchor sits lower/higher on screen.
-        let metersPerPt = (40_075_016.686 * max(cos(lat * .pi / 180.0), 0.15)) / (512.0 * pow(2.0, min(max(zoom, 1.0), 20.0)))
-        let shiftMeters = (netShiftPt / projection) * metersPerPt
-        let rad = bearing * .pi / 180.0
-        let dLat = (shiftMeters * cos(rad)) / 111_320.0
-        let dLng = (shiftMeters * sin(rad)) / (111_320.0 * max(cos(lat * .pi / 180.0), 0.15))
-        return CLLocationCoordinate2D(
-            latitude: min(max(lat + dLat, -85.0), 85.0),
-            longitude: lng + dLng
+        let size = viewSize()
+        // Padding moves the geographic point to the middle of the free viewport. The exact
+        // perspective solve lives in core, shared with the deterministic follow-camera test.
+        let target = AppleCameraMath.shared.adjustedCenter(
+            lat: lat, lng: lng, zoom: zoom, bearing: bearing, pitch: tilt,
+            topPad: topPad, bottomPad: bottomPad, widthPt: size.width, heightPt: size.height
         )
+        return CLLocationCoordinate2D(latitude: target.lat, longitude: target.lng)
     }
 
     private func makeCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double) -> MKMapCamera {
@@ -487,15 +547,16 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             )
             if fitted.size.width.isFinite && fitted.size.height.isFinite && fitted.size.width > 0 && fitted.size.height > 0 {
                 let center = MKCoordinateRegion(fitted).center
-                let widthPt = max(Double(width), 1.0)
-                let cosLat = max(cos(center.latitude * .pi / 180.0), 0.15)
+                let size = viewSize()
                 let metersWide = max(fitted.size.width * MKMetersPerMapPointAtLatitude(center.latitude), 1.0)
                 // Same definition as getCameraPosition(): meters across the real view width.
-                let z = log2(40_075_016.686 * cosLat * widthPt / (512.0 * metersWide))
+                let z = AppleCameraMath.shared.zoomForWidth(
+                    metersAcross: metersWide, lat: center.latitude, widthPt: size.width
+                )
                 return AppleCameraState(
                     lat: center.latitude,
                     lng: center.longitude,
-                    zoom: min(max(z, 1.0), 20.0),
+                    zoom: z,
                     bearing: 0.0,
                     tilt: 0.0
                 )
@@ -529,17 +590,20 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         return AppleCameraState(lat: shifted.latitude, lng: shifted.longitude, zoom: max(zoom, 2.0), bearing: 0.0, tilt: 0.0)
     }
 
+    func isReady() -> Bool {
+        // The native view must be in a window and have a real size; a created-but-hidden
+        // MKMapView with 0x0 bounds must not consume a pending recenter intent.
+        mapView.window != nil && mapView.bounds.width > 1 && mapView.bounds.height > 1
+    }
+
     func getCameraPosition() -> AppleCameraState {
         let cam = mapView.camera
         let c = cam.centerCoordinate
-        // Report the same "meters across the view" zoom MapLibre uses. centerCoordinateDistance
-        // changes with pitch and would shift the radar threshold between renderers.
-        let b = mapView.region
-        let widthPt = max(Double(mapView.bounds.width), 1.0)
-        let cosLat = max(cos(c.latitude * .pi / 180.0), 0.15)
-        let metersAcross = max(abs(b.span.longitudeDelta) * 111_320.0 * cosLat, 1.0)
-        let z = log2(40_075_016.686 * cosLat * widthPt / (512.0 * metersAcross))
-        return AppleCameraState(lat: c.latitude, lng: c.longitude, zoom: min(max(z, 1.0), 20.0), bearing: cam.heading, tilt: Double(cam.pitch))
+        // Report MapLibre's "meters across the view" zoom from MapKit's real camera distance. Using
+        // the visible region was pitch-dependent: a tilted view reports a big bounding span, which
+        // shifted radar thresholds and made the zoom feed back inconsistently.
+        let z = zoomForDistance(cam.centerCoordinateDistance, lat: c.latitude)
+        return AppleCameraState(lat: c.latitude, lng: c.longitude, zoom: z, bearing: cam.heading, tilt: Double(cam.pitch))
     }
 
     func getVisibleBounds() -> AppleBoundsState? {

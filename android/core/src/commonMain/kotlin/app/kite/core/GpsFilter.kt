@@ -23,6 +23,9 @@ object GpsFilter {
         if (!next.lat.isFinite() || !next.lng.isFinite() || !next.accuracy.isFinite()) return false
         if (prev == null || !prev.lat.isFinite() || !prev.lng.isFinite()) return true
         val dtMs = next.elapsedMs - prev.elapsedMs
+        // A measurement older than the accepted one is not new state. Small negative gaps are clock
+        // jitter; a clearly older batch (cold-start cache) must never move the puck backwards.
+        if (dtMs < -5_000L) return false
         if (dtMs < 0L) return true
         val dt = dtMs / 1000.0
         val meters = LatLng(prev.lat, prev.lng).distanceTo(LatLng(next.lat, next.lng))

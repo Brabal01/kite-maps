@@ -40,4 +40,10 @@ class GpsFilterTests {
         assertFalse(at(0.0001, accuracy = 30.0, fromGps = false))
         assertTrue(at(0.0001, accuracy = 30.0, ms = 12_000L, fromGps = false))
     }
+
+    @Test fun anOlderMeasurementNeverMovesBackwards() {
+        assertFalse(GpsFilter.accept(GpsSample(49.5900, 17.2500, 8.0, 20_000L), GpsSample(49.5899, 17.2500, 8.0, 10_000L), true))
+        // A sub-5 s clock jitter is still a live measurement, not a cold-start cache.
+        assertTrue(GpsFilter.accept(GpsSample(49.5900, 17.2500, 8.0, 20_000L), GpsSample(49.5900, 17.2500, 8.0, 18_000L), true))
+    }
 }

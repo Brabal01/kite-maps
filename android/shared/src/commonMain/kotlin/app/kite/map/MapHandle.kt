@@ -89,6 +89,8 @@ interface MapHandle {
     val visibleBounds: LatLngBounds?
     /** True when the renderer draws the navigation puck itself at the real projected coordinate. */
     val drawsOwnNavPuck: Boolean get() = false
+    /** True only when the native map is laid out and visible enough to apply a camera command. */
+    val isReady: Boolean get() = true
 
     fun moveCamera(change: CameraChange)
     fun animateCamera(change: CameraChange, ms: Int = 300)

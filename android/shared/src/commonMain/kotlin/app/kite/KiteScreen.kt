@@ -27,6 +27,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.withTimeoutOrNull
@@ -143,9 +144,9 @@ fun KiteScreen(model: AppModel = Kite.model) {
         model.glide.widthDp = maxWidth.value
         LaunchedEffect(maxWidth.value, maxHeight.value) { model.onViewportChanged() }
         if (useAppleMaps) {
-            AppleMapView(model, Modifier.fillMaxSize())
+            AppleMapView(model, Modifier.fillMaxSize().onSizeChanged { model.onMapLaidOut(it.width, it.height) })
         } else {
-            KiteMapView(model, kiteMap, Modifier.fillMaxSize())
+            KiteMapView(model, kiteMap, Modifier.fillMaxSize().onSizeChanged { model.onMapLaidOut(it.width, it.height) })
         }
         // Satellite: a soft band at the very top, so the phone's clock and battery stay readable over
         // bright fields. Dark behind white icons, light behind dark ones.

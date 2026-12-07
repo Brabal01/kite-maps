@@ -138,8 +138,9 @@ class AppModel {
     var measure by mutableStateOf<MapMeasure?>(null)
     /** Sequential measurement: the first place picked from a detail, waiting for a map tap. */
     var measureFirst by mutableStateOf<LatLng?>(null); private set
-    /** One-shot camera request waiting for the first usable fix. */
-    private var pendingRecenter = false
+    /** One-shot camera request waiting for a fresh fix: separate from GPS, routes and style. */
+    private val recenterIntent = RecenterIntent()
+    private var recenterNoticeJob: Job? = null
     /** The single waiting plan; a newer intent cancels it instead of stacking a second reload. */
     private var pendingPlanJob: Job? = null
     private var pendingPlanIntent: String? = null
@@ -190,10 +191,14 @@ class AppModel {
 
     var map: MapHandle? = null
         set(v) {
+            val changed = field !== v
             // A new renderer instance owns the camera now; an old async fit must not animate it.
-            if (field !== v) fitGeneration++
+            if (changed) fitGeneration++
             field = v
             glide.map = v
+            // A request made before layout or before a renderer switch survives and is applied once
+            // a real map and a fresh fix exist. It never waits for the next unrelated GPS tick.
+            if (changed && v != null) tryApplyPendingRecenter()
         }
     /** The map's own drawing, once the map screen has made it. */
     var kiteMap: KiteMap? = null
@@ -203,6 +208,10 @@ class AppModel {
     /** The map view's size in dp, for framing. */
     var mapWidthDp = 400f
     var mapHeightDp = 800f
+    /** Actual measured map pixels: a non-zero native/compose view is a real layout, not a default. */
+    private var mapLayoutWidth = 0
+    private var mapLayoutHeight = 0
+    val mapLaidOut: Boolean get() = mapLayoutWidth > 1 && mapLayoutHeight > 1
     /** Actual navigation sheet height (including the bottom safe area), written by NavigationOverlay. */
     var navPanelHeightDp by mutableStateOf(96f)
     /** Actual measured top banner height (including the status bar), for preview camera padding. */
@@ -218,6 +227,10 @@ class AppModel {
 
     init {
         location.onUpdate = { locationChanged(it) }
+        // Kite.start() may already have seeded a cached fix before this model existed. Publish a
+        // genuinely current one through the same path as a live fix; an old cache must not start
+        // the drive view or a stale camera. The map itself still reads LocationService.last.
+        location.last?.let { if (it.usableForRoute && it.ageMs <= 10_000L) locationChanged(it) }
         // A drive cut short (the app closed, the phone restarted): offer it again, for two hours.
         settings.trip?.let { t ->
             if (!DemoScript.active && nowMillis() - t.atMillis < 2 * 3600_000L) resumeOffer = t else settings.trip = null
@@ -420,6 +433,7 @@ class AppModel {
     }
 
     fun select(place: Place, focus: Boolean = true) {
+        cancelPendingRecenter()
         var p = place
         settings.addRecentPlace(place)
         if (p.distanceMeters == null) userLatLng?.let { p = p.copy(distanceMeters = it.distanceTo(p.location)) }
@@ -573,6 +587,7 @@ class AppModel {
 
     fun openDirections(place: Place) {
         if (resumeOffer != null) dismissResume()
+        cancelPendingRecenter()
         autoStart = false
         directions = DirectionsState(destination = place, mode = settings.defaultMode)
         plannerFitAllowed = true
@@ -582,6 +597,7 @@ class AppModel {
     }
 
     fun closeDirections() {
+        cancelPendingRecenter()
         autoStart = false
         directions = null
         showSteps = false
@@ -905,6 +921,7 @@ class AppModel {
         val d = directions ?: return
         val route = d.route ?: return
         if (d.previewOnly) return
+        cancelPendingRecenter()
         if (!d.transit) lastMode = d.mode
         endCruise()
         clearPreview()
@@ -940,6 +957,7 @@ class AppModel {
     }
 
     fun endNavigation() {
+        cancelPendingRecenter()
         nav?.stop()
         glide.stop()
         nav = null
@@ -1002,10 +1020,7 @@ class AppModel {
         fitGeneration++
         clearPreview()
         val n = nav ?: return
-        if (recenter) {
-            n.following = true
-            location.last?.takeIf { it.usableForRoute }?.let { followCamera(n, it, animated = true) }
-        }
+        if (recenter) followLatestFreshOrWait(n)
     }
 
     private fun clearPreview() {
@@ -1024,6 +1039,17 @@ class AppModel {
 
     /** A manual pan/pinch/rotate while planning owns the map until the next explicit planning action. */
     fun onPlanningGesture() {
+        // The user's new view supersedes an old "waiting for location" tap. This happens before any
+        // list/sheet state change, so a late fix cannot pull the map back.
+        if (recenterIntent.waiting) {
+            recenterNoticeJob?.cancel()
+            recenterIntent.onManualGesture()
+            clearWaitingNotice()
+        } else if (nav != null && notice == WAITING_LOCATION_TEXT) {
+            // A tap on "re-center" while the fix was stale showed a waiting state. The user's pan
+            // now owns the camera, so that state must disappear with the follow request.
+            notice = null
+        }
         if (nav == null) {
             plannerFitAllowed = false
             fitGeneration++
@@ -1077,8 +1103,23 @@ class AppModel {
             endManeuverPreview(recenter = true)
             return
         }
+        fitGeneration++ // an in-flight overview/two-finger fit must not overwrite this tap
+        followLatestFreshOrWait(n)
+    }
+
+    /**
+     * Explicit "back to follow" with a visible state. An old fix is not restored as here-now: follow
+     * is armed and the next fresh fix moves the camera. A manual pan clears this state.
+     */
+    private fun followLatestFreshOrWait(n: Navigator) {
         n.following = true
-        location.last?.takeIf { it.usableForRoute }?.let { followCamera(n, it, animated = true) }
+        val f = location.last?.takeIf { recenterModel(it)?.fresh == true }
+        if (f != null) {
+            followCamera(n, f, animated = true)
+            clearWaitingNotice()
+        } else {
+            notice = WAITING_LOCATION_TEXT
+        }
     }
 
     /** Show the whole remaining trip; the camera stops following until re-centered. */
@@ -1092,21 +1133,14 @@ class AppModel {
 
     private fun locationChanged(f: Fix) {
         if (!f.usableForRoute) return
-        if (pendingRecenter && nav == null && directions == null) {
-            pendingRecenter = false
-            val m = map
-            if (m != null) {
-                if (browseLook != MapLook.NORTH) {
-                    browseFollowing = true
-                    followBrowse(f, entering = true)
-                } else {
-                    MapCam.animate(m, CameraPosition.Builder().target(f.coord)
-                        .zoom(MapCam.zoomFor(1200.0, f.lat, mapWidthDp)).tilt(0.0).bearing(0.0).build(), ms = 500)
-                }
-            }
-        }
+        val recentered = nav == null && tryApplyPendingRecenter()
         if (location.reducedAccuracy || f.accuracy > 200) areaRisk = null
-        val n = nav ?: run { cruiseCheck(f); followBrowse(f, entering = false); return }
+        val n = nav ?: run {
+            cruiseCheck(f)
+            if (!recentered) followBrowse(f, entering = false)
+            debugPuck(null, f)
+            return
+        }
         n.handle(f)
         if (previewIndex != null && previewRouteId != n.route.id) clearPreview()
         // A previewed instruction that has now been driven past: return to live guidance once.
@@ -1116,6 +1150,8 @@ class AppModel {
             if (n.arrived || (next != null && next > pi)) endManeuverPreview(recenter = true)
         }
         followCamera(n, f, animated = true)
+        if (notice == WAITING_LOCATION_TEXT) notice = null
+        debugPuck(n, f)
         tripCheck(n)
         driveNote(n)
         mapTick++
@@ -1210,12 +1246,40 @@ class AppModel {
         glide.fix(n, f, view.across, view.pitch, jump = !animated)
     }
 
+    private var lastPuckLogAt = 0L
+
+    /**
+     * Debug only: the same fix's age, accuracy, permission, renderer source, snap distance, camera
+     * offset, projected puck and the free viewport edges. Counts and metres only; no coordinates.
+     */
+    private fun debugPuck(n: Navigator?, f: Fix) {
+        if (!isDebugBuild) return
+        val now = elapsedRealtime()
+        if (now - lastPuckLogAt < 2_000) return
+        val m = map ?: return
+        lastPuckLogAt = now
+        val shown = glide.displayedCoord ?: f.coord
+        val screen = m.toScreenLocation(shown)
+        val top = navHeaderHeightDp.toDouble()
+        val bottom = (mapHeightDp - navPanelHeightDp).toDouble()
+        val safe = screen != null && screen.x in 0f..mapWidthDp && screen.y.toDouble() in top..bottom
+        val snap = n?.progress?.offsetMeters?.let { fmt("%.1f", it) } ?: "none"
+        val look = if (n != null) settings.driveLook.name else browseLook.name
+        val xy = screen?.let { fmt("%.0f,%.0f", it.x, it.y) } ?: "none"
+        klog("KitePuck", "engine=${settings.mapEngine.name} look=$look source=${if (m.drawsOwnNavPuck) "native" else "compose"} " +
+            "age=${fmt("%.1f", f.ageMs / 1000.0)}s acc=${fmt("%.0f", f.accuracy)}m auth=${location.authorized} " +
+            "reduced=${location.reducedAccuracy} snap=${snap}m camOffset=${fmt("%.0f", m.cameraPosition.target.distanceTo(shown))}m " +
+            "screen=$xy free=${fmt("%.0f..%.0f", top, bottom)} safe=$safe routePts=${n?.route?.polyline?.size ?: 0}")
+    }
+
     /** The map button while driving: 3D, then 2D, then north up. Kept for the next drive. */
     fun cycleDriveLook() {
         settings.driveLook = settings.driveLook.next
         val n = nav ?: return
-        n.following = true
-        location.last?.let { followCamera(n, it, animated = true) }
+        glide.look = settings.driveLook
+        // A style change must not steal a map the user moved by hand. Only an active follow applies it now.
+        if (!n.following) return
+        location.last?.takeIf { recenterModel(it)?.fresh == true }?.let { followCamera(n, it, animated = true) }
     }
 
     /**
@@ -1223,6 +1287,7 @@ class AppModel {
      * compass it replaces. Otherwise on to the next of 3D, 2D and north up.
      */
     fun cycleBrowseLook() {
+        if (recenterIntent.waiting) cancelPendingRecenter()
         if (browseLook == MapLook.NORTH && mapHeading != 0.0) {
             map?.let { m -> MapCam.animate(m, CameraPosition.Builder(m.cameraPosition).bearing(0.0).build(), ms = 300) }
             return
@@ -1289,40 +1354,92 @@ class AppModel {
     }
 
     fun centerOnUser() {
+        if (location.denied) {
+            cancelPendingRecenter()
+            notice = LOCATION_OFF_TEXT
+            LocationService.openSettings()
+            return
+        }
+        if (location.systemOff) {
+            cancelPendingRecenter()
+            notice = "Location is off on this phone. Turn it on in Settings."
+            LocationService.openSettings()
+            return
+        }
         val m = map
-        val loc = location.last?.takeIf { it.usableForRoute }
-        if (m == null || loc == null) {
-            if (location.denied) {
-                notice = LOCATION_OFF_TEXT
-                LocationService.openSettings()
-            } else if (location.systemOff) {
-                notice = "Location is off on this phone. Turn it on in Settings."
-                LocationService.openSettings()
-            } else {
-                if (!LocationService.authorized) location.ask()
-                location.start()
-                pendingRecenter = true
-                notice = "Waiting for your location…"
-                scope.launch {
-                    delay(20_000)
-                    if (pendingRecenter) {
-                        pendingRecenter = false
-                        notice = location.hardwareError ?: "Still waiting for a GPS fix. Check that Location Services are on."
-                    }
-                }
+        val fix = location.last
+        val canApply = recenterIntent.request(recenterModel(fix), mapReady = mapReadyForCamera())
+        if (canApply && m != null && fix != null) {
+            applyCenterOnFix(m, fix)
+            clearWaitingNotice()
+            return
+        }
+        // No map or no fresh fix yet: keep one explicit request and one visible status. A later
+        // manual pan cancels it; a slow fix still fulfils it instead of being discarded.
+        if (!LocationService.authorized) location.ask()
+        location.start()
+        notice = WAITING_LOCATION_TEXT
+        val generation = recenterIntent.generation
+        recenterNoticeJob?.cancel()
+        recenterNoticeJob = scope.launch {
+            delay(20_000)
+            if (recenterIntent.waiting && recenterIntent.generation == generation) {
+                notice = location.hardwareError ?: "Still waiting for a GPS fix. Check that Location Services are on."
             }
-            return
         }
-        pendingRecenter = false
-        // In 3D or 2D, Centre on me picks up following again.
-        if (browseLook != MapLook.NORTH && nav == null) {
-            browseFollowing = true
-            followBrowse(loc, entering = true)
-            return
-        }
-        MapCam.animate(m, CameraPosition.Builder().target(loc.coord).zoom(MapCam.zoomFor(1200.0, loc.lat, mapWidthDp))
-            .tilt(0.0).bearing(0.0).build(), ms = 500)
     }
+
+    /** True while "centre on me" waits for a fresh fix or a laid-out map. */
+    val recenterPending: Boolean get() = recenterIntent.waiting
+    /** Monotonic time of the last explicit centre action, so first-fix auto-centre cannot override it. */
+    var lastCameraIntentAt: Long = 0L
+        private set
+
+    private fun recenterModel(f: Fix?): RecenterFix? =
+        f?.let { RecenterFix(it.lat, it.lng, it.ageMs, it.accuracy) }
+
+    /** Apply the explicit recenter intent once, with the exact fix the user can see. */
+    private fun tryApplyPendingRecenter(): Boolean {
+        if (!mapReadyForCamera()) return false
+        val m = map ?: return false
+        val fix = location.last ?: return false
+        val model = recenterModel(fix) ?: return false
+        if (!recenterIntent.onFix(model)) return false
+        applyCenterOnFix(m, fix)
+        clearWaitingNotice()
+        return true
+    }
+
+    private fun applyCenterOnFix(m: MapHandle, f: Fix) {
+        lastCameraIntentAt = elapsedRealtime()
+        val n = nav
+        if (n != null) {
+            n.following = true
+            fitGeneration++
+            followCamera(n, f, animated = true)
+            return
+        }
+        // In 3D or 2D, Centre on me picks up following again. North-up keeps a plain centre.
+        if (browseLook != MapLook.NORTH) {
+            browseFollowing = true
+            followBrowse(f, entering = true)
+        } else {
+            browseFollowing = false
+            MapCam.animate(m, CameraPosition.Builder().target(f.coord).zoom(MapCam.zoomFor(1200.0, f.lat, mapWidthDp))
+                .tilt(0.0).bearing(0.0).build(), ms = 500)
+        }
+    }
+
+    private fun cancelPendingRecenter() {
+        recenterNoticeJob?.cancel()
+        recenterIntent.cancel()
+        clearWaitingNotice()
+    }
+
+    private fun clearWaitingNotice() {
+        if (notice == WAITING_LOCATION_TEXT) notice = null
+    }
+
 
     private fun resetCamera() {
         val m = map ?: return
@@ -1333,6 +1450,7 @@ class AppModel {
     /** A spot on the map, close up (a report along the route). */
     fun showSpot(p: LatLng) {
         val m = map ?: return
+        cancelPendingRecenter()
         browseFollowing = false
         MapCam.animate(m, CameraPosition.Builder().target(p).zoom(15.0).build(), ms = 500)
     }
@@ -1340,7 +1458,24 @@ class AppModel {
     /** Called when the map viewport changes (rotation, window resize, keyboard): stale fits are void. */
     fun onViewportChanged() {
         fitGeneration++
+        // The map may have had zero size when the user tapped: try the same request now that it is real.
+        tryApplyPendingRecenter()
     }
+
+    /** The map surface has a real measured size (KiteScreen's onSizeChanged, both renderers). */
+    fun onMapLaidOut(widthPx: Int, heightPx: Int) {
+        val changed = widthPx != mapLayoutWidth || heightPx != mapLayoutHeight
+        mapLayoutWidth = widthPx
+        mapLayoutHeight = heightPx
+        if (changed && mapLaidOut) tryApplyPendingRecenter()
+    }
+
+    /** The native renderer reports that it is on screen and its camera is usable. */
+    fun onMapCameraSettled() {
+        tryApplyPendingRecenter()
+    }
+
+    private fun mapReadyForCamera(): Boolean = map?.let { it.isReady && mapLaidOut } == true
 
     fun frame(points: List<LatLng>, bottomFraction: Float = 0.45f, top: Int = 130, bottom: Int? = null) {
         val m = map ?: return
@@ -1369,6 +1504,7 @@ class AppModel {
 
     companion object {
         const val LOCATION_OFF_TEXT = "Location is off for Kite. Turn it on in Settings to get directions from where you are."
+        const val WAITING_LOCATION_TEXT = "Waiting for your location…"
     }
 }
 

@@ -229,6 +229,13 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                         model.endNavigation()
                     }
                 } else InstructionBanner(model, nav)
+                if (model.notice == AppModel.WAITING_LOCATION_TEXT && !nav.arrived) {
+                    Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Icon(Icons.Filled.MyLocation, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
+                        Text("Waiting for a fresh GPS fix…", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1)
+                    }
+                }
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
                 // On a short phone with a warning card up, the standstill line gives way like the other notes.

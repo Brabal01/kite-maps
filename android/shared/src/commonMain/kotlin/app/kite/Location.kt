@@ -3,9 +3,9 @@ package app.kite
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import app.kite.core.GpsFilter
 import app.kite.core.GpsSample
 import app.kite.core.LatLng
+import app.kite.core.LocationIntake
 import kotlin.math.abs
 
 /** A GPS fix as the app uses it. */
@@ -69,11 +69,20 @@ object LocationService {
 
     private var started = false
     private var navigating = false
+    /** One acceptance chain for cold-start cache and live fixes; every accepted fix is published. */
+    private val intake = LocationIntake<Fix>(
+        sampleOf = { GpsSample(it.lat, it.lng, it.accuracy, it.elapsedMs) },
+        nowElapsedMs = { elapsedRealtime() },
+    )
 
     /** Test drives: fixes come from a made-up drive, not the GPS. */
     var simulating = false
 
-    fun inject(f: Fix) { last = f; onUpdate?.invoke(f) }
+    fun inject(f: Fix) {
+        intake.adopt(f)
+        last = f
+        onUpdate?.invoke(f)
+    }
 
     /** A platform GPS failure: remember it for the next concrete status, never pretend it is a position. */
     fun hardwareFailed(message: String) {
@@ -83,15 +92,10 @@ object LocationService {
     private fun handle(f: Fix, fromGps: Boolean) {
         if (simulating) return
         if (elapsedRealtime() - f.elapsedMs > 120_000) return
-        val prev = last
-        if (!GpsFilter.accept(
-                prev?.let { GpsSample(it.lat, it.lng, it.accuracy, it.elapsedMs) },
-                GpsSample(f.lat, f.lng, f.accuracy, f.elapsedMs),
-                fromGps,
-            )) return
+        val accepted = intake.offer(f, fromGps) ?: return
         hardwareError = null
-        last = f
-        onUpdate?.invoke(f)
+        last = accepted
+        onUpdate?.invoke(accepted)
     }
 
     fun refreshPermission() {
@@ -121,9 +125,16 @@ object LocationService {
         if (started) return
         started = true
         request()
-        // At most 2 minutes old: an older one is somewhere already left.
+        // At most 2 minutes old: an older one is somewhere already left. A cached fix is still a
+        // real fix: publish it through the same path as a live one, or "waiting for location"
+        // stays stuck and the first camera/plan never sees it.
         val best = GpsHardware.lastKnown()
-        if (best != null && last == null && elapsedRealtime() - best.elapsedMs < 2 * 60_000) last = best
+        val seeded = intake.seedKnown(best)
+        if (seeded != null) {
+            hardwareError = null
+            last = seeded
+            onUpdate?.invoke(seeded)
+        }
     }
 
     /** Full-rate GPS for a drive (it keeps running with the screen off). */
@@ -136,6 +147,7 @@ object LocationService {
         if (navigating) return
         started = false
         GpsHardware.removeUpdates()
+        intake.clear()
         // Back later, perhaps somewhere else: the last fix isn't where the phone is any more.
         last = null
     }

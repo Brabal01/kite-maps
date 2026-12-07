@@ -53,6 +53,8 @@ interface AppleMapController {
     fun toScreenPoint(lat: Double, lng: Double): AppleScreenPoint?
     fun fromScreenPoint(x: Double, y: Double): LatLng?
     fun setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Boolean)
+    /** The native view is on screen with a non-zero size: a camera command can be applied. */
+    fun isReady(): Boolean
     /** Sequential measurement is waiting for B: an annotation tap becomes that point, not a place. */
     fun setMeasureMode(active: Boolean)
     fun destroy()
@@ -71,6 +73,7 @@ object AppleMaps {
 private class AppleMapHandle(private val ctrl: AppleMapController) : MapHandle {
     override val style: Style? = null
     override val drawsOwnNavPuck: Boolean get() = true
+    override val isReady: Boolean get() = ctrl.isReady()
 
     override val cameraPosition: CameraPosition
         get() = ctrl.getCameraPosition().let {
@@ -158,7 +161,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
             override fun onCameraChanged(camera: AppleCameraState) {
                 val h = camera.bearing
-                val north = (h % 360.0) == 0.0
+                val north = (h % 360.0).let { it < 0.5 || it > 359.5 }
                 val changed = abs(h - model.mapHeading) > 2.0 || north != (model.mapHeading == 0.0)
                 val now = elapsedRealtime()
                 if (changed && now - lastHeadingAt > 150) {
@@ -171,6 +174,8 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             }
 
             override fun onCameraIdle(camera: AppleCameraState) {
+                // A real, laid-out native map is now able to apply a waiting "centre on me".
+                model.onMapCameraSettled()
                 // While following, the camera target includes the 70% padding offset. Storing that
                 // as the shared "last camera" would make a renderer switch open ~100 m ahead; keep
                 // the real displayed fix as the anchor instead.
@@ -259,9 +264,8 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     handleBox[0] = handle
 
     DisposableEffect(controller) {
-        model.map = handle
-        model.glide.frames = scope
-        if (model.nav != null) model.glide.restart()
+        // Move the initial camera before the map becomes authoritative. That way a pending
+        // "centre on me" is applied once afterwards instead of being overwritten by the default view.
         val savedCam = model.lastCamera
         if (savedCam != null) {
             movedToUser.value = true
@@ -276,8 +280,15 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 handle.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(51.5074, -0.1278), 11.0))
             }
         }
+        model.map = handle
+        model.glide.frames = scope
+        if (model.nav != null) model.glide.restart()
         onDispose {
-            model.lastCamera = handle.cameraPosition
+            // During follow the live camera target carries the padding offset. Store the real fix,
+            // never that shifted target, or a renderer switch opens ~100 m ahead.
+            val c = handle.cameraPosition
+            val anchor = if (model.nav?.following == true) LocationService.last?.coord else null
+            model.lastCamera = if (anchor != null) CameraPosition(anchor, c.zoom, c.bearing, c.tilt) else c
             if (model.map === handle) model.map = null
             controller.destroy()
         }
@@ -289,6 +300,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
         val f = latestFix ?: return@LaunchedEffect
         if (!movedToUser.value) {
             movedToUser.value = true
+            if (model.recenterPending || elapsedRealtime() - model.lastCameraIntentAt < 10_000L) return@LaunchedEffect
             if (model.results.isEmpty() && model.selected == null && model.directions == null && model.nav == null) {
                 handle.moveCamera(CameraUpdateFactory.newLatLngZoom(f.coord, 15.0))
             }
