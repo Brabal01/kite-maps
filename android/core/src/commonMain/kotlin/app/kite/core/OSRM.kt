@@ -478,14 +478,26 @@ object Directions {
         a: LatLng, b: LatLng, mode: TravelMode,
         avoidHighways: Boolean = false, avoidTolls: Boolean = false,
         useGoogle: Boolean = true, via: List<LatLng> = emptyList(), heading: Double? = null,
-        alternatives: Boolean = false,
+        alternatives: Boolean = false, router: RouterChoice = RouterChoice.AUTO,
     ): Result = withContext(Dispatchers.Default) {
         // Off the main thread: fitting the open router's steps onto a long route (a drive across the
         // country) is millions of sums, enough to freeze the screen for seconds.
+        if (router != RouterChoice.OSRM) {
+            val valhalla = ValhallaRouting.routes(a, b, mode, avoidHighways, avoidTolls, via, alternatives)
+            if (valhalla != null && valhalla.isNotEmpty()) return@withContext Result(valhalla)
+            if (router == RouterChoice.VALHALLA) {
+                return@withContext Result(
+                    emptyList(),
+                    "Valhalla couldn't plan this route.",
+                    "Valhalla didn't return a usable route. Choose Automatic or OSRM in Settings.",
+                )
+            }
+        }
+        val googleAllowed = useGoogle && router == RouterChoice.AUTO
         // Ask both at once: Google's route knows traffic, OSRM's steps read better.
         val osrmTask = async(Dispatchers.IO) { runCatching { OSRM.route(a, b, mode, via, heading) } }
         var err: String? = null
-        if (useGoogle) {
+        if (googleAllowed) {
             try {
                 var g = GoogleClient.shared.directions(a, b, mode, avoidHighways, avoidTolls, via).toMutableList()
                 if (heading != null) {

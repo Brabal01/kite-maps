@@ -46,6 +46,23 @@ object Geo {
         return out
     }
 
+    /**
+     * A stable, cheap revision of the actual coordinates. Renderers must use this (or an explicit
+     * route revision) instead of id + point count: a re-route can keep both while the road changes.
+     */
+    fun revision(line: List<LatLng>): Long {
+        var h = -0x340d631b9c28d2b7L // FNV-1a offset basis
+        for (p in line) {
+            h = (h xor p.lat.toRawBits()) * 0x100000001b3L
+            h = (h xor p.lng.toRawBits()) * 0x100000001b3L
+        }
+        return h
+    }
+
+    /** Revision of the part of a route between two along-distances. */
+    fun sliceRevision(routeRevision: Long, from: Double, to: Double): Long =
+        routeRevision xor (from.toRawBits() * -7046029254386353131L) xor (to.toRawBits() * -4417276706812531889L)
+
     fun length(line: List<LatLng>): Double = cumulative(line).last()
 
     /** The point [meters] along [line]. */

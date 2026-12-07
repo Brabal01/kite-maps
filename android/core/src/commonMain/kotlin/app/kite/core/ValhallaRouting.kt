@@ -1,0 +1,182 @@
+package app.kite.core
+
+import kotlin.math.abs
+
+/**
+ * Valhalla `/route` provider (documented, public API), with real maneuver, lane and roundabout
+ * fields. One request per planned mode, no retries or probing; [AUTO] falls back to Kite's
+ * existing OSRM/Google path when this endpoint cannot plan.
+ */
+object ValhallaRouting {
+    /** The documented FOSSGIS instance; a fork can point this at its own allowed server. */
+    var endpoint: String = "https://valhalla1.openstreetmap.de/route"
+
+    private fun costing(mode: TravelMode) = when (mode) {
+        TravelMode.DRIVE -> "auto"
+        TravelMode.BIKE -> "bicycle"
+        TravelMode.WALK -> "pedestrian"
+    }
+
+    /** Null when this provider cannot produce a usable route; the caller keeps its own fallback. */
+    suspend fun routes(
+        a: LatLng, b: LatLng, mode: TravelMode,
+        avoidHighways: Boolean, avoidTolls: Boolean,
+        via: List<LatLng>, alternatives: Boolean,
+    ): List<Route>? {
+        val locations = (listOf(a) + via + b).map { mapOf("lat" to it.lat, "lon" to it.lng, "type" to "break") }
+        val body = LinkedHashMap<String, Any?>()
+        body["locations"] = locations
+        body["costing"] = costing(mode)
+        body["directions_options"] = mapOf("units" to "kilometers", "language" to "en-US")
+        // Required at the top level (not inside directions_options) for lane guidance.
+        body["turn_lanes"] = true
+        body["alternates"] = if (alternatives) 2 else 0
+        if (mode == TravelMode.DRIVE && (avoidHighways || avoidTolls)) {
+            val opts = LinkedHashMap<String, Any?>()
+            if (avoidHighways) opts["use_highways"] = 0.0
+            if (avoidTolls) opts["use_tolls"] = 0.0
+            body["costing_options"] = mapOf("auto" to opts)
+        }
+
+        val response = try {
+            Http.post(
+                endpoint,
+                Json.write(body).encodeToByteArray(),
+                "application/json",
+                headers = mapOf("User-Agent" to "KiteMaps/0.8.2"),
+                client = Http.client(20),
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        if (!response.ok) return null
+        val root = Json.obj(response.text) ?: return null
+        val trips = mutableListOf<Map<String, Any?>>()
+        (root["trip"] as? Map<String, Any?>)?.let { trips += it }
+        (root["alternates"] as? List<*>)?.forEach { alt ->
+            ((alt as? Map<String, Any?>)?.get("trip") as? Map<String, Any?>)?.let { trips += it }
+        }
+        val out = trips.mapNotNull { parseTrip(it, mode) }
+        return out.ifEmpty { null }
+    }
+
+    internal fun parseTrip(trip: Map<String, Any?>, mode: TravelMode): Route? {
+        val legs = (trip["legs"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: return null
+        if (legs.isEmpty()) return null
+        val line = mutableListOf<LatLng>()
+        val maneuvers = mutableListOf<Maneuver>()
+        var legStartMeters = 0.0
+        var totalSeconds = 0.0
+
+        for (leg in legs) {
+            val shape = Geo.decodePolyline(leg["shape"] as? String ?: return null, 1e6)
+            if (shape.size < 2) return null
+            val legCum = Geo.cumulative(shape)
+            val startIdx = line.size
+            val skip = if (line.isEmpty()) 0 else 1
+            if (line.isEmpty()) line.addAll(shape) else line.addAll(shape.drop(1))
+            totalSeconds += (leg["summary"] as? Map<String, *>)?.get("time")?.num() ?: 0.0
+
+            val steps = (leg["maneuvers"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
+            for (raw in steps) {
+                val valhallaType = raw["type"]?.int() ?: 0
+                // The roundabout's exit leg is folded into its enter maneuver: one banner, one count.
+                if (valhallaType == 27) continue
+                val begin = (raw["begin_shape_index"]?.int() ?: 0).coerceIn(0, shape.size - 1)
+                val idx = (startIdx + begin - skip).coerceIn(0, line.size - 1)
+                val location = line[idx]
+                val type = maneuverType(valhallaType)
+                val distance = ((raw["length"]?.num() ?: 0.0) * 1000.0).coerceAtLeast(0.0)
+                val instruction = raw["instruction"] as? String
+                val street = (raw["street_names"] as? List<*>)?.firstOrNull() as? String
+                val exit = raw["roundabout_exit_count"]?.int()
+                    ?: Regex("""(\d+)(?:st|nd|rd|th)\s+exit""").find(instruction ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val lanes = parseLanes(raw["lanes"] as? List<*>)
+                maneuvers += Maneuver(
+                    type = type,
+                    instruction = (instruction ?: if (type == ManeuverType.ARRIVE) "You have arrived" else "Continue").trim().trimEnd('.'),
+                    location = location,
+                    alongMeters = legStartMeters + legCum[begin],
+                    distanceMeters = distance,
+                    road = street?.takeIf { it.isNotBlank() },
+                    lanes = lanes,
+                    exit = exit,
+                    silent = false,
+                )
+            }
+            legStartMeters += legCum.last()
+        }
+
+        if (line.size < 2 || maneuvers.isEmpty()) return null
+        if (maneuvers.none { it.type == ManeuverType.ARRIVE }) {
+            maneuvers += Maneuver(
+                type = ManeuverType.ARRIVE, instruction = "You have arrived", location = line.last(),
+                alongMeters = Geo.length(line), distanceMeters = 0.0,
+            )
+        }
+        val summary = trip["summary"] as? Map<String, *>
+        val seconds = summary?.get("time")?.num()?.takeIf { it > 0 } ?: totalSeconds.takeIf { it > 0 } ?: 0.0
+        val r = Route(
+            mode = mode,
+            polyline = line,
+            distanceMeters = Geo.length(line),
+            typicalSeconds = seconds,
+            trafficSeconds = null,
+            summary = null,
+            maneuvers = maneuvers,
+            source = "valhalla",
+        )
+        return Roundabouts.settle(r)
+    }
+
+    private fun maneuverType(t: Int): ManeuverType = when (t) {
+        1, 2, 3 -> ManeuverType.DEPART
+        4, 5, 6 -> ManeuverType.ARRIVE
+        7, 8, 17, 22 -> ManeuverType.STRAIGHT
+        9 -> ManeuverType.SLIGHT_RIGHT
+        10 -> ManeuverType.TURN_RIGHT
+        11 -> ManeuverType.SHARP_RIGHT
+        12, 13 -> ManeuverType.UTURN
+        14 -> ManeuverType.SHARP_LEFT
+        15 -> ManeuverType.TURN_LEFT
+        16 -> ManeuverType.SLIGHT_LEFT
+        18, 20 -> ManeuverType.RAMP_RIGHT
+        19, 21 -> ManeuverType.RAMP_LEFT
+        23 -> ManeuverType.KEEP_RIGHT
+        24 -> ManeuverType.KEEP_LEFT
+        25 -> ManeuverType.MERGE
+        26 -> ManeuverType.ROUNDABOUT
+        else -> ManeuverType.STRAIGHT
+    }
+
+    /**
+     * Valhalla lane bits: 2 straight, 4 sharp left, 8 left, 16 slight left, 32 slight right,
+     * 64 right, 128 sharp right, 256 reverse, 512 merge left, 1024 merge right.
+     * The response's array order is physical left to right and is preserved.
+     */
+    private fun parseLanes(raw: List<*>?): List<Lane> = raw.orEmpty().mapNotNull { item ->
+        val lane = item as? Map<String, Any?> ?: return@mapNotNull null
+        val dirs = lane["directions"]?.int() ?: 0
+        val validMask = lane["valid"]?.int() ?: lane["active"]?.int() ?: 0
+        val activeMask = lane["active"]?.int() ?: 0
+        val ind = mutableListOf<String>()
+        if (dirs and 4 != 0) ind += "sharp left"
+        if (dirs and 8 != 0) ind += "left"
+        if (dirs and 16 != 0) ind += "slight left"
+        if (dirs and 256 != 0) ind += "uturn"
+        if (dirs and 2 != 0) ind += "straight"
+        if (dirs and 32 != 0) ind += "slight right"
+        if (dirs and 64 != 0) ind += "right"
+        if (dirs and 128 != 0) ind += "sharp right"
+        Lane(ind.distinct(), valid = validMask != 0, active = activeMask != 0)
+    }
+
+    /** How far apart two bearings are, 0..180; used to reject a route that ends somewhere else. */
+    fun bearingGap(a: Double, b: Double): Double {
+        var d = abs(a - b) % 360.0
+        if (d > 180.0) d = 360.0 - d
+        return d
+    }
+}

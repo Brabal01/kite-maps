@@ -62,6 +62,13 @@ enum class TravelMode(val raw: Int, val label: String, val osrmBackend: String, 
     WALK(2, "Walk", "routed-foot", "foot"),
 }
 
+/** Which router plans a trip. Automatic tries the documented Valhalla endpoint, then OSRM/Google. */
+enum class RouterChoice(val label: String) {
+    AUTO("Automatic"),
+    VALHALLA("Valhalla"),
+    OSRM("OSRM"),
+}
+
 enum class ManeuverType {
     DEPART, ARRIVE, STRAIGHT,
     TURN_LEFT, TURN_RIGHT, SLIGHT_LEFT, SLIGHT_RIGHT, SHARP_LEFT, SHARP_RIGHT, UTURN,
@@ -69,8 +76,13 @@ enum class ManeuverType {
     ROUNDABOUT, UNKNOWN,
 }
 
-/** One lane: where it goes ("left", "straight", "slight right"…) and whether it's a lane for this maneuver. */
-data class Lane(val indications: List<String>, val valid: Boolean)
+/** One lane: where it goes ("left", "straight", "slight right"…), whether it's usable, and the best one. */
+data class Lane(
+    val indications: List<String>,
+    val valid: Boolean,
+    /** Valhalla's "active": the best lane for the maneuver. OSRM has no such field, so it stays false. */
+    val active: Boolean = false,
+)
 
 data class Maneuver(
     var type: ManeuverType,
