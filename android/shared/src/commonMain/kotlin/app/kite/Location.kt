@@ -3,6 +3,8 @@ package app.kite
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.kite.core.GpsFilter
+import app.kite.core.GpsSample
 import app.kite.core.LatLng
 import kotlin.math.abs
 
@@ -81,10 +83,13 @@ object LocationService {
     private fun handle(f: Fix, fromGps: Boolean) {
         if (simulating) return
         if (elapsedRealtime() - f.elapsedMs > 120_000) return
-        hardwareError = null
-        // A network fix is only taken while GPS hasn't given anything for a while.
         val prev = last
-        if (!fromGps && prev != null && prev.accuracy < f.accuracy && f.elapsedMs - prev.elapsedMs < 10_000) return
+        if (!GpsFilter.accept(
+                prev?.let { GpsSample(it.lat, it.lng, it.accuracy, it.elapsedMs) },
+                GpsSample(f.lat, f.lng, f.accuracy, f.elapsedMs),
+                fromGps,
+            )) return
+        hardwareError = null
         last = f
         onUpdate?.invoke(f)
     }

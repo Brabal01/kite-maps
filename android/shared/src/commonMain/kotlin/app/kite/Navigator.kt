@@ -11,7 +11,7 @@ import kotlin.math.*
 data class CameraAlert(val kind: RoadCamera.Kind, val meters: Double, val startMeters: Double, val limitKmh: Double?)
 data class WazeAhead(val alert: WazeAlert, val meters: Double, val startMeters: Double)
 data class AverageCheck(val limitKmh: Double?, val averageKmh: Double, val metersLeft: Double)
-/** A faster way found mid-drive: how much it saves, which road it takes, and when it's taken by itself if nothing is tapped. */
+/** An alternative found mid-route: how it compares, which road it takes, and when the card expires. */
 class FasterOffer(
     val minutes: Int, val via: String?, val untilMillis: Long,
     /** How much further the new way is than what's left of yours (less than 0 when it's shorter). */
@@ -20,13 +20,18 @@ class FasterOffer(
     val newCharges: List<String> = emptyList(),
     /** Which of [newCharges] are clean air zones (shown with a leaf, not a £). */
     val newZones: Set<String> = emptySet(),
+    /** Same speed, about the same, or a real saving. The card never takes it by itself. */
+    val kind: FasterKind = FasterKind.FASTER,
+    val savingSeconds: Double = minutes * 60.0,
+    /** Stable identity of the candidate, so a rejected one is not shown again immediately. */
+    val signature: String = "",
 )
 
 /** A lower speed limit coming up: what it is, and how far. */
 data class LimitDrop(val kmh: Double, val meters: Double)
 
-/** How long the faster route card waits before taking the route by itself. */
-const val FASTER_WAIT_MS = 10_000L
+/** How long the alternative card stays before it expires without changing the route. */
+const val FASTER_WAIT_MS = 20_000L
 
 /** The speaker button's three choices, like Waze. */
 enum class VoiceMode(val title: String, val detail: String) {
@@ -100,6 +105,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** A clearly faster way found on the way, offered on a card before it's taken. */
     var fasterOffer by mutableStateOf<FasterOffer?>(null); private set
     private var fasterRoute: Route? = null
+    /** Less prominent geometry of the optional route, for both renderers while the card is up. */
+    val fasterGeometry: List<LatLng>? get() = fasterRoute?.polyline
     var cameraAhead by mutableStateOf<CameraAlert?>(null); private set
     /** How far along the route the card's camera is. */
     private var cameraAheadAt = 0.0
@@ -125,6 +132,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private var trafficScale = 1.0
     private var trafficAt = now()
     private var trafficLoading = false
+    private var trafficRequest = 0
+    /** Signature of the last alternative the user kept their route against: don't show it again immediately. */
+    private var rejectedAlternative: String? = null
     private var cameraSpokenAt = 0L
     private var cameraSpokenLimit: Double? = null
     private var joinedRoute = false
@@ -851,60 +861,109 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
     }
 
-    /** Every few minutes on a drive, asks again for the way from here, like Waze. */
+    /** Every few minutes, asks the already-authorised provider for another way from here. */
     private fun checkTraffic(p: RouteTracker.Progress, loc: Fix) {
-        if (route.mode != TravelMode.DRIVE || AppSettings.noGoogle || rerouting || trafficLoading || fasterOffer != null ||
-            p.remainingMeters <= 5000 || p.offRoute || since(trafficAt) <= 240) return
+        val mode = route.mode
+        val cooldown = when (mode) {
+            TravelMode.DRIVE -> 240.0
+            TravelMode.BIKE -> 360.0
+            TravelMode.WALK -> 600.0
+        }
+        if (rerouting || trafficLoading || fasterOffer != null || p.offRoute || p.distanceToNext < 60.0 ||
+            p.remainingMeters <= 150.0 || since(trafficAt) <= cooldown) return
+        if (loc.ageMs > 10_000 || loc.accuracy > 50.0) return
         trafficLoading = true
         trafficAt = now()
+        trafficRequest++
+        val request = trafficRequest
         val from = loc.coord
-        val course = heading(loc); val id = route.id; val planned = p.remainingSeconds / trafficScale
-        val to = destination.location; val via = stops.map { it.location }
+        val course = if (mode == TravelMode.DRIVE) heading(loc) else null
+        val routeId = route.id
+        val reference = p.remainingSeconds
+        val total = Geo.length(route.polyline)
+        val remainingLine = Geo.slice(route.polyline, p.alongMeters, total)
+        val referenceLive = route.trafficSeconds != null
+        val to = destination.location
+        val via = stops.map { it.location }
         scope.launch {
-            val r = runCatching { Directions.routes(from, to, TravelMode.DRIVE, avoidHighways, avoidTolls, via = via, heading = course, router = AppSettings.routeProvider) }.getOrNull()
+            val result = runCatching {
+                Directions.routes(
+                    from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    via = via, heading = course, alternatives = true, router = AppSettings.routeProvider,
+                )
+            }.getOrNull()
             trafficLoading = false
-            val fresh = r?.routes?.firstOrNull() ?: return@launch
+            if (request != trafficRequest || stopped || arrived || route.id != routeId || rerouting) return@launch
             val nowP = progress ?: return@launch
-            // Arrived (or ended) while asking: no new route, and no "Found a faster route" in the car park.
-            val freshSeconds = fresh.trafficSeconds ?: fresh.durationSeconds
-            if (stopped || arrived || route.id != id || rerouting || planned <= 0 || freshSeconds <= 0) return@launch
-            val current = nowP.remainingSeconds
-            val saving = current - freshSeconds
-            val sameWay = abs(fresh.distanceMeters - nowP.remainingMeters) < max(300.0, nowP.remainingMeters * 0.03)
-            // A faster way back along a road that was tapped away is no offer at all.
-            if (!sameWay && saving > max(300.0, current * 0.1) && !Directions.touches(fresh.polyline, avoid)) {
-                val left = Geo.slice(route.polyline, nowP.alongMeters, Geo.length(route.polyline))
-                offerFaster(fresh, saving, nowP.remainingMeters, left)
-            } else if (sameWay) {
-                trafficScale = min(3.0, max(0.5, fresh.durationSeconds / planned))
+            val routes = result?.routes.orEmpty()
+            // Only compare durations from the same traffic model; Valhalla has no live Google spans.
+            // A candidate that goes back along a road tapped away on the plan is no offer at all.
+            val comparable = routes.filter {
+                (it.trafficSeconds != null) == referenceLive &&
+                    (mode != TravelMode.DRIVE || avoid.isEmpty() || !Directions.touches(it.polyline, avoid))
             }
+            val candidates = comparable.map {
+                FasterCandidate(
+                    durationSeconds = it.durationSeconds,
+                    distanceMeters = it.distanceMeters,
+                    polyline = it.polyline,
+                    summary = it.summary,
+                    hasLiveTraffic = it.trafficSeconds != null,
+                )
+            }
+            val choice = FasterRoutes.choose(
+                referenceSeconds = nowP.remainingSeconds.coerceAtLeast(1.0),
+                remainingMeters = nowP.remainingMeters,
+                currentPolyline = remainingLine,
+                candidates = candidates,
+                rejectedSignature = rejectedAlternative,
+            )
+            if (choice == null) return@launch
+            val fresh = comparable[choice.index]
+            offerFaster(fresh, choice, nowP)
         }
     }
 
     /**
-     * A faster way is offered on a card with two big buttons, like Waze, rather than the line on the
-     * map just changing. Left alone, it's taken after a few seconds, so ignoring it works as before.
+     * Shows a real choice as a card. Nothing is adopted until the user taps **Use it**; the expiry
+     * timer only dismisses the card, so an ignored same-speed offer can never change the route.
      */
-    private fun offerFaster(fresh: Route, saving: Double, remainingMeters: Double, remainingLine: List<LatLng>) {
-        val minutes = max(1, (saving / 60).roundToInt())
-        // What else changes, so it's an easy call: longer or shorter, and any pay-later charge it adds.
+    private fun offerFaster(fresh: Route, choice: FasterChoice, p: RouteTracker.Progress) {
+        val minutes = max(1, (choice.savingSeconds / 60).roundToInt())
         val clean = AppSettings.cleanCar
-        val had = (RoadCharges.on(remainingLine) + CleanAirZones.on(remainingLine, clean)).map { it.name }.toSet()
-        // Named with the price where Kite knows it: "Dartford Crossing £3.50".
+        val had = (RoadCharges.on(remainingLineFor(p)) + CleanAirZones.on(remainingLineFor(p), clean)).map { it.name }.toSet()
         val charges = (RoadCharges.on(fresh.polyline) + CleanAirZones.on(fresh.polyline, clean)).filter { it.name !in had }
         fun label(c: RoadCharge) = c.name + (c.price?.let { " $it" } ?: "")
-        val offer = FasterOffer(minutes, fresh.summary, now() + FASTER_WAIT_MS, fresh.distanceMeters - remainingMeters,
-            charges.map(::label), charges.filter { it.zone }.map(::label).toSet())
+        val offer = FasterOffer(
+            minutes, fresh.summary, now() + FASTER_WAIT_MS,
+            fresh.distanceMeters - p.remainingMeters,
+            charges.map(::label), charges.filter { it.zone }.map(::label).toSet(),
+            kind = choice.kind,
+            savingSeconds = choice.savingSeconds,
+            signature = choice.signature,
+        )
         fasterRoute = fresh
         fasterOffer = offer
-        speak("Found a faster route. It saves $minutes minutes.")
+        when (choice.kind) {
+            FasterKind.SAME -> speak("Another route takes the same time. Tap Use it to take it.")
+            FasterKind.APPROX -> speak("Another route takes about the same time.")
+            FasterKind.FASTER -> speak("Found a faster route. It saves $minutes minutes.")
+        }
         scope.launch {
             delay(FASTER_WAIT_MS)
-            if (fasterOffer === offer) takeFaster()
+            // Expiry is not acceptance: the accepted route keeps running untouched.
+            if (fasterOffer === offer) {
+                fasterOffer = null
+                fasterRoute = null
+                trafficAt = now() + 600_000
+            }
         }
     }
 
-    /** "Take it" on the card, or nothing tapped in time. */
+    private fun remainingLineFor(p: RouteTracker.Progress): List<LatLng> =
+        Geo.slice(route.polyline, p.alongMeters, Geo.length(route.polyline))
+
+    /** "Use it" on the card. Only this explicit action changes the active route. */
     fun takeFaster() {
         val fresh = fasterRoute
         fasterOffer = null
@@ -913,8 +972,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         adopt(fresh)
     }
 
-    /** "Keep mine": stay on this route, and don't offer another for a good while. */
+    /** "Stay on route": keep this route, and don't offer the same alternative again for a while. */
     fun keepRoute() {
+        rejectedAlternative = fasterOffer?.signature
         fasterOffer = null
         fasterRoute = null
         trafficAt = now() + 600_000
