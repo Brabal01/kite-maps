@@ -27,5 +27,5 @@
 | done | Apple route traffic lights from `routeSignals`, stable ids/revision, three-light icon | `SignalTests`; iOS compile | covered city junction |
 | done | minimal home sheet, brand header removed from map/plan/nav, sheet safe-area content height | common/iOS compile | iPhone 14 layout |
 | done | full transit line via provider `tripId` + ordered stops + realtime/scheduled split | `TransitDetailTests`; common/iOS compile | live Olomouc line |
-| blocked | final Fast IPA for this batch | awaiting push/run | verify artifact on final SHA |
+| pending | final Fast IPA for this batch | workflow dispatched on docs commit | verify artifact on final SHA |
 | pending | physical iPhone checks | manual checklist in `AURORA_KITE_NAV_REPORT.md` | run checklist |

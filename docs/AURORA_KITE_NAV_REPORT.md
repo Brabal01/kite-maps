@@ -277,8 +277,9 @@ Regression: plan “My location → place” after a clean start, walk, look aro
 
 ## 11. Fast artifact status
 
-- Final code commit before this report: `ac5892a`; report commit: `a4c0550` (the branch head before the blocker note).
-- Two Fast attempts for `a4c0550` (push `47849669647`, manual dispatch `47853728014`) sat on the GitHub-hosted `xcode-27` label for exactly 15 minutes and were then **cancelled by GitHub with no runner assigned**. The job steps array is empty; this is runner capacity, not a compile failure.
-- Therefore **no IPA exists for this SHA yet** and no physical iPhone test was run. The code is ready for a Fast build as soon as `xcode-27` capacity is available; do not present this batch as a passed device build before that.
-- Local evidence is complete for what this Windows host can do: 200 core tests, common metadata compile, iOS simulator Kotlin compile, and Swift syntax parse. The Xcode/MapKit type check and IPA packaging remain external.
+- Third-batch code commits: `cdb381a` (A), `fb9e80f` and `42f9248` (B–E, transit fallback polish). The report and parity documents are updated on top of them in the final docs commit.
+- Local evidence: **220 core tests, 0 failures**, common metadata compile, iOS simulator Kotlin compile, Swift 6.4.3 syntax parse, `git diff --check`. The Xcode/MapKit type check and IPA packaging must come from GitHub Actions.
+- Fast workflow for the final commit: <https://github.com/Brabal01/kite-maps/actions/workflows/fast-ipa.yml>. It runs `:core:jvmTest`, builds the Release XCFramework, runs `xcodegen`, builds generic iOS arm64 and uploads `Aurora-Kite-iOS-Fast`. The baseline runner `macos-26-intel` produced a successful IPA for `32cfc63`; the final run result is recorded in the workflow run, not claimed before it finishes.
+- **No physical iPhone test was run by the agent.** The manual checklist remains §10.
+
 
