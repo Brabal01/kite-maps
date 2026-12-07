@@ -11,6 +11,9 @@ enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK
 
 enum class MapEngineKind(val label: String) { APPLE("Apple Maps"), MAPLIBRE("MapLibre") }
 
+/** Provider of passive places on the map. Search, saved places, cameras and routing stay independent. */
+enum class MapPlaces(val label: String) { APPLE("Apple Places"), GOOGLE("Google Places") }
+
 enum class UnitsMode(val label: String) {
     AUTO("Automatic"), METRIC("Kilometers"), IMPERIAL("Miles and feet"), YARDS("Miles and yards (UK)")
 }
@@ -47,6 +50,10 @@ object AppSettings {
         val picked = saved ?: def
         if (!isIos && picked == MapEngineKind.APPLE) MapEngineKind.MAPLIBRE else picked
     }, { e, v -> e.putString("mapEngine", v.name) })
+    /** Passive map places. Kept separately from search provider, map renderer, cameras and alerts. */
+    var mapPlaces: MapPlaces by Pref("mapPlaces",
+        { p -> MapPlaces.entries.firstOrNull { it.name == p.getString("mapPlaces") } ?: MapPlaces.APPLE },
+        { e, v -> e.putString("mapPlaces", v.name) })
     var units: UnitsMode by Pref("units", { p -> UnitsMode.entries.firstOrNull { it.name == p.getString("units") } ?: UnitsMode.AUTO },
         { e, v -> e.putString("units", v.name) })
     var voice by bool("voice", true)

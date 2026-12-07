@@ -464,6 +464,35 @@ private fun MapSettings() {
             }
         }
     }
+    val googleReady = googlePlacesMapLayerAvailable
+    SettingsGroup(
+        header = "Places on the map",
+        footer = when {
+            s.mapEngine == MapEngineKind.MAPLIBRE ->
+                "MapLibre draws its own OpenStreetMap places. Apple Places applies to the Apple Map renderer; your choice is kept when you switch back. Search, saved places, cameras and alerts keep their own source."
+            s.mapPlaces == MapPlaces.GOOGLE && !googleReady ->
+                "Google search still works with the configured key, but the persistent Google Places map layer needs the official Places UI Kit SDK linked and the Google Cloud map-layer authorization. This build does not include that layer, so Apple's real places stay visible and Google is only a saved preference. Search, saved places, cameras and alerts are unchanged."
+            s.mapPlaces == MapPlaces.GOOGLE ->
+                "Authorised Google Places are shown on the Apple map with Google attribution. Apple's own passive POIs are hidden; search, saved places, cameras and alerts keep their own source."
+            else ->
+                "Apple's own points of interest are shown on the Apple map. Google Places search is unaffected. On MapLibre, places come from OpenStreetMap."
+        },
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingLabel("Places on the map", Icons.Filled.Place, 0x16A34A)
+            Segmented(MapPlaces.entries.toList(), s.mapPlaces, { it.label }) { s.mapPlaces = it }
+            if (s.mapPlaces == MapPlaces.GOOGLE && !googleReady) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Filled.Info, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Google Places map layer unavailable in this build" +
+                            if (googlePlacesApiKey != null) " (a search key is configured, but a key alone does not authorise a map layer)." else " (no Places API key is configured).",
+                        fontSize = KType.subheadline, color = secondaryText,
+                    )
+                }
+            }
+        }
+    }
     SettingsGroup("Appearance & units") {
         PickRow("Theme", Icons.Filled.Contrast, 0x4438FF, s.theme, ThemeMode.entries.toList(), { it.label }) { s.theme = it }
         RowDivider()

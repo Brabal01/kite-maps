@@ -35,6 +35,9 @@ actual fun systemCountry(): String = NSLocale.currentLocale.countryCode ?: ""
 
 actual val isIos: Boolean = true
 
+@OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+actual val isDebugBuild: Boolean = kotlin.native.Platform.isDebugBinary
+
 actual fun haptic(long: Boolean) {
     val g = UIImpactFeedbackGenerator(if (long) UIImpactFeedbackStyle.UIImpactFeedbackStyleMedium else UIImpactFeedbackStyle.UIImpactFeedbackStyleLight)
     g.impactOccurred()
@@ -55,6 +58,14 @@ actual val googlePlacesApiKey: String?
     get() = (NSBundle.mainBundle.infoDictionary?.get("GOOGLE_PLACES_API_KEY") as? String)
         ?.trim()
         ?.takeIf { it.isNotEmpty() && !it.startsWith("\$(") }
+
+/**
+ * Search already uses the configured web key, but a persistent map layer needs the official Places
+ * UI Kit SDK linked and the project's map-layer entitlement. Neither is in this target, so the
+ * setting can keep the preference without pretending the layer is live.
+ */
+actual val googlePlacesMapLayerAvailable: Boolean
+    get() = googlePlacesApiKey != null && NSClassFromString("GMSPlacesClient") != null
 
 actual val appleMapsAvailable: Boolean
     get() = AppleMaps.bridge != null

@@ -25,6 +25,8 @@ class NavGlide {
     private var loop: Job? = null
     /** The map's height in dp. */
     var heightDp = 800f
+    /** The map's real width in dp: MapLibre zoom is scale-dependent, so 400 is only the fallback. */
+    var widthDp = 400f
     /**
      * True while the camera follows the car: the car then always sits at the same spot on screen,
      * so the navigation screen draws it there itself (steady, never fading) instead of the map.
@@ -56,8 +58,11 @@ class NavGlide {
     private var fixBearing = 0.0
     private var fixSpeed = 0.0
     private var fixCourse = -1.0
+    private var fixAccuracy = 0.0
+    private var fixAgeAtPush = 0.0
     private var onRoute = false
     private var line: List<LatLng> = emptyList()
+    private var lineRevision = 0L
     private var cum = DoubleArray(1)
     private var targetAcross = 600.0
     private var targetPitch = 50.0
@@ -86,10 +91,16 @@ class NavGlide {
         nav = n
         val p = n.progress
         val poly = n.route.polyline
-        if (poly.size != line.size || poly.firstOrNull() != line.firstOrNull() || poly.lastOrNull() != line.lastOrNull()) {
+        val rev = Geo.revision(poly)
+        if (poly.size != line.size || poly.firstOrNull() != line.firstOrNull() ||
+            poly.lastOrNull() != line.lastOrNull() || rev != lineRevision) {
+            // Same endpoints and same point count can still be a different road (a re-route along
+            // the river bank). Never keep the old cumulative table with new progress.
             line = poly
+            lineRevision = rev
             cum = Geo.cumulative(poly)
-            shownAlong = null
+            shownAlong = if (p != null && !p.offRoute && p.offsetMeters < 40) p.alongMeters else null
+            shownCoord = if (shownAlong != null) Geo.point(poly, shownAlong!!, cum) else loc.coord
         }
         onRoute = p?.let { !it.offRoute && it.offsetMeters < 40 } ?: false
         fixAt = nanoNow()
@@ -97,6 +108,8 @@ class NavGlide {
         fixCoord = loc.coord
         fixSpeed = if (loc.speed > 0.5) loc.speed else 0.0
         fixCourse = if (loc.courseKnown && loc.speed > 2) loc.course else -1.0
+        fixAccuracy = loc.accuracy
+        fixAgeAtPush = loc.ageMs / 1000.0
         fixBearing = if (fixCourse >= 0) fixCourse else (p?.routeBearing ?: shownBearing)
         targetAcross = across
         targetPitch = pitch
@@ -159,7 +172,13 @@ class NavGlide {
     private fun step(dt: Double) {
         val n = nav; val m = map
         if (n == null || m == null) { stop(); return }
-        val ahead = fixSpeed * min(2.0, max(0.0, (nanoNow() - fixAt) / 1e9))
+        val fixAge = fixAgeAtPush + max(0.0, (nanoNow() - fixAt) / 1e9)
+        // A short roll between good fixes. At walking pace 1.2 s is a couple of metres; at 20 m/s it
+        // is 24 m, never the two seconds (40 m) that made the arrow arrive before the user. No
+        // prediction at a standstill, after a stale/poor fix, or with a walker's imprecise course.
+        val predictable = fixAge <= 1.5 && fixAccuracy <= 35.0 &&
+            (fixCourse >= 0 || n.route.mode != TravelMode.WALK)
+        val ahead = if (predictable) fixSpeed * min(1.2, max(0.0, (nanoNow() - fixAt) / 1e9)) else 0.0
         val k = if (dt == 0.0) 1.0 else 1 - exp(-dt / 0.35)
 
         val coordNow: LatLng
@@ -186,14 +205,35 @@ class NavGlide {
         if (turn > 180) turn -= 360 else if (turn < -180) turn += 360
         shownBearing = (shownBearing + turn * (if (dt == 0.0) 1.0 else 1 - exp(-dt / 0.4)) + 360) % 360
         // Zooming in for a turn takes about a second; easing back out afterwards is gentler.
+        // Limit the change per second too, so a jittery fix cannot pump the camera.
         val zoomTime = if (targetAcross < shownAcross) 1.0 else 2.0
-        shownAcross += (targetAcross - shownAcross) * (if (dt == 0.0) 1.0 else 1 - exp(-dt / zoomTime))
+        val rate = when (n.route.mode) {
+            TravelMode.WALK -> 90.0
+            TravelMode.BIKE -> 180.0
+            else -> 450.0
+        }
+        var nextAcross = shownAcross + (targetAcross - shownAcross) * (if (dt == 0.0) 1.0 else 1 - exp(-dt / zoomTime))
+        if (dt > 0.0) {
+            val maxStep = rate * dt
+            nextAcross = shownAcross + (nextAcross - shownAcross).coerceIn(-maxStep, maxStep)
+        }
+        shownAcross = nextAcross
         shownPitch += (targetPitch - shownPitch) * (if (dt == 0.0) 1.0 else 1 - exp(-dt / zoomTime))
 
         val style = m.style
+        val ownPuck = m.drawsOwnNavPuck
         if (n.following) {
-            if (!carOnScreen) carOnScreen = true
-            if (puckOnMap) { clearPuck(); puckOnMap = false }
+            // Apple Maps draws its own arrow at the real projected coordinate. Compose draws the
+            // MapLibre arrow at the fixed follow anchor. Never both: that is the duplicate puck.
+            if (!ownPuck && !carOnScreen) carOnScreen = true
+            if (ownPuck && carOnScreen) carOnScreen = false
+            if (!ownPuck && puckOnMap) { clearPuck(); puckOnMap = false }
+            if (ownPuck) {
+                m.setNavPuck(coordNow, shownBearing)
+                puckPushed = coordNow
+                puckPushedBearing = shownBearing
+                puckOnMap = true
+            }
         } else {
             if (carOnScreen) carOnScreen = false
             // On the map, moved only now and then: each new spot makes the map fade the arrow in again.
@@ -201,7 +241,7 @@ class NavGlide {
             val last = puckPushed
             val turned = abs(((shownBearing - puckPushedBearing + 540) % 360) - 180)
             if (last == null || now - puckPushedAt > 1_000_000_000L || last.distanceTo(coordNow) > 25 || turned > 20) {
-                (style?.getSource(PUCK) as? GeoJsonSource)?.setGeoJson(Feature.point(coordNow, mapOf("bearing" to shownBearing)))
+                if (!ownPuck) (style?.getSource(PUCK) as? GeoJsonSource)?.setGeoJson(Feature.point(coordNow, mapOf("bearing" to shownBearing)))
                 m.setNavPuck(coordNow, shownBearing)
                 puckPushed = coordNow; puckPushedAt = now; puckPushedBearing = shownBearing; puckOnMap = true
             }
@@ -221,7 +261,7 @@ class NavGlide {
             carTurn = carAngle.toFloat()
             carSquash = (1 - 0.36 * (shownPitch / 50.0).coerceIn(0.0, 1.0)).toFloat()
             // A pitched camera sees farther than the same zoom flat: zoom in a little to match the iPhone's distance.
-            val zoom = MapCam.zoomFor(shownAcross, coordNow.lat, 400f) + 0.35
+            val zoom = MapCam.zoomFor(shownAcross, coordNow.lat, widthDp) + 0.35
             m.moveCamera(CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder().target(coordNow).zoom(zoom).tilt(shownPitch).bearing(heading)
                     .padding(0.0, topInset(heightDp) * (1 - northBlend), 0.0, BOTTOM_INSET.toDouble()).build()))

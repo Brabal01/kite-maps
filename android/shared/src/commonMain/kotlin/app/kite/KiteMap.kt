@@ -345,10 +345,11 @@ class KiteMap(private val model: AppModel) {
         // Routes you could take instead: grey and thinner, so the picked teal one stands out (Matteo, 2026-11-22).
         val altEdge = line("vela-route-alt-edge", "vela-route-alt", c(0x334155), 9f).withProperties(lineOpacity(0.9f))
         val altFill = line("vela-route-alt", "vela-route-alt", c(0x8391A5), 6f)
-        // Aurora solid blue-cyan gradient route line for driving and walking.
+        // Aurora solid blue route line for driving and walking, day and night. #009FF5 is reserved
+        // for the maneuver highlight; the field test showed a cyan gradient where saturated blue
+        // was asked for.
         val edge = line("vela-route-edge", "vela-route", c(0x002B88), 15f).withProperties(lineOpacity(0f))
-        val fill = line("vela-route-line", "vela-route", c(0x0055FF), 10f).withProperties(
-            lineGradient(interpolate(linear(), lineProgress(), stop(0, color(c(0x009FF5))), stop(1, color(c(0x0055FF))))))
+        val fill = line("vela-route-line", "vela-route", c(0x0055FF), 10f)
         val chevrons = SymbolLayer("vela-route-chevrons", "vela-route").withProperties(
             symbolPlacement(Property.SYMBOL_PLACEMENT_LINE), symbolSpacing(70f), iconImage("route-chevron"),
             iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true),
@@ -955,12 +956,14 @@ class KiteMap(private val model: AppModel) {
         else if (d != null) { main = d.route; alts = d.current.filter { it.id != main?.id } }
         val trip = if (n == null) d?.pickedTrip else null
         val key = (if (n == null) "" else "nav") + (trip?.id ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
-            (n?.nextManeuver?.alongMeters ?: "") + (main?.trafficSpans?.size ?: 0)
+            (n?.nextManeuver?.alongMeters ?: "") + (main?.trafficSpans?.size ?: 0) + (n?.fasterOffer?.signature ?: "")
         if (key == lastRouteKey) return
         lastRouteKey = key
         // While choosing, the picked route gets a dark edge so it sits clearly on top; driving keeps the plain line.
         style.getLayer("vela-route-edge")?.setProperties(lineOpacity(if (n == null && alts.isNotEmpty()) 1f else 0f))
-        setShape(style, "vela-route-alt", alts.map { polyline(it.polyline) })
+        val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null
+        setShape(style, "vela-route-alt", alts.map { polyline(it.polyline) } +
+            if (optional != null && optional.size >= 2) listOf(polyline(optional)) else emptyList())
         setShape(style, "vela-transit", trip?.legs?.filter { it.path.size >= 2 }?.map { leg ->
             polyline(leg.path, mapOf("walk" to if (leg.isWalk) 1 else 0, "color" to hex(leg.color ?: 0x1F6FEB)))
         } ?: emptyList())

@@ -70,6 +70,7 @@ object AppleMaps {
 /** Implements Kite's [MapHandle] over the native Swift [AppleMapController]. */
 private class AppleMapHandle(private val ctrl: AppleMapController) : MapHandle {
     override val style: Style? = null
+    override val drawsOwnNavPuck: Boolean get() = true
 
     override val cameraPosition: CameraPosition
         get() = ctrl.getCameraPosition().let {
@@ -131,6 +132,30 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     val controller = remember(bridge) {
         bridge.createController(object : AppleMapCallbacks {
             private var lastHeadingAt = 0L
+            private var feedAt = 0L
+            private var feedLat = Double.NaN
+            private var feedLng = Double.NaN
+
+            private fun refreshFeeds(force: Boolean) {
+                val h = handleBox[0] ?: return
+                val now = elapsedRealtime()
+                val cam = h.cameraPosition
+                if (!force && now - feedAt < 3_000) return
+                val moved = if (feedLat.isNaN()) Double.MAX_VALUE else LatLng(feedLat, feedLng).distanceTo(cam.target)
+                if (!force && moved < 450.0) return
+                feedAt = now
+                feedLat = cam.target.lat
+                feedLng = cam.target.lng
+                model.kiteMap?.let { km ->
+                    km.loadCameras(h)
+                    km.loadWazeCameras(h)
+                    if (model.nav == null) km.loadWaze(h)
+                }
+                // Re-project the shared pin snapshot for this viewport even when the cell cache
+                // already has all the data (no cameraVersion bump in that case).
+                model.mapTick++
+            }
+
             override fun onCameraChanged(camera: AppleCameraState) {
                 val h = camera.bearing
                 val north = (h % 360.0) == 0.0
@@ -140,20 +165,20 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                     lastHeadingAt = now
                     model.mapHeading = if (north) 0.0 else h
                 }
+                // A continuous NavGlide/pan never pauses for cameraIdle. Refresh the shared feed on
+                // a meaningful viewport move, throttled, so follow and preview keep their pins.
+                refreshFeeds(force = false)
             }
 
             override fun onCameraIdle(camera: AppleCameraState) {
-                model.lastCamera = CameraPosition(LatLng(camera.lat, camera.lng), camera.zoom, camera.bearing, camera.tilt)
+                // While following, the camera target includes the 70% padding offset. Storing that
+                // as the shared "last camera" would make a renderer switch open ~100 m ahead; keep
+                // the real displayed fix as the anchor instead.
+                val anchor = if (model.nav?.following == true) LocationService.last?.coord else null
+                model.lastCamera = if (anchor != null) CameraPosition(anchor, camera.zoom, camera.bearing, camera.tilt)
+                    else CameraPosition(LatLng(camera.lat, camera.lng), camera.zoom, camera.bearing, camera.tilt)
                 onCameraChanged(camera)
-                // The native viewport settled: fetch cameras and browse reports for exactly this view
-                // through the same KiteMap store MapLibre uses (no second network path).
-                handleBox[0]?.let { h ->
-                    model.kiteMap?.let { km ->
-                        km.loadCameras(h)
-                        km.loadWazeCameras(h)
-                        if (model.nav == null) km.loadWaze(h)
-                    }
-                }
+                refreshFeeds(force = true)
             }
 
             override fun onGestureStarted() {
@@ -293,6 +318,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.measureFirst
             s.traffic
             s.satellite
+            s.mapPlaces
             s.wazeOnMap
             s.speedCameras
             s.plateCameras

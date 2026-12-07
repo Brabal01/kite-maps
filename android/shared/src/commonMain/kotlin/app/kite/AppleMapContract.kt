@@ -3,9 +3,28 @@ package app.kite
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import app.kite.core.*
+import app.kite.map.LatLngBounds
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+/** The line roles actually drawn by both renderers. Widths are in MapKit points / MapLibre px. */
+object MapLineStyle {
+    const val ACTIVE_COLOR = 0x0055FFL
+    const val ACTIVE_WIDTH = 6.2
+    const val ACTIVE_ALPHA = 1.0
+    const val PREVIEW_WIDTH = 5.8
+    const val DONE_COLOR = 0x64748BL
+    const val DONE_WIDTH = 4.6
+    const val DONE_ALPHA = 0.45
+    const val ALT_WIDTH = 4.8
+    const val ALT_ALPHA = 0.72
+    const val TRAFFIC_WIDTH = 5.2
+    const val TRAFFIC_ALPHA = 0.95
+    const val HIGHLIGHT_COLOR = 0x009FF5L
+    const val HIGHLIGHT_WIDTH = 8.6
+    const val CASING_TOTAL = 2.0
+}
 
 /** Narrow pin descriptor shared between Kite's AppModel and native map renderers (Apple Maps / MapLibre). */
 data class MapPinItem(
@@ -34,6 +53,10 @@ data class MapPolylineItem(
      * same id and point count and still describe different roads (re-routes, progress slicing).
      */
     val revision: Long = 0L,
+    /** Paint opacity for this role (driven part faded, alternative dimmed, active line opaque). */
+    val alpha: Double = 1.0,
+    /** Draw a thin dark casing under the core. Only the active route and a maneuver highlight get one. */
+    val casing: Boolean = false,
 )
 
 /** Geometry cache: cumulative distances and a cheap full-geometry hash for one route revision. */
@@ -42,6 +65,15 @@ private class RouteGeometry(val routeId: String, val count: Int, val cum: Double
 }
 
 private var geometryCache: RouteGeometry? = null
+private var lastFeedLog: String? = null
+
+private fun inside(b: LatLngBounds?, p: LatLng, margin: Double = 0.08): Boolean {
+    if (b == null) return true
+    val dLat = (b.latitudeNorth - b.latitudeSouth) * margin
+    val dLng = (b.longitudeEast - b.longitudeWest) * margin
+    return p.lat in (b.latitudeSouth - dLat)..(b.latitudeNorth + dLat) &&
+        p.lng in (b.longitudeWest - dLng)..(b.longitudeEast + dLng)
+}
 
 private fun geometryFor(route: Route): RouteGeometry {
     val cached = geometryCache
@@ -64,6 +96,8 @@ data class MapRenderSnapshot(
     val userLng: Double,
     val hasUserHeading: Boolean,
     val userHeading: Double,
+    /** Apple's own passive POIs. False only when an authorised Google map layer is really active. */
+    val showApplePoi: Boolean,
     val navigating: Boolean,
     val polylines: List<MapPolylineItem>,
     val pins: List<MapPinItem>,
@@ -78,7 +112,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     val polylines = mutableListOf<MapPolylineItem>()
     val pins = mutableListOf<MapPinItem>()
 
-    val routeColor = if (dark) 0x00A8FFL else 0x0055FFL
+    // Aurora blue is the committed route core in both themes. The lighter #009FF5 stays reserved
+    // for the maneuver highlight; a dark/light gradient made the line look cyan in the field test.
+    val routeColor = MapLineStyle.ACTIVE_COLOR
     val altColor = if (dark) 0x64748BL else 0x8B97ADL
 
     // 1. Routes (active navigation, route preview alternatives, or transit trip legs).
@@ -90,11 +126,12 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     id = "transit-$idx",
                     coords = leg.path,
                     colorHex = if (leg.isWalk) 0x64748BL else (leg.color ?: 0x009FF5L),
-                    width = if (leg.isWalk) 5.0 else 7.5,
+                    width = if (leg.isWalk) 4.5 else 6.5,
                     dashed = leg.isWalk,
                     isAlternative = false,
                     routeIndex = -1,
                     revision = Geo.revision(leg.path),
+                    alpha = if (leg.isWalk) 0.85 else 1.0,
                 )
             }
         }
@@ -110,11 +147,12 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     id = "alt-${alt.id}",
                     coords = alt.polyline,
                     colorHex = altColor,
-                    width = 5.5,
+                    width = MapLineStyle.ALT_WIDTH,
                     dashed = false,
                     isAlternative = true,
                     routeIndex = idx,
                     revision = Geo.revision(alt.polyline),
+                    alpha = MapLineStyle.ALT_ALPHA,
                 )
             }
         }
@@ -122,6 +160,22 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         if (mainRoute != null && mainRoute.polyline.size >= 2) {
             val geo = geometryFor(mainRoute)
             val total = geo.total
+            // Optional faster route: subtle dashed grey under the active blue, never confused with
+            // the cyan maneuver preview or with the accepted line.
+            val offered = if (nav != null && nav.fasterOffer != null) nav.fasterGeometry else null
+            if (offered != null && offered.size >= 2) {
+                polylines += MapPolylineItem(
+                    id = "faster-offer",
+                    coords = offered,
+                    colorHex = if (dark) 0x94A3B8L else 0x64748BL,
+                    width = 4.8,
+                    dashed = true,
+                    isAlternative = true,
+                    routeIndex = -1,
+                    revision = Geo.revision(offered),
+                    alpha = 0.55,
+                )
+            }
             val rawFrom = nav?.progress?.alongMeters ?: 0.0
             val from = rawFrom.coerceIn(0.0, max(0.0, total - 0.5))
             // Near the destination the slice can collapse to a single point. Keep the last few
@@ -138,26 +192,31 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     polylines += MapPolylineItem(
                         id = "route-done",
                         coords = done,
-                        colorHex = 0x64748BL,
-                        width = 6.5,
+                        colorHex = MapLineStyle.DONE_COLOR,
+                        width = MapLineStyle.DONE_WIDTH,
                         dashed = false,
                         isAlternative = false,
                         routeIndex = -1,
                         revision = sliceRevision(geo, 0.0, from),
+                        alpha = MapLineStyle.DONE_ALPHA,
                     )
                 }
             }
-            // Solid Aurora blue line for both driving and walking (R03/R08/R09).
+            // Solid Aurora blue core for both driving and walking (R03/R08/R09). Width is in MapKit
+            // points, not MapLibre pixels: 6.2 pt plus a 1 pt casing each side matches the 12 px
+            // reference line at the same pedestrian scale on a 2x/3x phone.
             if (ahead.size >= 2) {
                 polylines += MapPolylineItem(
                     id = "route-main-${mainRoute.id}",
                     coords = ahead,
                     colorHex = routeColor,
-                    width = if (navigating) 8.5 else 7.5,
+                    width = if (navigating) MapLineStyle.ACTIVE_WIDTH else MapLineStyle.PREVIEW_WIDTH,
                     dashed = false,
                     isAlternative = false,
                     routeIndex = dir?.selected ?: 0,
                     revision = sliceRevision(geo, if (arrived) max(0.0, total - 30.0) else from, total),
+                    alpha = MapLineStyle.ACTIVE_ALPHA,
+                    casing = true,
                 )
             }
             // Traffic slowdown spans overlaid on the route when present.
@@ -176,13 +235,37 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                             id = "traffic-$idx",
                             coords = piece,
                             colorHex = col,
-                            width = 8.0,
+                            width = MapLineStyle.TRAFFIC_WIDTH,
                             dashed = false,
                             isAlternative = false,
                             routeIndex = -1,
                             revision = sliceRevision(geo, a, b),
+                            alpha = MapLineStyle.TRAFFIC_ALPHA,
                         )
                     }
+                }
+            }
+            // Previewed junction: a short, wider cyan overlay on the actual turn geometry. Separate
+            // id and layer from the live route so a swipe never changes the accepted route.
+            val previewAt = model.previewIndex
+                ?.takeIf { model.previewRouteId == mainRoute.id }
+                ?.let { mainRoute.maneuvers.getOrNull(it) }
+            if (previewAt != null) {
+                val anchor = previewAt.alongMeters.coerceIn(0.0, total)
+                val piece = Geo.slice(mainRoute.polyline, max(0.0, anchor - 45.0), min(total, anchor + 70.0), geo.cum)
+                if (piece.size >= 2) {
+                    polylines += MapPolylineItem(
+                        id = "preview-highlight",
+                        coords = piece,
+                        colorHex = MapLineStyle.HIGHLIGHT_COLOR,
+                        width = MapLineStyle.HIGHLIGHT_WIDTH,
+                        dashed = false,
+                        isAlternative = false,
+                        routeIndex = -1,
+                        revision = sliceRevision(geo, max(0.0, anchor - 45.0), min(total, anchor + 70.0)),
+                        alpha = 0.95,
+                        casing = true,
+                    )
                 }
             }
         }
@@ -273,10 +356,16 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     }
 
     // 5. Speed and plate cameras from the same shared OSM/Waze store the MapLibre renderer uses.
+    // Viewport filtering happens before the cap, so an unrelated old object cannot push a camera
+    // that is actually on screen out of the list.
     val cameraZoom = model.map?.cameraPosition?.zoom ?: 0.0
+    val viewport = model.map?.visibleBounds
+    val center = model.map?.cameraPosition?.target
     if (cameraZoom >= 12 && (s.speedCameras || s.plateCameras)) {
         model.kiteMap?.cameraItems().orEmpty()
             .filter { if (it.kind == RoadCamera.Kind.SPEED) s.speedCameras else s.plateCameras }
+            .filter { inside(viewport, it.location) }
+            .sortedBy { if (center != null) center.distanceTo(it.location) else 0.0 }
             .take(400)
             .forEach { cam ->
                 pins += MapPinItem(
@@ -292,23 +381,27 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             }
     }
 
-    // 6. Route, viewport and live Waze alerts when enabled.
+    // 6. Route, viewport and live Waze alerts when enabled. While browsing with a planned route
+    // open, the viewport feed still belongs on the map (MapLibre draws it too).
     if (s.wazeOn && s.wazeOnMap) {
-        val browse = if (nav == null && dir == null) model.kiteMap?.browseAlerts().orEmpty() else emptyList()
+        val browse = if (nav == null) model.kiteMap?.browseAlerts().orEmpty() else emptyList()
         val alerts = (nav?.liveAlerts ?: if (dir != null) model.routeReports else emptyList()) + browse
         val seen = mutableSetOf<String>()
-        alerts.filter { s.shows(it) && seen.add(it.id) }.take(40).forEach { a ->
-            pins += MapPinItem(
-                id = "waze:${a.id}",
-                lat = a.location.lat,
-                lng = a.location.lng,
-                title = a.title,
-                subtitle = a.street ?: "via Waze",
-                kind = "waze",
-                colorHex = MapIcons.wazeColor(a.kind),
-                selected = false,
-            )
-        }
+        alerts.filter { s.shows(it) && seen.add(it.id) && inside(viewport, it.location) }
+            .sortedBy { if (center != null) center.distanceTo(it.location) else 0.0 }
+            .take(40)
+            .forEach { a ->
+                pins += MapPinItem(
+                    id = "waze:${a.id}",
+                    lat = a.location.lat,
+                    lng = a.location.lng,
+                    title = a.title,
+                    subtitle = a.street ?: "via Waze",
+                    kind = "waze",
+                    colorHex = MapIcons.wazeColor(a.kind),
+                    selected = false,
+                )
+            }
     }
 
     // 7. Previewed maneuver: one highlighted junction, independent of the live next instruction.
@@ -353,6 +446,18 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     val validFix = fix?.takeIf { it.lat.isFinite() && it.lng.isFinite() && !(abs(it.lat) < 1e-7 && abs(it.lng) < 1e-7) }
     val showUser = !navigating && LocationService.authorized && validFix != null
+    if (isDebugBuild) {
+        // Counts and stable ids only: no user coordinates, addresses or keys.
+        val camPins = pins.filter { it.kind.startsWith("camera-") }
+        val wazePins = pins.filter { it.kind == "waze" }
+        val signature = "${camPins.size}/${wazePins.size}/${camPins.take(2).joinToString(",") { it.id }}/" +
+            camPins.size + "/" + wazePins.take(2).joinToString(",") { it.id }
+        if (signature != lastFeedLog) {
+            lastFeedLog = signature
+            klog("KiteFeed", "apple viewport zoom=${fmt("%.1f", cameraZoom)} cameras=${camPins.size} " +
+                "waze=${wazePins.size} ids=${(camPins.take(2) + wazePins.take(2)).joinToString(",") { it.id }}")
+        }
+    }
     return MapRenderSnapshot(
         dark = dark,
         satellite = s.satellite,
@@ -362,6 +467,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         userLng = validFix?.lng ?: 0.0,
         hasUserHeading = showUser && (validFix?.courseKnown == true) && (validFix?.speed ?: 0.0) > 0.5,
         userHeading = validFix?.course ?: 0.0,
+        // If Google's map layer is unavailable, keep Apple's real places rather than an empty map
+        // under a "Google Places" label. The preference is kept separately in Settings.
+        showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable),
         navigating = navigating,
         polylines = polylines,
         pins = pins,

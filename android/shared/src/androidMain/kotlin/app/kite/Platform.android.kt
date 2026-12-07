@@ -48,6 +48,10 @@ actual fun systemCountry(): String = Locale.getDefault().country
 
 actual val isIos: Boolean = false
 
+actual val isDebugBuild: Boolean = runCatching {
+    Class.forName("app.kite.shared.BuildConfig").getField("DEBUG").getBoolean(null)
+}.getOrDefault(false)
+
 actual fun haptic(long: Boolean) {
     AndroidHost.activity?.window?.decorView?.performHapticFeedback(
         if (long) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK)
@@ -62,4 +66,5 @@ actual fun keepScreenOn(on: Boolean) {
 }
 
 actual val googlePlacesApiKey: String? = null
+actual val googlePlacesMapLayerAvailable: Boolean = false
 actual val appleMapsAvailable: Boolean = false

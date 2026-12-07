@@ -20,9 +20,9 @@ private final class AuroraAnnotation: NSObject, MKAnnotation {
     var title: String?
     var subtitle: String?
     let pinId: String
-    let kind: String
-    let colorHex: Int64
-    let isSelectedPin: Bool
+    var kind: String
+    var colorHex: Int64
+    var isSelectedPin: Bool
     var bearing: Double = 0.0
 
     init(
@@ -50,27 +50,30 @@ private final class AuroraAnnotation: NSObject, MKAnnotation {
 private final class AuroraPolyline: MKPolyline {
     var lineId: String = ""
     var colorHex: Int64 = 0x0055FF
-    var lineWidth: CGFloat = 7.5
+    var lineWidth: CGFloat = 6.2
+    var lineAlpha: CGFloat = 1.0
+    var hasCasing: Bool = false
     var isDashed: Bool = false
     var isAlternative: Bool = false
     var routeIndex: Int32 = -1
     var revision: Int64 = 0
 }
 
-/** Casing + core in one renderer: the active route stays readable over light and satellite maps. */
+/** A thin dark casing plus one solid core: the active route stays readable on light and dark maps. */
 private final class AuroraPolylineRenderer: MKPolylineRenderer {
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let poly = overlay as? AuroraPolyline
-        let alpha: CGFloat = poly?.isAlternative == true ? 0.78 : 0.98
-        let casing = UIColor(white: 0.02, alpha: alpha * 0.55)
-        let casingWidth = lineWidth + (poly?.isAlternative == true ? 2.0 : 3.0)
+        guard let poly, poly.hasCasing, !poly.isDashed else {
+            super.draw(mapRect, zoomScale: zoomScale, in: context)
+            return
+        }
+        // MKOverlayRenderer works in map points; dividing by zoomScale gives a constant 1 pt edge
+        // per side at every zoom. The core is drawn once, by super.draw below.
+        let casingWidth = poly.lineWidth + 2.0
         context.saveGState()
         context.setLineCap(.round)
         context.setLineJoin(.round)
-        if poly?.isDashed == true {
-            context.setLineDash(phase: 0, lengths: [2.0 / zoomScale, 8.0 / zoomScale])
-        }
-        context.setStrokeColor(casing.cgColor)
+        context.setStrokeColor(UIColor(white: 0.02, alpha: 0.52 * poly.lineAlpha).cgColor)
         context.setLineWidth(casingWidth / zoomScale)
         if let path { context.addPath(path) }
         context.strokePath()
@@ -86,14 +89,15 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var lastDark: Bool?
     private var lastSatellite: Bool?
     private var lastTraffic: Bool?
-    private var lastPinSignature: String = ""
-
+    private var lastApplePoi: Bool?
     private var userAnnotation: AuroraAnnotation?
     private var navPuckAnnotation: AuroraAnnotation?
     /** Overlays by stable id; only changed revisions are replaced, so a GPS tick never wipes the route. */
     private var renderedPolylines: [String: AuroraPolyline] = [:]
-    private var renderedPolylineRevision: [String: Int64] = [:]
-    private var renderedPinAnnotations: [AuroraAnnotation] = []
+    /** Geometry revision + paint signature. A style-only change must rebuild the overlay too. */
+    private var renderedPolylineStyle: [String: String] = [:]
+    private var renderedPinAnnotations: [String: AuroraAnnotation] = [:]
+    private var renderedPinSignatures: [String: String] = [:]
     /** Sequential measurement: the next tap on the map or a pin is B, not a place selection. */
     private var measureMode = false
     /** Debounced "camera settled" callback: follow ticks are individual camera sets, not idles. */
@@ -136,7 +140,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         measure.delegate = self
         mapView.addGestureRecognizer(measure)
 
-        applyMapConfiguration(dark: true, satellite: false, traffic: true)
+        applyMapConfiguration(dark: true, satellite: false, traffic: true, applePoi: true)
     }
 
     func destroy() {
@@ -145,8 +149,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         mapView.removeOverlays(mapView.overlays)
         mapView.removeAnnotations(mapView.annotations)
         renderedPolylines.removeAll()
-        renderedPolylineRevision.removeAll()
+        renderedPolylineStyle.removeAll()
         renderedPinAnnotations.removeAll()
+        renderedPinSignatures.removeAll()
     }
 
     private func onMain(_ block: @escaping () -> Void) {
@@ -162,36 +167,38 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     private func applySnapshotOnMain(_ snapshot: MapRenderSnapshot) {
-        applyMapConfiguration(dark: snapshot.dark, satellite: snapshot.satellite, traffic: snapshot.showTraffic)
+        applyMapConfiguration(dark: snapshot.dark, satellite: snapshot.satellite, traffic: snapshot.showTraffic, applePoi: snapshot.showApplePoi)
         updateUserLocation(snapshot)
         updatePolylines(snapshot.polylines)
         updatePins(snapshot.pins)
     }
 
-    private func applyMapConfiguration(dark: Bool, satellite: Bool, traffic: Bool) {
-        if lastDark == dark && lastSatellite == satellite && lastTraffic == traffic { return }
+    private func applyMapConfiguration(dark: Bool, satellite: Bool, traffic: Bool, applePoi: Bool) {
+        if lastDark == dark && lastSatellite == satellite && lastTraffic == traffic && lastApplePoi == applePoi { return }
         lastDark = dark
         lastSatellite = satellite
         lastTraffic = traffic
+        lastApplePoi = applePoi
 
         // A configuration change can drop the overlay renderers. Rebuild them with the next snapshot
         // instead of trusting a renderer that may no longer be attached.
         if !renderedPolylines.isEmpty {
             mapView.removeOverlays(renderedPolylines.values.map { $0 as MKOverlay })
             renderedPolylines.removeAll()
-            renderedPolylineRevision.removeAll()
+            renderedPolylineStyle.removeAll()
         }
 
         mapView.overrideUserInterfaceStyle = dark ? .dark : .light
+        let filter: MKPointOfInterestFilter = applePoi ? .includingAll : .excludingAll
         if satellite {
             let cfg = MKHybridMapConfiguration(elevationStyle: .realistic)
             cfg.showsTraffic = traffic
-            cfg.pointOfInterestFilter = .includingAll
+            cfg.pointOfInterestFilter = filter
             mapView.preferredConfiguration = cfg
         } else {
             let cfg = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: .default)
             cfg.showsTraffic = traffic
-            cfg.pointOfInterestFilter = .includingAll
+            cfg.pointOfInterestFilter = filter
             mapView.preferredConfiguration = cfg
         }
     }
@@ -235,16 +242,17 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             present.insert(item.id)
             let count = item.coords.count
             let existing = renderedPolylines[item.id]
-            let sameRevision = renderedPolylineRevision[item.id] == item.revision
+            let styleKey = "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.casing)|\(item.routeIndex)"
+            let sameStyle = renderedPolylineStyle[item.id] == styleKey
             let stillOnMap = existing.map { overlay in mapView.overlays.contains { ($0 as AnyObject) === overlay } } ?? false
-            if count >= 2, let existing, sameRevision, existing.pointCount == count, stillOnMap {
+            if count >= 2, let existing, sameStyle, existing.pointCount == count, stillOnMap {
                 continue
             }
 
             if let old = renderedPolylines[item.id] {
                 mapView.removeOverlay(old)
                 renderedPolylines.removeValue(forKey: item.id)
-                renderedPolylineRevision.removeValue(forKey: item.id)
+                renderedPolylineStyle.removeValue(forKey: item.id)
             }
             guard count >= 2 else { continue }
 
@@ -257,12 +265,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             poly.lineId = item.id
             poly.colorHex = item.colorHex
             poly.lineWidth = CGFloat(item.width)
+            poly.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
+            poly.hasCasing = item.casing
             poly.isDashed = item.dashed
             poly.isAlternative = item.isAlternative
             poly.routeIndex = item.routeIndex
             poly.revision = item.revision
             renderedPolylines[item.id] = poly
-            renderedPolylineRevision[item.id] = item.revision
+            renderedPolylineStyle[item.id] = styleKey
             // Added in snapshot order (alternatives, driven part, active route, traffic), so the
             // active route keeps a higher presentation priority than the grey ones.
             mapView.addOverlay(poly, level: .aboveRoads)
@@ -272,7 +282,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         for id in stale {
             if let poly = renderedPolylines[id] { mapView.removeOverlay(poly) }
             renderedPolylines.removeValue(forKey: id)
-            renderedPolylineRevision.removeValue(forKey: id)
+            renderedPolylineStyle.removeValue(forKey: id)
         }
         reorderOverlays(items)
     }
@@ -289,18 +299,26 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     private func updatePins(_ items: [MapPinItem]) {
-        let sig = items.map { "\($0.id):\($0.lat),\($0.lng):\($0.title):\($0.subtitle):\($0.kind):\($0.selected):\($0.colorHex)" }.joined(separator: "|")
-        if sig == lastPinSignature { return }
-        lastPinSignature = sig
-
-        if !renderedPinAnnotations.isEmpty {
-            mapView.removeAnnotations(renderedPinAnnotations)
-            renderedPinAnnotations.removeAll()
-        }
-
-        var next: [AuroraAnnotation] = []
-        next.reserveCapacity(items.count)
+        var present = Set<String>()
+        present.reserveCapacity(items.count)
         for item in items {
+            present.insert(item.id)
+            let sig = "\(item.lat),\(item.lng)|\(item.title)|\(item.subtitle)|\(item.kind)|\(item.selected)|\(item.colorHex)"
+            if let existing = renderedPinAnnotations[item.id] {
+                let stillOnMap = mapView.annotations.contains { ($0 as AnyObject?) === existing }
+                if renderedPinSignatures[item.id] == sig && stillOnMap { continue }
+                // Stable id: move/restyle in place, which keeps a selected detail and its tap target.
+                existing.coordinate = CLLocationCoordinate2D(latitude: item.lat, longitude: item.lng)
+                existing.title = item.title.isEmpty ? nil : item.title
+                existing.subtitle = item.subtitle.isEmpty ? nil : item.subtitle
+                existing.kind = item.kind
+                existing.colorHex = item.colorHex
+                existing.isSelectedPin = item.selected
+                if let v = mapView.view(for: existing) { configureMarker(v, ann: existing) }
+                renderedPinSignatures[item.id] = sig
+                if !stillOnMap { mapView.addAnnotation(existing) }
+                continue
+            }
             let ann = AuroraAnnotation(
                 pinId: item.id,
                 coordinate: CLLocationCoordinate2D(latitude: item.lat, longitude: item.lng),
@@ -310,12 +328,28 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 colorHex: item.colorHex,
                 isSelectedPin: item.selected
             )
-            next.append(ann)
+            renderedPinAnnotations[item.id] = ann
+            renderedPinSignatures[item.id] = sig
+            mapView.addAnnotation(ann)
         }
-        renderedPinAnnotations = next
-        if !next.isEmpty {
-            mapView.addAnnotations(next)
+        let stale = renderedPinAnnotations.keys.filter { !present.contains($0) }
+        for id in stale {
+            if let ann = renderedPinAnnotations[id] { mapView.removeAnnotation(ann) }
+            renderedPinAnnotations.removeValue(forKey: id)
+            renderedPinSignatures.removeValue(forKey: id)
         }
+    }
+
+    /** Marker appearance from its stable annotation, used both on create and on a style-only update. */
+    private func configureMarker(_ view: MKAnnotationView, ann: AuroraAnnotation) {
+        guard let mv = view as? MKMarkerAnnotationView else { return }
+        mv.markerTintColor = uiColor(ann.colorHex)
+        mv.glyphTintColor = .white
+        mv.canShowCallout = false
+        mv.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
+        mv.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
+        mv.titleVisibility = ann.isSelectedPin ? .visible : .adaptive
+        mv.glyphImage = UIImage(systemName: symbolName(for: ann.kind))
     }
 
     func setMeasureMode(active: Bool) {
@@ -372,14 +406,18 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         return min(max(z, 1.0), 20.0)
     }
 
-    private func adjustedCenter(lat: Double, lng: Double, zoom: Double, bearing: Double, topPad: Double, bottomPad: Double) -> CLLocationCoordinate2D {
+    private func adjustedCenter(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double = 0.0, topPad: Double, bottomPad: Double) -> CLLocationCoordinate2D {
         let netShiftPt = (topPad - bottomPad) * 0.5
         if abs(netShiftPt) < 1.0 {
             return CLLocationCoordinate2D(latitude: lat, longitude: lng)
         }
+        // A pitched view compresses ground distance vertically. Move the target by the screen
+        // offset divided by sin(pitch), so the user still lands at the padded anchor (70% down)
+        // instead of ~30 pt too high. At pitch 0 the projection is 1:1.
+        let projection = tilt > 1.0 ? max(0.35, sin(tilt * .pi / 180.0)) : 1.0
         // Shift camera target along the current heading so the user's anchor sits lower/higher on screen.
         let metersPerPt = (40_075_016.686 * max(cos(lat * .pi / 180.0), 0.15)) / (512.0 * pow(2.0, min(max(zoom, 1.0), 20.0)))
-        let shiftMeters = netShiftPt * metersPerPt
+        let shiftMeters = (netShiftPt / projection) * metersPerPt
         let rad = bearing * .pi / 180.0
         let dLat = (shiftMeters * cos(rad)) / 111_320.0
         let dLng = (shiftMeters * sin(rad)) / (111_320.0 * max(cos(lat * .pi / 180.0), 0.15))
@@ -390,7 +428,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     private func makeCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double) -> MKMapCamera {
-        let target = adjustedCenter(lat: lat, lng: lng, zoom: zoom, bearing: bearing, topPad: topPad, bottomPad: bottomPad)
+        let target = adjustedCenter(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
         let cam = MKMapCamera(
             lookingAtCenter: target,
             fromDistance: distanceForZoom(zoom, lat: target.latitude),
@@ -448,8 +486,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     func getCameraPosition() -> AppleCameraState {
         let cam = mapView.camera
         let c = cam.centerCoordinate
-        let z = zoomForDistance(cam.centerCoordinateDistance, lat: c.latitude)
-        return AppleCameraState(lat: c.latitude, lng: c.longitude, zoom: z, bearing: cam.heading, tilt: Double(cam.pitch))
+        // Report the same "meters across the view" zoom MapLibre uses. centerCoordinateDistance
+        // changes with pitch and would shift the radar threshold between renderers.
+        let b = mapView.region
+        let widthPt = max(Double(mapView.bounds.width), 1.0)
+        let cosLat = max(cos(c.latitude * .pi / 180.0), 0.15)
+        let metersAcross = max(abs(b.span.longitudeDelta) * 111_320.0 * cosLat, 1.0)
+        let z = log2(40_075_016.686 * cosLat * widthPt / (512.0 * metersAcross))
+        return AppleCameraState(lat: c.latitude, lng: c.longitude, zoom: min(max(z, 1.0), 20.0), bearing: cam.heading, tilt: Double(cam.pitch))
     }
 
     func getVisibleBounds() -> AppleBoundsState? {
@@ -576,6 +620,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+        // The arrow image does not rotate with the map by itself: keep it pointing along the road
+        // as the camera heading changes between GPS fixes.
+        if let puck = navPuckAnnotation, let v = mapView.view(for: puck) {
+            v.transform = CGAffineTransform(rotationAngle: CGFloat((puck.bearing - mapView.camera.heading) * .pi / 180.0))
+        }
         callbacks.onCameraChanged(camera: getCameraPosition())
     }
 
@@ -661,13 +710,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         let mv = (mapView.dequeueReusableAnnotationView(withIdentifier: reuseId) as? MKMarkerAnnotationView)
             ?? MKMarkerAnnotationView(annotation: ann, reuseIdentifier: reuseId)
         mv.annotation = ann
-        mv.markerTintColor = uiColor(ann.colorHex)
-        mv.glyphTintColor = .white
-        mv.canShowCallout = false
-        mv.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
-        mv.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
-        mv.titleVisibility = ann.isSelectedPin ? .visible : .adaptive
-        mv.glyphImage = UIImage(systemName: symbolName(for: ann.kind))
+        configureMarker(mv, ann: ann)
         return mv
     }
 

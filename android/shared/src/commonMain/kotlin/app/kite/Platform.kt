@@ -32,6 +32,9 @@ expect fun systemCountry(): String
 /** Which phone this is. */
 expect val isIos: Boolean
 
+/** True in a debug build; used to keep diagnostic feed counts out of release logs. */
+expect val isDebugBuild: Boolean
+
 /** A short buzz: a tick for a tap on the map, or a longer one for a long press. */
 expect fun haptic(long: Boolean = false)
 
@@ -86,6 +89,9 @@ expect fun filesDir(): String
 
 /** Official Google Places API key configured for iOS Places UI Kit, or null if not supplied. */
 expect val googlePlacesApiKey: String?
+
+/** Whether the official Google Places UI Kit map layer (not only search) is linked and authorised. */
+expect val googlePlacesMapLayerAvailable: Boolean
 
 /** Whether the native Apple Maps (MKMapView) renderer is available on this platform. */
 expect val appleMapsAvailable: Boolean
