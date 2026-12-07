@@ -124,7 +124,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
         }.collect { kiteMap.render() }
     }
     // Kept on while driving; once arrived the phone goes in a pocket, so the screen may sleep.
-    val screenOn = model.nav?.let { !it.arrived } ?: (model.cruise != null)
+    val screenOn = model.transitJourney != null || model.nav?.let { !it.arrived } ?: (model.cruise != null)
     LaunchedEffect(screenOn) { keepScreenOn(screenOn) }
     // The iPhone keyboard and clock follow Kite's theme, so dark mode gets a dark keyboard.
     val darkLook = LocalDark.current
@@ -159,15 +159,17 @@ fun KiteScreen(model: AppModel = Kite.model) {
         }
 
         val nav = model.nav
+        val journey = model.transitJourney
         when {
-            nav != null -> NavigationOverlay(model, nav)
-            model.cruise != null -> model.cruise?.let { CruiseOverlay(model, it) }
-            model.directions != null -> DirectionsOverlay(model)
-            else -> when (model.tab) {
-                AppTab.MAP -> BrowseOverlay(model)
-                AppTab.SAVED -> SavedPage(model)
-                AppTab.SETTINGS -> SettingsPage(model)
-            }
+                journey != null -> TransitJourneyOverlay(model, journey)
+                nav != null -> NavigationOverlay(model, nav)
+                model.cruise != null -> model.cruise?.let { CruiseOverlay(model, it) }
+                model.directions != null -> DirectionsOverlay(model)
+                else -> when (model.tab) {
+                    AppTab.MAP -> BrowseOverlay(model)
+                    AppTab.SAVED -> SavedPage(model)
+                    AppTab.SETTINGS -> SettingsPage(model)
+                }
         }
         val info = model.wazeInfo
         if (info != null) {

@@ -321,7 +321,22 @@ fun DepartureBoard(model: AppModel, place: Place) {
         val b = board
         when {
             b != null -> {
-                for (d in b.departures.take(8)) Row(Modifier.fillMaxWidth().tap { model.openTransitLine(d.tripId) }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (d in b.departures.take(8)) Row(Modifier.fillMaxWidth().tap {
+                    model.openTransitLine(
+                        d.tripId,
+                        boarding = TransitBoarding(
+                            tripId = d.tripId.orEmpty(),
+                            line = d.line,
+                            directionId = d.directionId,
+                            headsign = d.headsign,
+                            routeId = d.routeId,
+                            stopId = d.stopId,
+                            stopName = place.name,
+                            depart = d.time,
+                            serviceAt = d.time,
+                        ),
+                    )
+                }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     LineChip(TransitLeg(isWalk = false, mode = d.mode, line = d.line, color = d.color, textColor = d.textColor))
                     Text(d.headsign, fontSize = KType.subheadline, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Column(horizontalAlignment = Alignment.End) {

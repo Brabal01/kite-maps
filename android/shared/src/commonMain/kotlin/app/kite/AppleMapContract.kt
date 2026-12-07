@@ -241,8 +241,12 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 polylines += MapPolylineItem(
                     id = "route-main-${mainRoute.id}",
                     coords = ahead,
-                    colorHex = routeColor,
-                    width = if (navigating) MapLineStyle.ACTIVE_WIDTH else MapLineStyle.PREVIEW_WIDTH,
+                    colorHex = mainRoute.colorHex ?: routeColor,
+                    width = when {
+                        mainRoute.colorHex != null -> TransitStyle.ACTIVE_RIDE_WIDTH
+                        navigating -> MapLineStyle.ACTIVE_WIDTH
+                        else -> MapLineStyle.PREVIEW_WIDTH
+                    },
                     dashed = false,
                     isAlternative = false,
                     routeIndex = dir?.selected ?: 0,

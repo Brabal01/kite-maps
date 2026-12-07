@@ -163,4 +163,94 @@ class TransitDetailTests {
         assertTrue(TransitStyle.CONTEXT_RIDE_WIDTH in 2.0..3.0)
     }
 
+    @Test
+    fun aTransitJourneyHasTheFullWalkWaitRideAlightWalkSequence() {
+        val json = """
+        {"itineraries":[{"startTime":"2026-12-07T20:02:00Z","endTime":"2026-12-07T20:40:00Z","duration":2280,"transfers":0,
+          "legs":[
+            {"mode":"WALK","startTime":"2026-12-07T20:02:00Z","endTime":"2026-12-07T20:04:00Z","duration":120,"distance":350,
+             "from":{"name":"Start","lat":49.5900,"lon":17.2500},"to":{"name":"Stop A","stopId":"stop-a","lat":49.5910,"lon":17.2510}},
+            {"mode":"TRAM","startTime":"2026-12-07T20:09:00Z","endTime":"2026-12-07T20:30:00Z","duration":1260,
+             "tripId":"trip-1","routeId":"route-1","directionId":"0","routeShortName":"2",
+             "from":{"name":"Stop A","stopId":"stop-a","lat":49.5910,"lon":17.2510,"departure":"2026-12-07T20:09:00Z"},
+             "to":{"name":"Stop C","stopId":"stop-c","lat":49.5930,"lon":17.2530,"arrival":"2026-12-07T20:30:00Z"},
+             "intermediateStops":[{"name":"Stop B","stopId":"stop-b","lat":49.5920,"lon":17.2520,"arrival":"2026-12-07T20:20:00Z","departure":"2026-12-07T20:21:00Z"}]},
+            {"mode":"WALK","startTime":"2026-12-07T20:30:00Z","endTime":"2026-12-07T20:40:00Z","duration":600,"distance":700,
+             "from":{"name":"Stop C","lat":49.5930,"lon":17.2530},"to":{"name":"End","lat":49.5950,"lon":17.2550}}
+          ]}]}
+        """.trimIndent()
+        val trip = Transitous.parse(json.encodeToByteArray()).single()
+        val plan = TransitPhases.build(trip, destination = Place("end", "End", LatLng(49.5950, 17.2550), "test"))
+        assertNotNull(plan)
+        assertEquals(
+            listOf(TransitPhaseKind.WALK, TransitPhaseKind.WAIT, TransitPhaseKind.RIDE, TransitPhaseKind.ALIGHT, TransitPhaseKind.WALK),
+            plan.phases.map { it.kind },
+        )
+        assertEquals(listOf("trip-1"), plan.tripIds)
+        assertEquals("Stop A", plan.phases[1].fromName)
+        assertEquals("Stop C", plan.phases[3].fromName)
+        var state = TransitJourneyState(plan)
+        assertEquals(TransitPhaseKind.WALK, state.phase?.kind)
+        state = state.advance()
+        assertEquals(TransitPhaseKind.WAIT, state.phase?.kind)
+        state = state.board()
+        assertEquals(TransitPhaseKind.RIDE, state.phase?.kind)
+        assertEquals("trip-1", state.phase?.tripId)
+        state = state.advance()
+        assertEquals(TransitPhaseKind.ALIGHT, state.phase?.kind)
+        state = state.alight()
+        assertEquals(TransitPhaseKind.WALK, state.phase?.kind)
+        state = state.advance()
+        assertTrue(state.done)
+    }
+
+    @Test
+    fun aBoardingAndAlightingChoiceKeepsTheExactTripAndClipsTheRide() {
+        val path = listOf(
+            LatLng(49.5900, 17.2500), LatLng(49.5910, 17.2510),
+            LatLng(49.5920, 17.2520), LatLng(49.5930, 17.2530),
+        )
+        val ride = TransitLeg(false, "TRAM", line = "2", color = 0xC2410C, path = path, tripId = "trip-1", routeId = "route-1", directionId = "0")
+        ride.shapeKind = "provider"
+        ride.stopTimes = listOf(
+            TransitStop("a", "Stop A", 49.5900, 17.2500, 1000L, null, "1", false, 0),
+            TransitStop("b", "Stop B", 49.5910, 17.2510, 2000L, null, "1", false, 1),
+            TransitStop("c", "Stop C", 49.5920, 17.2520, 3000L, null, "1", false, 2),
+            TransitStop("d", "Stop D", 49.5930, 17.2530, 4000L, null, "1", false, 3),
+        )
+        ride.fromStopId = "a"; ride.toStopId = "d"; ride.stops = 3
+        val trip = TransitTrip(1000L, 4000L, 3000.0, 0, listOf(ride), id = "service-1")
+        val boarding = TransitBoarding("trip-1", "2", "0", "D", "route-1", "b", "Stop B", 2000L, 2000L)
+        val plan = TransitPhases.build(trip, boarding, alightStopId = "d")
+        assertNotNull(plan)
+        assertEquals(listOf(TransitPhaseKind.WAIT, TransitPhaseKind.RIDE, TransitPhaseKind.ALIGHT), plan.phases.map { it.kind })
+        val phase = plan.phases[1]
+        assertEquals("trip-1", phase.tripId)
+        assertEquals("Stop B", phase.fromName)
+        assertEquals("Stop D", phase.toName)
+        assertEquals(2, phase.stops)
+        assertTrue(phase.path.size >= 2)
+        assertEquals(2000L, phase.depart)
+        assertEquals(4000L, phase.arrive)
+        assertNull(TransitPhases.build(trip, boarding, alightStopId = null), "a departure without a chosen exit cannot start")
+    }
+
+    @Test
+    fun cancelledOrLeftTripsAreReportedInsteadOfStarted() {
+        val ride = TransitLeg(false, "BUS", depart = 1_000L, arrive = 2_000L, line = "7", path = listOf(LatLng(49.59, 17.25), LatLng(49.60, 17.26)), tripId = "t1")
+        ride.shapeKind = "provider"
+        ride.stopTimes = listOf(
+            TransitStop("a", "A", 49.59, 17.25, 1_000L, null, null, false, 0),
+            TransitStop("b", "B", 49.60, 17.26, 2_000L, null, null, false, 1),
+        )
+        ride.fromStopId = "a"; ride.toStopId = "b"
+        ride.cancelled = true
+        val trip = TransitTrip(1_000L, 2_000L, 1_000.0, 0, listOf(ride), id = "t1")
+        val plan = TransitPhases.build(trip)!!
+        assertTrue(TransitPhases.startProblem(plan, nowMillis = 5_000L)!!.contains("cancelled"))
+        ride.cancelled = false
+        val live = TransitPhases.build(trip)!!
+        assertTrue(TransitPhases.startProblem(live, nowMillis = 500_000L)!!.contains("already left"))
+        assertNull(TransitPhases.startProblem(live, nowMillis = 1_500L))
+    }
 }

@@ -63,7 +63,7 @@ private fun String.lowercasedFirst(): String {
  * One drive, walk or ride: follows the user along the route, speaks the turns, and reroutes
  * when they leave it. The same rules as the iPhone app, line for line.
  */
-class Navigator(route0: Route, val destination: Place, stops0: List<Place>, private val scope: CoroutineScope) {
+class Navigator(route0: Route, val destination: Place, stops0: List<Place>, private val scope: CoroutineScope, private val quiet: Boolean = false) {
     var route by mutableStateOf(route0); private set
     var progress by mutableStateOf<RouteTracker.Progress?>(null); private set
     var rerouting by mutableStateOf(false); private set
@@ -145,7 +145,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private var quietMerges: Set<Double> = emptySet()
     /** The road matcher's lane counts into each roundabout on this route. */
     private var entryLanes: List<RoundaboutEntry> = emptyList()
+    /** Called after arrival; a transit phase uses [onArrived] for an immediate transition. */
     var onFinished: (() -> Unit)? = null
+    var onArrived: (() -> Unit)? = null
     /** Called after a reroute or an accepted alternative replaces the route identity. */
     var onRouteChanged: (() -> Unit)? = null
     private var toldContinue = mutableSetOf<Int>()
@@ -238,21 +240,26 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 
     init {
         Voice.warmUp()
-        val first = route0.maneuvers.firstOrNull { it.type != ManeuverType.DEPART } ?: route0.maneuvers.firstOrNull()
-        loadCameras()
-        loadWaze()
-        loadRoundabouts()
-        // The first step with how far it is ("In 300 yards, turn left"), so a turn a little way off
-        // doesn't sound like it's right here.
-        val firstWords = first?.let { f ->
-            if (f.alongMeters < 40 || f.type == ManeuverType.ARRIVE) "${f.spokenWords}."
-            else "In ${Fmt.spokenDistance(f.alongMeters)}, ${f.spokenWords.lowercasedFirst()}."
-        } ?: ""
-        speak("Starting route to ${destination.name}. $firstWords")
-        // That was the heads-up for the first step: not again a moment later, but still the turn itself.
-        if (first != null && first.alongMeters < 1500) {
-            val i = route0.maneuvers.indexOf(first)
-            if (i >= 0) spokenStage[i] = if (first.alongMeters < 40) 3 else if (first.alongMeters < 300) 2 else 1
+        if (quiet) {
+            // A transit ride follows the provider geometry without turn voice or driving alerts.
+            voiceState.value = VoiceMode.OFF
+        } else {
+            loadCameras()
+            loadWaze()
+            loadRoundabouts()
+            val first = route0.maneuvers.firstOrNull { it.type != ManeuverType.DEPART } ?: route0.maneuvers.firstOrNull()
+            // The first step with how far it is ("In 300 yards, turn left"), so a turn a little way off
+            // doesn't sound like it's right here.
+            val firstWords = first?.let { f ->
+                if (f.alongMeters < 40 || f.type == ManeuverType.ARRIVE) "${f.spokenWords}."
+                else "In ${Fmt.spokenDistance(f.alongMeters)}, ${f.spokenWords.lowercasedFirst()}."
+            } ?: ""
+            speak("Starting route to ${destination.name}. $firstWords")
+            // That was the heads-up for the first step: not again a moment later, but still the turn itself.
+            if (first != null && first.alongMeters < 1500) {
+                val i = route0.maneuvers.indexOf(first)
+                if (i >= 0) spokenStage[i] = if (first.alongMeters < 40) 3 else if (first.alongMeters < 300) 2 else 1
+            }
         }
     }
 
@@ -367,7 +374,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             fasterOffer = null
             fasterRoute = null
             estimating = false
-            speak("You have arrived at ${destination.name}" + (destinationSide?.let { ", on the $it." } ?: "."))
+            if (!quiet) speak("You have arrived at ${destination.name}" + (destinationSide?.let { ", on the $it." } ?: "."))
+            onArrived?.invoke()
             scope.launch {
                 delay(180_000)
                 if (arrived && !stopped) onFinished?.invoke()
@@ -375,7 +383,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             return
         }
         if (p.offsetMeters < 40) joinedRoute = true
-        if (p.offRoute && !estimated && !rerouting && (toPin > 150 || !nearPin) && (joinedRoute || p.offsetMeters > 400) && since(lastReroute) > 8) {
+        if (!quiet && p.offRoute && !estimated && !rerouting && (toPin > 150 || !nearPin) && (joinedRoute || p.offsetMeters > 400) && since(lastReroute) > 8) {
             reroute(loc)
             return
         }
@@ -824,6 +832,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     private fun announce(p: RouteTracker.Progress) {
+        if (quiet) return
         if (rerouting) return
         val i = p.nextIndex ?: return
         if (i >= route.maneuvers.size) return
@@ -865,6 +874,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 
     /** Every few minutes, asks the already-authorised provider for another way from here. */
     private fun checkTraffic(p: RouteTracker.Progress, loc: Fix) {
+        if (quiet) return
         val mode = route.mode
         val cooldown = when (mode) {
             TravelMode.DRIVE -> 240.0
@@ -1030,6 +1040,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     private fun reroute(loc: Fix, quiet: Boolean = false, adding: Place? = null) {
+        if (this.quiet) return
         klog("KiteTrace", "reroute from ${loc.lat},${loc.lng}")
         rerouting = true
         lastReroute = now()

@@ -136,6 +136,8 @@ data class Route(
     /** False when Google left steps out (it folds long motorway stretches away), so the turns can't be placed. */
     var stepsComplete: Boolean = true,
     val id: String = newId(),
+    /** Transit line colour while an active ride follows a provider shape; null for ordinary routes. */
+    var colorHex: Long? = null,
 ) {
     val durationSeconds: Double get() = trafficSeconds ?: typicalSeconds
 

@@ -1074,9 +1074,15 @@ class KiteMap(private val model: AppModel) {
         val trip = if (n == null) d?.pickedTrip ?: lineTrip else null
         val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
             (n?.nextManeuver?.alongMeters ?: "") + (main?.trafficSpans?.size ?: 0) +
-            (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L)
+            (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
+            "c${main?.colorHex ?: 0L}"
         if (key == lastRouteKey) return
         lastRouteKey = key
+        // A transit ride keeps its line colour; ordinary routes stay Aurora blue.
+        style.getLayer("vela-route-line")?.setProperties(
+            lineColor(c(main?.colorHex ?: 0x0055FF)),
+            lineWidth(if (main?.colorHex != null) 8f else 10f),
+        )
         // While choosing, the picked route gets a dark edge so it sits clearly on top; driving keeps the plain line.
         style.getLayer("vela-route-edge")?.setProperties(lineOpacity(if (n == null && alts.isNotEmpty()) 1f else 0f))
         val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null

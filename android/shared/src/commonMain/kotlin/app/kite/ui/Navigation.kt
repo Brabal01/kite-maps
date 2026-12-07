@@ -494,6 +494,230 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
     }
 }
 
+/**
+ * Active transit itinerary: one instruction, the exact line colours and a bottom bar that keeps the
+ * leg time and the whole-trip time visibly separate. Boarding and alighting stay explicit actions.
+ */
+@Composable
+fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
+    val dark = LocalDark.current
+    val phase = journey.phase ?: return
+    var expanded by remember { mutableStateOf(false) }
+    var now by remember { mutableLongStateOf(nowMillis()) }
+    LaunchedEffect(journey.phaseIndex) {
+        while (true) {
+            now = nowMillis()
+            delay(1_000)
+        }
+    }
+    androidx.compose.ui.backhandler.BackHandler { model.endTransitJourney() }
+
+    val nav = model.nav
+    val density = LocalDensity.current
+    val statusInset = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+    val depart = phase.depart
+    val missed = phase.kind == TransitPhaseKind.WAIT && depart != null && depart + 120_000 < now
+    val waitMinutes = depart?.let { max(0, ((it - now) / 60_000L).toInt()) }
+    val lineChip = if (phase.kind == TransitPhaseKind.RIDE || phase.kind == TransitPhaseKind.WAIT || phase.kind == TransitPhaseKind.ALIGHT) {
+        TransitLeg(false, phase.mode, routeType = phase.routeType, line = phase.line, color = phase.color, textColor = phase.textColor)
+    } else null
+    val progress = nav?.progress
+    val title = when (phase.kind) {
+        TransitPhaseKind.WALK -> if (phase.toName.isBlank()) "Walk" else "Walk to ${phase.toName}"
+        TransitPhaseKind.WAIT -> "Wait for ${phase.line.ifBlank { phase.vehicle.label }}"
+        TransitPhaseKind.RIDE -> "Ride ${phase.line.ifBlank { phase.vehicle.label }}"
+        TransitPhaseKind.ALIGHT -> "Get off at ${phase.toName}"
+    }
+    val subtitle = when (phase.kind) {
+        TransitPhaseKind.WALK -> listOfNotNull(
+            phase.toName.takeIf { it.isNotBlank() }?.let { "to $it" },
+            Fmt.duration(phase.durationSeconds).takeIf { phase.durationSeconds > 0 },
+        ).joinToString(" · ")
+        TransitPhaseKind.WAIT -> listOfNotNull(
+            phase.fromName.takeIf { it.isNotBlank() },
+            phase.fromPlatform?.let { "Platform $it" },
+            phase.headsign?.let { "→ $it" },
+            phase.delayMinutes?.takeIf { it != 0 }?.let { if (it > 0) "+$it min late" else "${-it} min early" },
+        ).joinToString(" · ")
+        TransitPhaseKind.RIDE -> listOfNotNull(
+            phase.headsign?.let { "→ $it" },
+            "${phase.stops} stop${if (phase.stops == 1) "" else "s"}",
+            phase.delayMinutes?.takeIf { it != 0 }?.let { if (it > 0) "+$it min late" else "${-it} min early" },
+        ).joinToString(" · ")
+        TransitPhaseKind.ALIGHT -> listOfNotNull(
+            phase.fromPlatform?.let { "Platform $it" },
+            phase.arrive?.let { "Scheduled ${Fmt.time(it)}" },
+        ).joinToString(" · ")
+    }
+    val metric = when (phase.kind) {
+        TransitPhaseKind.WAIT -> when {
+            missed -> "Left"
+            waitMinutes == null -> "Wait"
+            waitMinutes <= 0 -> "Now"
+            else -> "$waitMinutes min"
+        }
+        TransitPhaseKind.WALK -> progress?.remainingMeters?.let { Fmt.distance(it) } ?: "Walk"
+        TransitPhaseKind.RIDE -> progress?.remainingSeconds?.let { Fmt.duration(it) } ?: Fmt.duration(phase.durationSeconds)
+        TransitPhaseKind.ALIGHT -> phase.arrive?.let { Fmt.time(it) } ?: "Now"
+    }
+    val metricLabel = when (phase.kind) {
+        TransitPhaseKind.WAIT -> depart?.let { "departs ${Fmt.time(it)}" } ?: "boarding"
+        TransitPhaseKind.WALK -> progress?.remainingSeconds?.let { Fmt.duration(it) } ?: "this leg"
+        TransitPhaseKind.RIDE -> "to ${phase.toName}"
+        TransitPhaseKind.ALIGHT -> "alight"
+    }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Aurora.ctaGradient)
+                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
+                .padding(14.dp)
+                .onSizeChanged { model.navHeaderHeightDp = it.height / density.density + statusInset.value },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(Modifier.size(46.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.17f)), contentAlignment = Alignment.Center) {
+                Icon(transitPhaseIcon(phase), null, tint = Color.White, modifier = Modifier.size(25.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(title, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (lineChip != null && phase.kind != TransitPhaseKind.RIDE) LineChip(lineChip)
+                }
+                Text(subtitle, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.9f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val warning = model.transitStartError
+                    ?: if (phase.cancelled) "Cancelled by the provider" else if (missed) "This departure has left" else null
+                if (warning != null) Text(warning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFFD1D1))
+                else if (model.transitPhaseLoading) Text("Planning the walk…", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
+                else if (nav?.gpsLost == true) Text("GPS lost · continuing on the route", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(metric, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
+                Text(metricLabel, fontSize = 11.sp, color = Color.White.copy(alpha = 0.82f), maxLines = 1)
+            }
+        }
+
+        if (phase.kind == TransitPhaseKind.WAIT || phase.kind == TransitPhaseKind.ALIGHT ||
+            (phase.kind == TransitPhaseKind.RIDE && phase.cancelled)) {
+            val action = when {
+                phase.cancelled || missed -> "Choose another trip" to { model.endTransitJourney() }
+                phase.kind == TransitPhaseKind.WAIT -> "I boarded" to { model.boardTransit() }
+                else -> "I got off" to { model.alightTransit() }
+            }
+            AuroraPrimaryButton(
+                title = action.first,
+                icon = if (phase.kind == TransitPhaseKind.WAIT) Icons.Filled.DirectionsBus else Icons.Filled.Logout,
+                subtitle = when {
+                    phase.kind == TransitPhaseKind.WAIT -> "${phase.fromName} · ${phase.line}"
+                    phase.kind == TransitPhaseKind.RIDE -> "This service is cancelled"
+                    else -> "Continue to the next step"
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                height = 48.dp,
+                onClick = action.second,
+            )
+        }
+
+        if (expanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                    .glass(RoundedCornerShape(20.dp))
+                    .padding(12.dp)
+                    .heightIn(max = 280.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                journey.plan.phases.forEachIndexed { index, p ->
+                    val current = index == journey.phaseIndex
+                    val done = index < journey.phaseIndex
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(if (current) Aurora.accent(dark).copy(alpha = 0.14f) else Color.Transparent)
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(
+                            when {
+                                current -> Aurora.accent(dark)
+                                done -> secondaryText.copy(alpha = 0.45f)
+                                else -> secondaryText.copy(alpha = 0.7f)
+                            }))
+                        Text(transitPhaseTime(p), fontSize = KType.caption, fontWeight = FontWeight.SemiBold,
+                            color = if (current) primaryText else secondaryText, modifier = Modifier.width(42.dp))
+                        Icon(transitPhaseIcon(p), null, tint = if (current) Aurora.accent(dark) else secondaryText, modifier = Modifier.size(16.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(transitPhaseName(p), fontSize = KType.caption, fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
+                                color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (p.kind == TransitPhaseKind.RIDE) {
+                                Text("${p.stops} stop${if (p.stops == 1) "" else "s"} · ${Fmt.duration(p.durationSeconds)}",
+                                    fontSize = KType.caption2, color = secondaryText, maxLines = 1)
+                            }
+                        }
+                        if (p.kind == TransitPhaseKind.RIDE || p.kind == TransitPhaseKind.WAIT) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF000000 or TransitStyle.baseColor(p.color, p.vehicle))))
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                .onSizeChanged { model.navPanelHeightDp = it.height / density.density }
+                .navigationBarsPadding()
+                .glass(RoundedCornerShape(22.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val legSeconds = when {
+                    phase.kind == TransitPhaseKind.WAIT && depart != null -> max(0.0, (depart - now) / 1000.0)
+                    phase.durationSeconds > 0 -> phase.durationSeconds
+                    else -> null
+                }
+                Text("This leg ${legSeconds?.let { Fmt.duration(it) } ?: "—"}", fontSize = KType.caption, color = secondaryText)
+                Text(
+                    "Arrive ${journey.plan.trip.arrive?.let { Fmt.time(it) } ?: phase.arrive?.let { Fmt.time(it) } ?: "—"}" +
+                        " · whole trip ${Fmt.duration(journey.plan.totalSeconds)}",
+                    fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
+                )
+            }
+            Box(Modifier.size(44.dp).clip(CircleShape).tap { expanded = !expanded }.semantics { contentDescription = if (expanded) "Collapse timeline" else "Show timeline" },
+                contentAlignment = Alignment.Center) {
+                Icon(if (expanded) Icons.AutoMirrored.Filled.List else Icons.Filled.List, null, tint = primaryText, modifier = Modifier.size(22.dp))
+            }
+            Box(Modifier.size(44.dp).clip(CircleShape).tap { model.endTransitJourney() }.semantics { contentDescription = "End transit navigation" },
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, null, tint = primaryText, modifier = Modifier.size(22.dp))
+            }
+        }
+    }
+}
+
+private fun transitPhaseIcon(phase: TransitPhase): ImageVector = when (phase.kind) {
+    TransitPhaseKind.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
+    TransitPhaseKind.WAIT -> Icons.Filled.Schedule
+    TransitPhaseKind.RIDE -> vehicleIcon(phase.vehicle)
+    TransitPhaseKind.ALIGHT -> Icons.Filled.Flag
+}
+
+private fun transitPhaseName(phase: TransitPhase): String = when (phase.kind) {
+    TransitPhaseKind.WALK -> "Walk to ${phase.toName.ifBlank { "destination" }}"
+    TransitPhaseKind.WAIT -> "Wait for ${phase.line.ifBlank { phase.vehicle.label }} at ${phase.fromName}"
+    TransitPhaseKind.RIDE -> "Ride ${phase.line.ifBlank { phase.vehicle.label }} to ${phase.toName}"
+    TransitPhaseKind.ALIGHT -> "Get off at ${phase.toName}"
+}
+
+private fun transitPhaseTime(phase: TransitPhase): String =
+    (phase.depart ?: phase.arrive)?.let { Fmt.time(it) } ?: "—"
+
 /** A full-screen sheet with a title and one button on the right (Done or Close). */
 @Composable
 fun TripSheet(title: String, button: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {

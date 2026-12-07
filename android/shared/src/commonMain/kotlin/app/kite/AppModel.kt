@@ -144,6 +144,13 @@ class AppModel {
     /** The full-service detail opened from a transit leg, line chip or departure. */
     var transitLine by mutableStateOf<TransitLineState?>(null)
     private var transitLineJob: Job? = null
+    /** The active itinerary, kept across renderer switches and returning from the background. */
+    var transitJourney by mutableStateOf<TransitJourneyState?>(null); private set
+    /** A start/phase problem shown in the transit detail or active banner. */
+    var transitStartError by mutableStateOf<String?>(null)
+    /** A pedestrian route is being planned for the current phase. */
+    var transitPhaseLoading by mutableStateOf(false); private set
+    private var transitJourneyJob: Job? = null
     /** The single waiting plan; a newer intent cancels it instead of stacking a second reload. */
     private var pendingPlanJob: Job? = null
     private var pendingPlanIntent: String? = null
@@ -885,12 +892,13 @@ class AppModel {
      * Open the whole service for one verified provider trip id. The plan's own leg remains visible
      * as a fallback while `/api/v1/trip` loads; a failure never invents a different service.
      */
-    fun openTransitLine(tripId: String?, fallback: TransitTrip? = directions?.pickedTrip) {
+    fun openTransitLine(tripId: String?, fallback: TransitTrip? = directions?.pickedTrip, boarding: TransitBoarding? = null) {
         val id = tripId?.trim().orEmpty()
-        if (id.isEmpty() || nav != null) return
+        if (id.isEmpty() || nav != null || transitJourney != null) return
         val safeFallback = fallback?.takeIf { t -> t.serviceKey == id || t.rides.any { it.tripId == id } }
+        val exactBoarding = boarding ?: boardingOf(safeFallback, id)
         transitLineJob?.cancel()
-        transitLine = TransitLineState(id, safeFallback, mine = safeFallback, loading = true, previousCamera = map?.cameraPosition)
+        transitLine = TransitLineState(id, safeFallback, mine = safeFallback, boarding = exactBoarding, loading = true, previousCamera = map?.cameraPosition)
         transitLineJob = scope.launch {
             val full = runCatching { Transitous.trip(id) }.getOrNull()
             if (transitLine?.tripId != id) return@launch
@@ -909,6 +917,21 @@ class AppModel {
                 frame(path, bottomFraction = 0.62f, top = 180)
             }
         }
+    }
+
+    private fun boardingOf(trip: TransitTrip?, tripId: String): TransitBoarding? {
+        val ride = trip?.rides?.firstOrNull { it.tripId == tripId } ?: trip?.rides?.firstOrNull() ?: return null
+        return TransitBoarding(
+            tripId = ride.tripId ?: tripId,
+            line = ride.line,
+            directionId = ride.directionId,
+            headsign = ride.headsign,
+            routeId = ride.routeId,
+            stopId = ride.fromStopId,
+            stopName = ride.fromName,
+            depart = ride.depart,
+            serviceAt = trip?.depart,
+        )
     }
 
     fun selectTransitStop(stop: TransitStop) {
@@ -930,12 +953,12 @@ class AppModel {
         mapTick++
     }
 
-    fun closeTransitLine() {
+    fun closeTransitLine(restoreCamera: Boolean = true) {
         val back = transitLine?.previousCamera
         transitLineJob?.cancel()
         transitLineJob = null
         transitLine = null
-        if (back != null) map?.let { m -> MapCam.animate(m, CameraPosition.Builder(back).build(), ms = 400) }
+        if (restoreCamera) back?.let { map?.let { m -> MapCam.animate(m, CameraPosition.Builder(back).build(), ms = 400) } }
         mapTick++
     }
 
@@ -1008,10 +1031,263 @@ class AppModel {
 
     // Navigation
 
+    /**
+     * Start the whole itinerary of one verified transit trip. The trip, direction and boarding
+     * stop are kept; nothing is reconstructed from a line number. A departure-board start needs an
+     * explicit alighting stop before this is called.
+     */
+    fun startTransitNavigation(
+        trip: TransitTrip? = directions?.pickedTrip ?: transitLine?.shownTrip,
+        boarding: TransitBoarding? = transitLine?.boarding,
+        alightStopId: String? = transitLine?.selectedStopId,
+    ) {
+        val t = trip ?: return
+        transitStartError = null
+        val d = directions
+        if (d?.previewOnly == true) {
+            transitStartError = "This is a preview. Plan the trip from your location to start guidance."
+            return
+        }
+        val exactDeparture = boarding != null && transitLine?.mine == null
+        val mineRide = transitLine?.mine?.rides?.firstOrNull { it.tripId == boarding?.tripId }
+            ?: transitLine?.mine?.rides?.firstOrNull()
+        val ride = mineRide ?: t.rides.firstOrNull { it.tripId == boarding?.tripId } ?: t.rides.firstOrNull()
+        val alight = alightStopId ?: if (exactDeparture) null else ride?.toStopId
+        if (boarding != null && alight == null) {
+            transitStartError = "Choose where you get off first."
+            return
+        }
+        val plan = TransitPhases.build(t, boarding, alight, d?.destination)
+        if (plan == null) {
+            transitStartError = "This service has no usable route for guidance. Choose another trip."
+            return
+        }
+        val problem = TransitPhases.startProblem(plan, nowMillis())
+        if (problem != null) {
+            transitStartError = problem
+            return
+        }
+        val prepared = addWalkToBoarding(plan)
+        stopTransitNavigation()
+        closeTransitLine(restoreCamera = false)
+        endCruise()
+        clearPreview()
+        measure = null
+        measureFirst = null
+        transitJourney = TransitJourneyState(prepared, startedAt = nowMillis())
+        location.setNavigating(true)
+        DriveSession.start(prepared.destination?.name ?: prepared.rides.lastOrNull()?.toName ?: "Transit")
+        startTransitPhase(transitJourney!!)
+    }
+
+    /** A departure-board journey still begins with the real walk to its boarding stop when needed. */
+    private fun addWalkToBoarding(plan: TransitJourneyPlan): TransitJourneyPlan {
+        val first = plan.phases.firstOrNull() ?: return plan
+        if (first.kind != TransitPhaseKind.WAIT) return plan
+        val stop = first.from ?: return plan
+        val here = location.last?.coord ?: return plan
+        val meters = here.distanceTo(stop)
+        if (meters <= 80.0) return plan
+        val seconds = meters / 1.35
+        val walk = TransitPhase(
+            kind = TransitPhaseKind.WALK,
+            legIndex = first.legIndex,
+            fromName = "Your location",
+            toName = first.fromName,
+            from = here,
+            to = stop,
+            depart = nowMillis(),
+            arrive = first.depart,
+            durationSeconds = seconds,
+            path = emptyList(),
+            shapeKind = "routing",
+        )
+        return plan.copy(phases = listOf(walk) + plan.phases, totalSeconds = plan.totalSeconds + seconds)
+    }
+
+    /** Manual "Nastoupil/a jsem": only the waiting phase can enter its ride. */
+    fun boardTransit() {
+        val s = transitJourney ?: return
+        if (s.phase?.kind != TransitPhaseKind.WAIT) return
+        val next = s.board()
+        transitJourney = next
+        if (next.done) endTransitJourney() else startTransitPhase(next)
+    }
+
+    /** Manual "Vystoupil/a jsem": only the alighting phase continues the itinerary. */
+    fun alightTransit() {
+        val s = transitJourney ?: return
+        if (s.phase?.kind != TransitPhaseKind.ALIGHT) return
+        val next = s.alight()
+        transitJourney = next
+        if (next.done) endTransitJourney() else startTransitPhase(next)
+    }
+
+    /** End the transit itinerary; the planning sheet stays available for another trip. */
+    fun endTransitJourney() {
+        if (transitJourney == null) return
+        stopTransitNavigation()
+        transitJourney = null
+        transitStartError = null
+        location.setNavigating(false)
+        DriveSession.stop()
+        mapTick++
+    }
+
+    private fun stopTransitNavigation() {
+        transitJourneyJob?.cancel()
+        transitJourneyJob = null
+        nav?.stop()
+        nav = null
+        glide.stop()
+        transitPhaseLoading = false
+        mapTick++
+    }
+
+    private fun startTransitPhase(state: TransitJourneyState) {
+        stopTransitNavigation()
+        val phase = state.phase ?: return
+        when (phase.kind) {
+            TransitPhaseKind.WALK -> planTransitWalk(state, phase)
+            TransitPhaseKind.WAIT -> showTransitPoint(phase.from ?: phase.to, 16.2)
+            TransitPhaseKind.RIDE -> startTransitRide(state, phase)
+            TransitPhaseKind.ALIGHT -> showTransitPoint(phase.to ?: phase.from, 16.4)
+        }
+    }
+
+    /** The walk uses the real pedestrian router; the provider walk shape is only a fallback. */
+    private fun planTransitWalk(state: TransitJourneyState, phase: TransitPhase) {
+        val from = phase.from
+        val to = phase.to
+        transitPhaseLoading = true
+        transitJourneyJob = scope.launch {
+            val fetched = if (from != null && to != null) {
+                runCatching {
+                    Directions.routes(
+                        from, to, TravelMode.WALK,
+                        useGoogle = !settings.noGoogle, alternatives = false, router = settings.routeProvider,
+                    ).routes.firstOrNull()
+                }.getOrNull()
+            } else null
+            transitJourneyJob = null
+            val current = transitJourney ?: return@launch
+            if (current.plan.trip.id != state.plan.trip.id || current.phaseIndex != state.phaseIndex) return@launch
+            transitPhaseLoading = false
+            val fallbackPath = phase.path
+            val route = fetched ?: if (fallbackPath.size >= 2) {
+                transitRoute(fallbackPath, TravelMode.WALK, phase.durationSeconds, null, phase)
+            } else null
+            if (route == null) {
+                transitStartError = "Couldn't plan the walk to ${phase.toName.ifBlank { "the stop" }}. Try again or choose another trip."
+                mapTick++
+                return@launch
+            }
+            startTransitNavigator(state, phase, route, quiet = false)
+        }
+    }
+
+    private fun startTransitRide(state: TransitJourneyState, phase: TransitPhase) {
+        val path = phase.path
+        if (path.size < 2) {
+            transitStartError = "This service has no usable shape for guidance. Choose another trip."
+            mapTick++
+            return
+        }
+        val color = TransitStyle.baseColor(phase.color, phase.vehicle)
+        // DRIVE mode gives the tunnel estimator and a stable follow camera; quiet mode suppresses
+        // turn voice, rerouting and every driving alert. The map line keeps the transit colour.
+        val route = transitRoute(path, TravelMode.DRIVE, phase.durationSeconds, color, phase)
+        startTransitNavigator(state, phase, route, quiet = true)
+    }
+
+    private fun transitRoute(
+        path: List<LatLng>,
+        mode: TravelMode,
+        seconds: Double,
+        color: Long?,
+        phase: TransitPhase,
+    ): Route {
+        val total = Geo.length(path)
+        val maneuvers = mutableListOf(
+            Maneuver(ManeuverType.DEPART, "Head out", path.first(), 0.0, total),
+            Maneuver(ManeuverType.ARRIVE, "You have arrived", path.last(), total, 0.0),
+        )
+        val duration = seconds.takeIf { it > 0 } ?: when (mode) {
+            TravelMode.WALK -> total / 1.35
+            else -> total / 8.0
+        }
+        return Route(
+            mode = mode,
+            polyline = path,
+            distanceMeters = total,
+            typicalSeconds = duration,
+            trafficSeconds = null,
+            summary = phase.line.ifEmpty { phase.toName },
+            maneuvers = maneuvers,
+            source = "transit",
+            colorHex = color,
+        )
+    }
+
+    private fun startTransitNavigator(
+        state: TransitJourneyState,
+        phase: TransitPhase,
+        route: Route,
+        quiet: Boolean,
+    ) {
+        val point = phase.to ?: route.polyline.last()
+        val dest = Place(
+            id = "transit-phase-${state.phaseIndex}-${phase.kind.name.lowercase()}",
+            name = phase.toName.ifBlank { if (phase.kind == TransitPhaseKind.WALK) "Destination" else "Stop" },
+            location = point,
+            source = "transit",
+            category = "transit",
+        )
+        val n = Navigator(route, dest, emptyList(), scope, quiet = quiet)
+        nav = n
+        n.onArrived = {
+            val current = transitJourney
+            if (current != null && current.plan.trip.id == state.plan.trip.id && current.phaseIndex == state.phaseIndex) {
+                val next = current.advance()
+                transitJourney = next
+                if (next.done) endTransitJourney() else startTransitPhase(next)
+            }
+        }
+        n.onRouteChanged = { mapTick++ }
+        n.onEstimate = { f ->
+            val current = transitJourney
+            if (current != null && current.plan.trip.id == state.plan.trip.id && current.phaseIndex == state.phaseIndex) {
+                n.handle(f, estimated = true)
+                if (nav === n && transitJourney != null) followCamera(n, f, animated = true)
+                mapTick++
+            }
+        }
+        location.last?.let { f ->
+            n.handle(f)
+            followCamera(n, f, animated = false)
+        }
+        mapTick++
+    }
+
+    private fun showTransitPoint(point: LatLng?, zoom: Double) {
+        val p = point ?: return
+        val m = map ?: return
+        val top = (navHeaderHeightDp + 12f).toDouble()
+        val bottom = (navPanelHeightDp + 62f).toDouble()
+        MapCam.animate(
+            m,
+            CameraPosition.Builder(m.cameraPosition).target(p).zoom(maxOf(m.cameraPosition.zoom, zoom))
+                .tilt(0.0).bearing(0.0).padding(0.0, top, 0.0, bottom).build(),
+            ms = 400,
+        )
+        mapTick++
+    }
+
     fun startNavigation() {
         val d = directions ?: return
         val route = d.route ?: return
         if (d.previewOnly) return
+        if (transitJourney != null) endTransitJourney()
         closeTransitLine()
         cancelPendingRecenter()
         if (!d.transit) lastMode = d.mode
@@ -1049,6 +1325,10 @@ class AppModel {
     }
 
     fun endNavigation() {
+        if (transitJourney != null) {
+            endTransitJourney()
+            return
+        }
         cancelPendingRecenter()
         nav?.stop()
         glide.stop()
@@ -1245,6 +1525,14 @@ class AppModel {
 
     private fun locationChanged(f: Fix) {
         if (!f.usableForRoute) return
+        if (transitJourney != null) {
+            val current = nav
+            current?.handle(f)
+            val active = nav
+            if (active != null && transitJourney != null) followCamera(active, f, animated = true)
+            mapTick++
+            return
+        }
         val recentered = nav == null && tryApplyPendingRecenter()
         if (location.reducedAccuracy || f.accuracy > 200) areaRisk = null
         val n = nav ?: run {
@@ -1637,6 +1925,8 @@ data class TransitLineState(
     val loading: Boolean = true,
     val error: String? = null,
     val selectedStopId: String? = null,
+    /** Exact service/boarding context when opened from a departure board. */
+    val boarding: TransitBoarding? = null,
     /** Camera to return to when the non-modal detail panel closes. */
     val previousCamera: CameraPosition? = null,
 ) {
