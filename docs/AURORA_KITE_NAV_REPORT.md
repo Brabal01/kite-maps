@@ -187,7 +187,8 @@ The comparable decision lives in `FasterRoutes` (core, tested):
 | `:core:jvmTest` (199 tests incl. revision, Valhalla, GPS filter, faster-route, NavZoom) | local Windows, Temurin JDK 17 | PASSED, 0 failures |
 | `:shared:compileCommonMainKotlinMetadata` | local Windows | PASSED |
 | `:shared:compileKotlinIosSimulatorArm64` | local Windows | PASSED (compile only) |
-| Apple Xcode Release arm64 build, codesign, IPA package | GitHub Actions Fast | see §11 |
+| `swiftc -parse App/Sources/AppleMapHost.swift` (Swift 6.4.3, Windows) | local Windows | PASSED (syntax only; no MapKit SDK) |
+| Apple Xcode Release arm64 build, codesign, IPA package | GitHub Actions Fast | **BLOCKED** — see §11 |
 | Android APK build | GitHub Actions | correctly **skipped** for this branch |
 | Physical iPhone test | device | NOT RUN by the agent |
 
@@ -213,8 +214,8 @@ Regression: plan “My location → place” after a clean start, walk, look aro
 
 ## 11. Fast artifact status
 
-- Final code commit before this report: `ac5892a`.
-- The earlier push run `47846621885` and the manual dispatch `47848226860` stayed queued on the `xcode-27` hosted runner; the push runner was replaced by a manual dispatch under the workflow's `cancel-in-progress` concurrency rule.
-- The final Fast run is dispatched for the branch head that contains this report. The final response links the exact run, SHA and artifact; the IPA is not claimed until that run completes.
-- Physical iPhone checks remain pending as listed in §10.
+- Final code commit before this report: `ac5892a`; report commit: `a4c0550` (the branch head before the blocker note).
+- Two Fast attempts for `a4c0550` (push `47849669647`, manual dispatch `47853728014`) sat on the GitHub-hosted `xcode-27` label for exactly 15 minutes and were then **cancelled by GitHub with no runner assigned**. The job steps array is empty; this is runner capacity, not a compile failure.
+- Therefore **no IPA exists for this SHA yet** and no physical iPhone test was run. The code is ready for a Fast build as soon as `xcode-27` capacity is available; do not present this batch as a passed device build before that.
+- Local evidence is complete for what this Windows host can do: 199 core tests, common metadata compile, iOS simulator Kotlin compile, and Swift syntax parse. The Xcode/MapKit type check and IPA packaging remain external.
 
