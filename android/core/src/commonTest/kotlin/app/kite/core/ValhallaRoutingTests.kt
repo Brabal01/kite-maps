@@ -132,6 +132,38 @@ class ValhallaRoutingTests {
     }
 
     @Test
+    fun intermediateViaLegIsNotReportedAsArrival() {
+        val leg1 = mapOf(
+            "shape" to encode(listOf(LatLng(50.90, -1.40), LatLng(50.91, -1.39), LatLng(50.92, -1.38))),
+            "summary" to mapOf("time" to 60.0),
+            "maneuvers" to listOf(
+                mapOf("type" to 1, "instruction" to "Drive east.", "begin_shape_index" to 0, "length" to 0.1),
+                mapOf("type" to 4, "instruction" to "You have arrived at the stop.", "begin_shape_index" to 2, "length" to 0.0),
+            ),
+        )
+        val leg2 = mapOf(
+            "shape" to encode(listOf(LatLng(50.92, -1.38), LatLng(50.93, -1.37), LatLng(50.94, -1.36))),
+            "summary" to mapOf("time" to 60.0),
+            "maneuvers" to listOf(
+                mapOf("type" to 1, "instruction" to "Drive east.", "begin_shape_index" to 0, "length" to 0.1),
+                mapOf("type" to 10, "instruction" to "Turn right onto the second leg.", "begin_shape_index" to 1, "length" to 0.1),
+                mapOf("type" to 4, "instruction" to "You have arrived.", "begin_shape_index" to 2, "length" to 0.0),
+            ),
+        )
+        val route = assertNotNull(ValhallaRouting.parseTrip(mapOf(
+            "legs" to listOf(leg1, leg2),
+            "summary" to mapOf("time" to 120.0),
+        ), TravelMode.DRIVE))
+        assertEquals(1, route.maneuvers.count { it.type == ManeuverType.ARRIVE })
+        assertEquals(route.maneuvers.last().alongMeters, Geo.length(route.polyline), 1.0)
+        val turn = route.maneuvers.first { it.type == ManeuverType.TURN_RIGHT }
+        assertTrue(turn.alongMeters > 0.0)
+        assertTrue(turn.location.lat > 50.92)
+        // The second leg keeps its own offsets; the shared boundary point is not duplicated.
+        assertEquals(5, route.polyline.size)
+    }
+
+    @Test
     fun valhallaOnlyReportsFailureInsteadOfMixingAnotherProvider() = runBlocking {
         val old = ValhallaRouting.endpoint
         ValhallaRouting.endpoint = "http://127.0.0.1:1/route"

@@ -114,7 +114,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     dashed = false,
                     isAlternative = true,
                     routeIndex = idx,
-                    revision = geometryFor(alt).hash,
+                    revision = Geo.revision(alt.polyline),
                 )
             }
         }

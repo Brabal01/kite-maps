@@ -89,3 +89,13 @@ This report separates **implemented**, **verified automatically**, **verified ag
 - Waze live data: no authorized partner feed in this fork; do not treat the Waze opt-in as a guaranteed live feed.
 - CarPlay and new widgets: not added (entitlement / scope).
 - Google Places UI Kit: only configured when `GOOGLE_PLACES_API_KEY` exists; the build stamp reports whether it was present.
+
+## 10. Five-minute iPhone checklist
+
+1. Fresh install, deny location, plan A→B: **Set start manually** plans without GPS; open Settings from the card and grant precise location; the plan completes from the real GPS, never from the London camera.
+2. Preview a route: blue line and both ends; tap **Start**; pan up/down, pinch, rotate. The map must stay under your finger; **Re-centre** brings the arrow back once; the line and TTS continue.
+3. While driving, swipe the top banner left twice and right once. Each swipe changes the shown instruction and junction; the live arrow and voice continue; **Back to navigation** returns to the live view.
+4. In browse, hold two fingers still on two places. A/B and the air distance appear and stay after lifting; pinch still zooms; **Change B** arms a second tap; **End measurement** clears it.
+5. Layers: zoom to a city, enable speed cameras, confirm symbols and OpenStreetMap source; mute audio and confirm the layer stays. Open a Waze pin during navigation and close the card without losing guidance.
+6. Settings → Driving → Route provider = Valhalla; plan a route with a known motorway junction. Check the route card says Valhalla, lanes keep left-to-right order, the active lane is strongest, and a roundabout shows the exit number in its icon. Switch to Automatic and confirm the source label if it falls back.
+

@@ -1,7 +1,5 @@
 package app.kite.core
 
-import kotlin.math.abs
-
 /**
  * Valhalla `/route` provider (documented, public API), with real maneuver, lane and roundabout
  * fields. One request per planned mode, no retries or probing; [AUTO] falls back to Kite's
@@ -71,7 +69,7 @@ object ValhallaRouting {
         var legStartMeters = 0.0
         var totalSeconds = 0.0
 
-        for (leg in legs) {
+        for ((legIndex, leg) in legs.withIndex()) {
             val shape = Geo.decodePolyline(leg["shape"] as? String ?: return null, 1e6)
             if (shape.size < 2) return null
             val legCum = Geo.cumulative(shape)
@@ -85,10 +83,12 @@ object ValhallaRouting {
                 val valhallaType = raw["type"]?.int() ?: 0
                 // The roundabout's exit leg is folded into its enter maneuver: one banner, one count.
                 if (valhallaType == 27) continue
+                val type = maneuverType(valhallaType)
+                // A via leg ends with its own "destination": not the trip's arrival.
+                if (type == ManeuverType.ARRIVE && legIndex != legs.lastIndex) continue
                 val begin = (raw["begin_shape_index"]?.int() ?: 0).coerceIn(0, shape.size - 1)
                 val idx = (startIdx + begin - skip).coerceIn(0, line.size - 1)
                 val location = line[idx]
-                val type = maneuverType(valhallaType)
                 val distance = ((raw["length"]?.num() ?: 0.0) * 1000.0).coerceAtLeast(0.0)
                 totalSeconds += raw["time"]?.num() ?: 0.0
                 val instruction = raw["instruction"] as? String
@@ -173,12 +173,5 @@ object ValhallaRouting {
         if (dirs and 64 != 0) ind += "right"
         if (dirs and 128 != 0) ind += "sharp right"
         Lane(ind.distinct(), valid = validMask != 0, active = activeMask != 0)
-    }
-
-    /** How far apart two bearings are, 0..180; used to reject a route that ends somewhere else. */
-    fun bearingGap(a: Double, b: Double): Double {
-        var d = abs(a - b) % 360.0
-        if (d > 180.0) d = 360.0 - d
-        return d
     }
 }

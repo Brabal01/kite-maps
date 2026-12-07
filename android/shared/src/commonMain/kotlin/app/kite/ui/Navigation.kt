@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -346,6 +346,32 @@ object Banner {
 }
 
 /**
+ * The banner's horizontal gesture: left = next instruction, right = previous. A vertical drag,
+ * a tap, a list scroll or a side gesture never moves the instruction. One step per gesture.
+ */
+private fun Modifier.maneuverSwipe(model: AppModel, nav: Navigator, previewIndex: Int?, threshold: Float): Modifier =
+    pointerInput(nav.route.id, previewIndex) {
+        var x = 0f
+        var y = 0f
+        detectDragGestures(
+            onDragStart = { x = 0f; y = 0f },
+            onDrag = { change, dragAmount ->
+                x += dragAmount.x
+                y += dragAmount.y
+                change.consume()
+            },
+            onDragEnd = {
+                // Clearly horizontal (about 1.2× the vertical travel) and far enough.
+                if (abs(x) >= threshold && abs(x) > abs(y) * 1.2f) {
+                    if (x < 0) model.previewManeuver(1) else model.previewManeuver(-1)
+                }
+                x = 0f; y = 0f
+            },
+            onDragCancel = { x = 0f; y = 0f },
+        )
+    }
+
+/**
  * Aurora blue gradient instruction banner (R03, R08, R09):
  * bold white maneuver arrow, instruction/street, distance on right, optional driving-only lane bar, and frosted "Then" bar.
  */
@@ -366,7 +392,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator) {
     // Compact pill on very long highway stretches (> 3.2 km).
     if (!preview && isDriving && distance != null && distance > 3200 && m?.type != ManeuverType.ARRIVE) {
         val head = Banner.headline(m)
-        Row(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().maneuverSwipe(model, nav, previewIndex, swipeThreshold)) {
             Row(
                 Modifier
                     .height(50.dp)
@@ -403,24 +429,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator) {
     Column(
         Modifier
             .fillMaxWidth()
-            .pointerInput(nav.route.id, previewIndex) {
-                var total = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { total = 0f },
-                    onHorizontalDrag = { change, dragAmount ->
-                        total += dragAmount
-                        change.consume()
-                    },
-                    onDragEnd = {
-                        if (abs(total) >= swipeThreshold) {
-                            // Left = next instruction, right = previous; back at the live one ends the preview.
-                            if (total < 0) model.previewManeuver(1) else model.previewManeuver(-1)
-                        }
-                        total = 0f
-                    },
-                    onDragCancel = { total = 0f },
-                )
-            }
+            .maneuverSwipe(model, nav, previewIndex, swipeThreshold)
             .semantics {
                 customActions = listOf(
                     CustomAccessibilityAction("Next instruction") { model.previewManeuver(1); true },

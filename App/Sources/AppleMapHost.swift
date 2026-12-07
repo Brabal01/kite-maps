@@ -72,7 +72,7 @@ private final class AuroraPolylineRenderer: MKPolylineRenderer {
         }
         context.setStrokeColor(casing.cgColor)
         context.setLineWidth(casingWidth / zoomScale)
-        context.addPath(path)
+        if let path { context.addPath(path) }
         context.strokePath()
         context.restoreGState()
         super.draw(mapRect, zoomScale: zoomScale, in: context)
@@ -94,6 +94,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var renderedPolylines: [String: AuroraPolyline] = [:]
     private var renderedPolylineRevision: [String: Int64] = [:]
     private var renderedPinAnnotations: [AuroraAnnotation] = []
+    /** Sequential measurement: the next tap on the map or a pin is B, not a place selection. */
+    private var measureMode = false
     /** Debounced "camera settled" callback: follow ticks are individual camera sets, not idles. */
     private var idleWork: DispatchWorkItem?
 
@@ -316,8 +318,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
-    func setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Bool) {
-        onMain { [weak self] in
+    func setMeasureMode(active: Bool) {
+        onMain { [weak self] in self?.measureMode = active }
+    }
+
+    func setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Bool) {        onMain { [weak self] in
             guard let self else { return }
             if !visible {
                 if let existing = self.navPuckAnnotation {
@@ -399,7 +404,6 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         onMain { [weak self] in
             guard let self else { return }
             let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
-            // A short programmatic window: regionWillChange for this move must not stop following.
             self.mapView.setCamera(cam, animated: false)
         }
     }
@@ -671,6 +675,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
         guard let ann = view.annotation as? AuroraAnnotation else { return }
         mapView.deselectAnnotation(ann, animated: false)
+        if measureMode, ann.pinId != "__user__", ann.pinId != "__puck__" {
+            // Measuring: the pin is the second point, not a new selection.
+            callbacks.onMapTapped(lat: ann.coordinate.latitude, lng: ann.coordinate.longitude)
+            return
+        }
         if ann.pinId == "__user__" || ann.pinId == "__puck__" || ann.pinId == "origin" { return }
         callbacks.onPinTapped(pinId: ann.pinId)
     }

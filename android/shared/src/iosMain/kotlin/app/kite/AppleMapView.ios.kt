@@ -53,6 +53,8 @@ interface AppleMapController {
     fun toScreenPoint(lat: Double, lng: Double): AppleScreenPoint?
     fun fromScreenPoint(x: Double, y: Double): LatLng?
     fun setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Boolean)
+    /** Sequential measurement is waiting for B: an annotation tap becomes that point, not a place. */
+    fun setMeasureMode(active: Boolean)
     fun destroy()
 }
 
@@ -304,6 +306,11 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
         }.collect { snap ->
             controller.render(snap)
         }
+    }
+
+    // Sequential measurement: the native host must treat a pin tap as point B while it is armed.
+    LaunchedEffect(controller, model.measureFirst) {
+        controller.setMeasureMode(model.measureFirst != null)
     }
 
     // Turning a layer on while the map is still: fetch for the current viewport without waiting for a pan.

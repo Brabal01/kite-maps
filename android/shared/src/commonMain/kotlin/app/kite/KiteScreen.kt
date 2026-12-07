@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -258,7 +259,7 @@ private suspend fun PointerInputScope.awaitTwoFingerHold(onHold: (Offset, Offset
         val two: Pair<Offset, Offset>? = withTimeoutOrNull(260) {
             var found: Pair<Offset, Offset>? = null
             while (found == null) {
-                val event = awaitPointerEvent()
+                val event = awaitPointerEvent(PointerEventPass.Initial)
                 val pressed = event.changes.filter { it.pressed }
                 if (pressed.size == 2) found = pressed[0].position to pressed[1].position
                 else if (pressed.isEmpty() || pressed.size > 2) break
@@ -269,7 +270,7 @@ private suspend fun PointerInputScope.awaitTwoFingerHold(onHold: (Offset, Offset
         val moved = withTimeoutOrNull(430) {
             var left = false
             while (!left) {
-                val event = awaitPointerEvent()
+                val event = awaitPointerEvent(PointerEventPass.Initial)
                 val pressed = event.changes.filter { it.pressed }
                 if (pressed.size != 2) left = true
                 else if (pressed.any { it.positionChange().getDistance() > 10f }) left = true
