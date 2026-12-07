@@ -2,7 +2,9 @@ package app.kite.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Stage E1: provider identity, ordered stops, scheduled-vs-live and full-line detail parsing. */
@@ -94,5 +96,71 @@ class TransitDetailTests {
         """.trimIndent()
         val ride = Transitous.parse(json.encodeToByteArray()).single().rides.single()
         assertEquals("straight", ride.shapeKind)
+        assertNull(TransitGeometry.mapPath(ride), "a two-endpoint fallback is not a map shape")
     }
+
+    @Test
+    fun aTwoLegRideIsNeverMergedIntoOneLongLine() {
+        val first = TransitLeg(false, "TRAM", line = "4", color = 0xC2410C, path = listOf(LatLng(49.59, 17.25), LatLng(49.60, 17.26)))
+        val second = TransitLeg(false, "BUS", line = "7", color = 0x1F6FEB, path = listOf(LatLng(49.70, 17.40), LatLng(49.71, 17.41)))
+        first.shapeKind = "provider"
+        second.shapeKind = "provider"
+        val trip = TransitTrip(null, null, 600.0, 0, listOf(first, second))
+        assertEquals(2, TransitGeometry.drawableLegs(trip).size)
+        assertEquals(listOf(0, 1), TransitGeometry.drawableLegs(trip).map { it.first })
+        assertTrue(TransitGeometry.drawableLegs(trip)[0].second.last().distanceTo(TransitGeometry.drawableLegs(trip)[1].second.first()) > 5000)
+    }
+
+    @Test
+    fun stopToStopGeometryIsApproximateAndProviderGeometryIsNot() {
+        val provider = TransitLeg(false, "TRAM", line = "4", path = listOf(LatLng(49.59, 17.25), LatLng(49.60, 17.26)))
+        provider.shapeKind = "provider"
+        val stops = TransitLeg(false, "TRAM", line = "4", path = listOf(LatLng(49.59, 17.25), LatLng(49.595, 17.255), LatLng(49.60, 17.26)))
+        stops.shapeKind = "stops"
+        val straight = TransitLeg(false, "TRAM", line = "4", path = listOf(LatLng(49.59, 17.25), LatLng(49.60, 17.26)))
+        straight.shapeKind = "straight"
+        assertNotNull(TransitGeometry.mapPath(provider))
+        assertNotNull(TransitGeometry.mapPath(stops))
+        assertNull(TransitGeometry.mapPath(straight))
+        assertTrue(TransitGeometry.isApproximate(stops))
+        assertFalse(TransitGeometry.isApproximate(provider))
+        assertTrue(TransitStyle.dashed(false, TransitGeometry.isApproximate(stops)))
+    }
+
+    @Test
+    fun routeTypeTrolleybusAndTheFallbackPaletteAreDistinctByType() {
+        val json = """
+        {"itineraries":[{"legs":[{"mode":"BUS","routeType":11,"routeShortName":"21","startTime":"2026-12-07T20:02:00Z",
+          "endTime":"2026-12-07T20:20:00Z","tripId":"t21","from":{"name":"A","lat":49.59,"lon":17.25},
+          "to":{"name":"B","lat":49.60,"lon":17.26}}]}]}
+        """.trimIndent()
+        val ride = Transitous.parse(json.encodeToByteArray()).single().rides.single()
+        assertEquals(11, ride.routeType)
+        assertEquals(TransitLeg.Vehicle.TROLLEYBUS, ride.vehicle)
+        assertTrue(TransitStyle.isFallback(ride))
+        assertEquals(TransitStyle.fallbackColor(TransitLeg.Vehicle.TROLLEYBUS), TransitStyle.baseColor(ride))
+        assertTrue(TransitStyle.fallbackColor(TransitLeg.Vehicle.TROLLEYBUS) != TransitStyle.fallbackColor(TransitLeg.Vehicle.BUS))
+    }
+
+    @Test
+    fun providerColoursSurviveAndTextKeepsContrast() {
+        val yellow = TransitLeg(false, "SUBWAY", line = "N", color = 0xFCCC0A, textColor = 0xFFFFFF)
+        assertEquals(0xFCCC0A, TransitStyle.baseColor(yellow))
+        assertTrue(TransitStyle.contrast(0xFFFFFF, 0xFCCC0A) < TransitStyle.MIN_CONTRAST)
+        assertEquals(0x000000L, TransitStyle.textColor(yellow), "white on yellow is replaced by readable black")
+        val dark = TransitLeg(false, "TRAM", line = "4", color = 0x1C1745, textColor = 0xFFFFFF)
+        assertEquals(0xFFFFFFL, TransitStyle.textColor(dark))
+        assertTrue(TransitStyle.contrast(TransitStyle.textColor(dark), TransitStyle.baseColor(dark)) >= TransitStyle.MIN_CONTRAST)
+    }
+
+    @Test
+    fun appleTransitWidthsStayThinAndActiveWiderThanContext() {
+        assertEquals(4.2, TransitStyle.width(context = false, walk = false, approximate = false))
+        assertEquals(2.8, TransitStyle.width(context = true, walk = false, approximate = false))
+        assertEquals(2.8, TransitStyle.width(context = false, walk = false, approximate = true))
+        assertEquals(3.2, TransitStyle.width(context = true, walk = true, approximate = false))
+        assertTrue(TransitStyle.ACTIVE_RIDE_WIDTH in 3.0..5.0)
+        assertTrue(TransitStyle.CONTEXT_RIDE_WIDTH in 2.0..3.0)
+    }
+
 }

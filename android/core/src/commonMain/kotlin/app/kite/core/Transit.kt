@@ -28,6 +28,8 @@ data class TransitStop(
 data class TransitLeg(
     val isWalk: Boolean,
     val mode: String,
+    /** GTFS route_type when the provider sent it (11 = trolleybus, not a line-number guess). */
+    var routeType: Int? = null,
     var line: String = "",
     var color: Long? = null,
     var textColor: Long? = null,
@@ -60,19 +62,40 @@ data class TransitLeg(
     /** "provider" shape, "stops" polyline, or the old honest "straight" fallback. */
     var shapeKind: String = "none",
 ) {
-    val vehicle: Vehicle get() = Vehicle.of(mode)
+    val vehicle: Vehicle get() = Vehicle.of(mode, routeType)
 
-    enum class Vehicle {
-        WALK, BUS, METRO, TRAM, TRAIN, FERRY, OTHER;
+    enum class Vehicle(val label: String) {
+        WALK("Walk"),
+        BUS("Bus"),
+        TROLLEYBUS("Trolleybus"),
+        METRO("Metro"),
+        TRAM("Tram"),
+        TRAIN("Train"),
+        FERRY("Ferry"),
+        OTHER("Transit");
 
         companion object {
-            fun of(mode: String): Vehicle = when (mode) {
-                "WALK", "BIKE", "CAR", "RENTAL" -> WALK
-                "BUS", "COACH", "ODM", "FLEX" -> BUS
-                "SUBWAY", "METRO" -> METRO
-                "TRAM", "CABLE_CAR", "FUNICULAR", "AERIAL_LIFT" -> TRAM
-                "FERRY" -> FERRY
-                else -> if (mode.contains("RAIL") || mode == "SUBURBAN" || mode == "LONG_DISTANCE") TRAIN else OTHER
+            fun of(mode: String, routeType: Int? = null): Vehicle {
+                // GTFS route_type is more specific than the general mode: 11 is a trolleybus even
+                // when OTP labels the leg simply "BUS".
+                when (routeType) {
+                    0, 5 -> return TRAM
+                    1 -> return METRO
+                    2 -> return TRAIN
+                    3 -> return BUS
+                    4 -> return FERRY
+                    11 -> return TROLLEYBUS
+                    12 -> return TRAIN
+                }
+                return when (mode) {
+                    "WALK", "BIKE", "CAR", "RENTAL" -> WALK
+                    "BUS", "COACH", "ODM", "FLEX" -> BUS
+                    "TROLLEYBUS", "TROLLEY_BUS" -> TROLLEYBUS
+                    "SUBWAY", "METRO" -> METRO
+                    "TRAM", "CABLE_CAR", "FUNICULAR", "AERIAL_LIFT" -> TRAM
+                    "FERRY" -> FERRY
+                    else -> if (mode.contains("RAIL") || mode == "SUBURBAN" || mode == "LONG_DISTANCE") TRAIN else OTHER
+                }
             }
         }
     }
@@ -150,6 +173,7 @@ object Transitous {
     data class Departure(
         val line: String, val mode: String, val color: Long?, val textColor: Long?, val headsign: String,
         val time: Long, val delayMinutes: Int?,
+        val routeType: Int? = null,
         val tripId: String? = null,
         val routeId: String? = null,
         val directionId: String? = null,
@@ -159,7 +183,7 @@ object Transitous {
         val cancelled: Boolean = false,
         val platform: String? = null,
     ) {
-        val vehicle get() = TransitLeg.Vehicle.of(mode)
+        val vehicle get() = TransitLeg.Vehicle.of(mode, routeType)
     }
 
     data class Board(val stop: String, val departures: List<Departure>, val stopId: String? = null)
@@ -211,6 +235,7 @@ object Transitous {
                 headsign = headsign,
                 time = time,
                 delayMinutes = delay,
+                routeType = routeType(st),
                 tripId = st["tripId"] as? String,
                 routeId = st["routeId"] as? String,
                 directionId = st["directionId"]?.toString(),
@@ -317,6 +342,7 @@ object Transitous {
         out.cancelled = l["cancelled"] == true || l["tripCancelled"] == true
         if (out.isWalk) return out
         out.line = listOf(l["routeShortName"], l["displayName"], l["routeLongName"]).mapNotNull { (it as? String)?.trim() }.firstOrNull { it.isNotEmpty() } ?: ""
+        out.routeType = routeType(l)
         out.color = hex(l["routeColor"])
         out.textColor = hex(l["routeTextColor"])
         out.headsign = (l["headsign"] as? String)?.ifEmpty { null }
@@ -377,6 +403,13 @@ object Transitous {
         if (s.startsWith("#")) s = s.drop(1)
         return if (s.length == 6) s.toLongOrNull(16) else null
     }
+
+    /** GTFS route_type can arrive flat or on a nested route object, depending on the provider version. */
+    fun routeType(o: Map<String, Any?>): Int? =
+        o["routeType"].int()
+            ?: o["route_type"].int()
+            ?: o["route"].asMap()?.get("routeType").int()
+            ?: o["route"].asMap()?.get("route_type").int()
 
     fun date(v: Any?): Long? {
         val s = v as? String ?: return null

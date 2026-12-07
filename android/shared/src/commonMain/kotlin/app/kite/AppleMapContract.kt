@@ -146,27 +146,27 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // 1. Routes (full transit line detail, active navigation, route preview alternatives, or transit trip legs).
     val lineTrip = if (nav == null) model.transitLine?.shownTrip else null
     val pickedTrip = if (nav == null && lineTrip == null) dir?.pickedTrip else null
-    fun addTransitTrip(trip: TransitTrip, prefix: String) {
+    fun addTransitTrip(trip: TransitTrip, prefix: String, context: Boolean) {
         trip.legs.forEachIndexed { idx, leg ->
-            if (leg.path.size >= 2) {
-                polylines += MapPolylineItem(
-                    id = "$prefix-$idx",
-                    coords = leg.path,
-                    colorHex = if (leg.isWalk) 0x64748BL else (leg.color ?: 0x009FF5L),
-                    width = if (leg.isWalk) 4.5 else 6.5,
-                    dashed = leg.isWalk,
-                    isAlternative = false,
-                    routeIndex = -1,
-                    revision = Geo.revision(leg.path),
-                    alpha = if (leg.isWalk) 0.85 else 1.0,
-                )
-            }
+            val path = TransitGeometry.mapPath(leg) ?: return@forEachIndexed
+            val approximate = TransitGeometry.isApproximate(leg)
+            polylines += MapPolylineItem(
+                id = "$prefix-$idx",
+                coords = path,
+                colorHex = if (leg.isWalk) 0x64748BL else TransitStyle.baseColor(leg),
+                width = TransitStyle.width(context, leg.isWalk, approximate),
+                dashed = TransitStyle.dashed(leg.isWalk, approximate),
+                isAlternative = false,
+                routeIndex = -1,
+                revision = Geo.revision(path),
+                alpha = TransitStyle.alpha(leg.isWalk, approximate),
+            )
         }
     }
     if (pickedTrip != null) {
-        addTransitTrip(pickedTrip, "transit")
+        addTransitTrip(pickedTrip, "transit", context = false)
     } else if (lineTrip != null) {
-        addTransitTrip(lineTrip, "line")
+        addTransitTrip(lineTrip, "line", context = true)
     } else {
         val mainRoute = nav?.route ?: dir?.route
         val alternatives = if (nav == null && dir != null) {

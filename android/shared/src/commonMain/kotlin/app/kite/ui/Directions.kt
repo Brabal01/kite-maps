@@ -1000,7 +1000,7 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {    val dark = LocalDark.c
     fun times(t: Long?, text: String) = t?.let { "${clock(it)}  $text" } ?: text
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         trip.legs.forEachIndexed { idx, leg ->
-            val legColor = if (leg.isWalk) secondaryText else leg.color?.let { Color(0xFF000000 or it) } ?: Aurora.mint(dark)
+            val legColor = if (leg.isWalk) secondaryText else Color(0xFF000000 or TransitStyle.baseColor(leg))
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(24.dp)) {
                     Box(Modifier.size(14.dp).clip(CircleShape).background(legColor).border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape))

@@ -421,21 +421,28 @@ fun StreetViewTile(model: AppModel, place: Place, height: Dp) {
     }
 }
 
-/** A transit line's badge in its own colors. */
+/** A transit line's badge in its own colors. A missing operator colour uses a type palette, not a guessed one. */
 @Composable
 fun LineChip(leg: TransitLeg) {
-    val bg = leg.color?.let { Color(0xFF000000 or it) } ?: Vela.routeBlue
-    val fg = leg.textColor?.let { Color(0xFF000000 or it) } ?: Color.White
+    val bg = Color(0xFF000000 or TransitStyle.baseColor(leg))
+    val fg = Color(0xFF000000 or TransitStyle.textColor(leg))
     Row(Modifier.height(22.dp).clip(RoundedCornerShape(5.dp)).background(bg).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        Icon(vehicleIcon(leg.vehicle), null, tint = fg, modifier = Modifier.size(12.dp))
-        Text(leg.line.ifEmpty { leg.mode.lowercase().replaceFirstChar { it.uppercase() } }, fontSize = KType.caption, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+        Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
+            Icon(vehicleIcon(leg.vehicle), null, tint = fg, modifier = Modifier.size(12.dp))
+            // A trolleybus is an electric bus: the bolt makes the type distinct without a new dependency.
+            if (leg.vehicle == TransitLeg.Vehicle.TROLLEYBUS) {
+                Icon(Icons.Filled.FlashOn, null, tint = fg, modifier = Modifier.size(7.dp).align(Alignment.TopEnd))
+            }
+        }
+        Text(leg.line.ifEmpty { leg.vehicle.label }, fontSize = KType.caption, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
     }
 }
 
 fun vehicleIcon(v: TransitLeg.Vehicle) = when (v) {
     TransitLeg.Vehicle.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
     TransitLeg.Vehicle.BUS -> Icons.Filled.DirectionsBus
+    TransitLeg.Vehicle.TROLLEYBUS -> Icons.Filled.DirectionsBus
     TransitLeg.Vehicle.METRO -> Icons.Filled.Subway
     TransitLeg.Vehicle.TRAM -> Icons.Filled.Tram
     TransitLeg.Vehicle.TRAIN -> Icons.Filled.Train

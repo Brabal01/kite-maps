@@ -373,11 +373,14 @@ class KiteMap(private val model: AppModel) {
         src("vela-transit")
         val walk = line("vela-transit-walk", "vela-transit", c(0x5F6368), 5f).withProperties(lineDasharray(arrayOf(0.1f, 1.8f)))
         walk.setFilter(eq(get("walk"), literal(1)))
+        val approx = line("vela-transit-approx", "vela-transit", c(0x64748B), 4f)
+            .withProperties(lineColor(toColor(get("color"))), lineOpacity(0.55f), lineDasharray(arrayOf(0.3f, 1.4f)))
+        approx.setFilter(eq(get("walk"), literal(2)))
         val rideEdge = line("vela-transit-edge", "vela-transit", c(0x1A1A1A, 0.55f), 10f)
         rideEdge.setFilter(eq(get("walk"), literal(0)))
         val ride = line("vela-transit-ride", "vela-transit", c(0x1F6FEB), 7f).withProperties(lineColor(toColor(get("color"))))
         ride.setFilter(eq(get("walk"), literal(0)))
-        listOf(walk, rideEdge, ride).forEach { insert(it) }
+        listOf(walk, approx, rideEdge, ride).forEach { insert(it) }
         for ((level, col) in listOf(1 to 0xF59E0BL, 2 to 0xEF4444L, 3 to 0xB91C1CL)) {
             val l = line("vela-route-traffic-$level", "vela-route-traffic", c(col), 10f)
             l.setFilter(eq(get("level"), literal(level)))
@@ -1079,8 +1082,12 @@ class KiteMap(private val model: AppModel) {
         val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null
         setShape(style, "vela-route-alt", alts.map { polyline(it.polyline) } +
             if (optional != null && optional.size >= 2) listOf(polyline(optional)) else emptyList())
-        setShape(style, "vela-transit", trip?.legs?.filter { it.path.size >= 2 }?.map { leg ->
-            polyline(leg.path, mapOf("walk" to if (leg.isWalk) 1 else 0, "color" to hex(leg.color ?: 0x1F6FEB)))
+        setShape(style, "vela-transit", trip?.legs?.mapNotNull { leg ->
+            val path = TransitGeometry.mapPath(leg) ?: return@mapNotNull null
+            polyline(path, mapOf(
+                "walk" to if (leg.isWalk) 1 else if (TransitGeometry.isApproximate(leg)) 2 else 0,
+                "color" to hex(TransitStyle.baseColor(leg)),
+            ))
         } ?: emptyList())
         val r = main
         if (r == null) {
