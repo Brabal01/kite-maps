@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -83,11 +84,12 @@ fun BrowseOverlay(model: AppModel) {
         val wide = maxWidth > maxHeight && maxHeight < 560.dp
         val sides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
 
-        val sheetH = if (!hasSheet) 0.dp else when (model.detent) {
-            SheetDetent.PEEK -> 230.dp
-            SheetDetent.HALF -> full * 0.48f
-            SheetDetent.FULL -> minOf(full * 0.94f, full - statusTop - 116.dp)
-        }
+        // Actual measured rectangles, not a detent guess: the sheet, the home stack (mode row +
+        // favourites + tab bar) and the top chrome all report their real heights here. The rail is
+        // then lifted above whichever obstruction actually intersects it.
+        var sheetMeasuredDp by remember { mutableStateOf(0.dp) }
+        var homeStackDp by remember { mutableStateOf(0.dp) }
+        var topChromeDp by remember { mutableStateOf(statusTop) }
         val homeSheetMin = if (wide) 104.dp else 96.dp
         val homeSheetMax = minOf(full * 0.56f, 430.dp)
         var homeHeightDp by remember(full, wide) { mutableStateOf(homeSheetMin) }
@@ -98,14 +100,18 @@ fun BrowseOverlay(model: AppModel) {
         // Static Aurora atmospheric glow across top ~20% (never intercepts map gestures).
         AuroraTopVeil(height = statusTop + 118.dp)
 
-        // Right-edge map controls: layers, parking, 3D/2D/north-up, and my location.
-        val controlsBottom = when {
-            // The sheet itself now owns the bottom safe area, so its full height is the visible edge.
-            hasSheet -> sheetH + 14.dp
-            idle -> homeHeightDp + 64.dp
+        val tallSheet = hasSheet && sheetMeasuredDp >= full * 0.65f
+        val bottomObstruction = when {
+            hasSheet -> sheetMeasuredDp + 14.dp
+            idle -> homeStackDp + 14.dp
             else -> navBottom + 84.dp
         }
-        if (sheetH < full * 0.65f && !focused) {
+        // The rail may not hide behind the top chrome or the bottom stack. When the real free
+        // height cannot hold the full column, the extras move into one accessible menu.
+        val freeRailDp = (full - topChromeDp - bottomObstruction).coerceAtLeast(0.dp)
+        val compactRail = freeRailDp < 252.dp
+        // Right-edge map controls: layers, parking, 3D/2D/north-up, and my location.
+        if (!tallSheet && !focused) {
             Column(
                 Modifier
                     .fillMaxSize()
@@ -117,7 +123,7 @@ fun BrowseOverlay(model: AppModel) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(bottom = controlsBottom),
+                        .padding(bottom = bottomObstruction),
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     if (idle) WazeMapChips(model)
@@ -126,28 +132,33 @@ fun BrowseOverlay(model: AppModel) {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        MapFab(Icons.Outlined.Layers) { model.showLayers = true }
-                        if (s.parkingButton || s.parking != null) {
-                            MapFab(Icons.Filled.LocalParking, tint = if (s.parking != null) Aurora.accent(dark) else null) {
-                                val p = s.parking
-                                if (p != null) model.select(p) else model.saveParking()
+                        if (compactRail) {
+                            if (freeRailDp >= 118.dp) MoreMapControls(model)
+                        } else {
+                            MapFab(Icons.Outlined.Layers) { model.showLayers = true }
+                            if (s.parkingButton || s.parking != null) {
+                                MapFab(Icons.Filled.LocalParking, tint = if (s.parking != null) Aurora.accent(dark) else null) {
+                                    val p = s.parking
+                                    if (p != null) model.select(p) else model.saveParking()
+                                }
                             }
+                            MapLookButton(model.browseLook, model.mapHeading, 48.dp) { model.cycleBrowseLook() }
                         }
-                        MapLookButton(model.browseLook, model.mapHeading, 48.dp) { model.cycleBrowseLook() }
+                        // Highest priority: direct centring stays a 48 dp target in every layout.
                         LocateButton(model)
                     }
                 }
             }
-        } else if (!focused) {
+        } else if (tallSheet && !focused) {
             // A tall place/results sheet: keep the two essential map actions reachable above it
             // instead of hiding the whole rail. Secondary actions are already inside the sheet.
             Column(
                 Modifier.fillMaxSize().statusBarsPadding().windowInsetsPadding(sides)
-                    .padding(end = 14.dp).padding(top = 116.dp),
+                    .padding(end = 14.dp).padding(top = topChromeDp + 12.dp),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                MapFab(Icons.Outlined.Layers) { model.showLayers = true }
+                MoreMapControls(model)
                 LocateButton(model)
             }
         }
@@ -159,7 +170,9 @@ fun BrowseOverlay(model: AppModel) {
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
         ) {
-            Column(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().onSizeChanged { homeStackDp = (it.height / density.density).dp },
+            ) {
                 HomeTransportModeRow(
                     selectedMode = s.defaultMode,
                     onSelectMode = { s.defaultMode = it },
@@ -205,15 +218,17 @@ fun BrowseOverlay(model: AppModel) {
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
-            val place = model.selected
-            if (place != null) {
-                key(place.id) {
-                    BottomSheet(model.detent, { model.detent = it }, full, 240.dp,
-                        header = { PlaceHeader(model, place) }, content = { PlaceBody(model, place) })
+            Box(Modifier.fillMaxWidth().onSizeChanged { sheetMeasuredDp = (it.height / density.density).dp }) {
+                val place = model.selected
+                if (place != null) {
+                    key(place.id) {
+                        BottomSheet(model.detent, { model.detent = it }, full, 240.dp,
+                            header = { PlaceHeader(model, place) }, content = { PlaceBody(model, place) })
+                    }
+                } else {
+                    BottomSheet(model.detent, { model.detent = it }, full, 230.dp,
+                        header = { ResultsHeader(model) }, content = { ResultsList(model) })
                 }
-            } else {
-                BottomSheet(model.detent, { model.detent = it }, full, 230.dp,
-                    header = { ResultsHeader(model) }, content = { ResultsList(model) })
             }
         }
 
@@ -222,7 +237,8 @@ fun BrowseOverlay(model: AppModel) {
             (if (wide) Modifier.width(minOf(460.dp, maxWidth * 0.6f)) else Modifier.fillMaxWidth())
                 .statusBarsPadding()
                 .windowInsetsPadding(sides)
-                .padding(top = 8.dp),
+                .padding(top = 8.dp)
+                .onSizeChanged { topChromeDp = (it.height / density.density).dp },
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SearchBar(
@@ -595,6 +611,40 @@ private fun QuickCategoryChipRow(model: AppModel) {
                 Icon(cat.icon, null, tint = if (active) Color.White else Aurora.accent(dark), modifier = Modifier.size(17.dp))
                 Text(cat.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color.White else primaryText, maxLines = 1)
             }
+        }
+    }
+}
+
+/** The extras that must move out of the direct rail when the measured free height is too small. */
+@Composable
+private fun MoreMapControls(model: AppModel) {
+    val s = AppSettings
+    val dark = LocalDark.current
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        MapFab(Icons.Filled.MoreHoriz) { menu = true }
+        DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem(
+                text = { Text("Layers") },
+                leadingIcon = { Icon(Icons.Outlined.Layers, null) },
+                onClick = { menu = false; model.showLayers = true },
+            )
+            if (s.parkingButton || s.parking != null) {
+                DropdownMenuItem(
+                    text = { Text(if (s.parking != null) "Show parked car" else "Save parking") },
+                    leadingIcon = { Icon(Icons.Filled.LocalParking, null) },
+                    onClick = {
+                        menu = false
+                        val p = s.parking
+                        if (p != null) model.select(p) else model.saveParking()
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(if (model.browseLook == MapLook.NORTH) "North up" else "Change map angle") },
+                leadingIcon = { Icon(if (model.browseLook == MapLook.NORTH) Icons.Filled.Navigation else Icons.Filled.Explore, null) },
+                onClick = { menu = false; model.cycleBrowseLook() },
+            )
         }
     }
 }

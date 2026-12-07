@@ -160,7 +160,8 @@ fun KiteScreen(model: AppModel = Kite.model) {
 
         val nav = model.nav
         val journey = model.transitJourney
-        when {
+        if (model.transitLine == null) {
+            when {
                 journey != null -> TransitJourneyOverlay(model, journey)
                 nav != null -> NavigationOverlay(model, nav)
                 model.cruise != null -> model.cruise?.let { CruiseOverlay(model, it) }
@@ -170,6 +171,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
                     AppTab.SAVED -> SavedPage(model)
                     AppTab.SETTINGS -> SettingsPage(model)
                 }
+            }
         }
         val info = model.wazeInfo
         if (info != null) {

@@ -156,4 +156,3 @@ class PreviewGeometryTests {
         assertTrue(abs(PreviewCamera.shortestDelta(preview, follow)) < 180.0)
     }
 }
-

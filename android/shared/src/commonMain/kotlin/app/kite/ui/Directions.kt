@@ -915,84 +915,215 @@ fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean =
 fun TransitLineSheet(model: AppModel, state: TransitLineState) {
     val dark = LocalDark.current
     val trip = state.shownTrip
-    val ride = trip?.rides?.firstOrNull { it.tripId == state.boarding?.tripId } ?: trip?.rides?.firstOrNull()
+    val ride = trip?.rides?.firstOrNull()
+    val boardingRide = trip?.rides?.firstOrNull { it.tripId == state.boarding?.tripId } ?: ride
     val allStops = trip?.rides?.flatMap { it.stopTimes }.orEmpty()
     val boardIndex = if (state.boarding == null) -1 else allStops.indexOfFirst {
         (state.boarding.stopId != null && it.id == state.boarding.stopId) || it.name == state.boarding.stopName
     }
     val stops = if (state.boarding != null && state.mine == null && boardIndex >= 0) allStops.drop(boardIndex + 1) else allStops
-    val mineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }
-        ?: state.mine?.rides?.firstOrNull()
-    val chosenStop = state.selectedStopId ?: mineRide?.toStopId ?: ride?.toStopId
     BoxWithConstraints(Modifier.fillMaxSize()) {
         androidx.compose.ui.backhandler.BackHandler { model.closeTransitLine() }
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 10.dp)
-                .height(maxHeight * 0.60f).navigationBarsPadding()
-                .shadow(if (dark) 16.dp else 12.dp, RoundedCornerShape(28.dp))
-                .auroraPanel(RoundedCornerShape(28.dp))
-                .padding(horizontal = 18.dp).padding(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 4.dp)
-                .size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (ride != null) LineChip(ride)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(if (state.loading && trip == null && ride == null) "Loading line…" else "Line detail",
-                        fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText)
-                    Text(ride?.let { listOfNotNull(it.headsign?.let { h -> "→ $h" }, it.agencyName).joinToString(" · ") } ?: state.tripId,
-                        fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Box(Modifier.size(44.dp).clip(CircleShape).tap { model.closeTransitLine() }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Close, "Close line detail", tint = primaryText, modifier = Modifier.size(22.dp))
+        val density = LocalDensity.current
+        val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+        val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        val collapsedH = 112.dp + navBottom
+        val midH = maxOf(collapsedH + 42.dp, maxHeight * 0.44f)
+        val expandedH = (maxHeight - statusTop - 12.dp).coerceAtLeast(midH)
+        var panelHeight by remember(state.tripId, maxHeight) { mutableStateOf(midH) }
+        val compact = panelHeight <= collapsedH + 18.dp
+        val listState = rememberLazyListState()
+        fun settle(velocity: Float) {
+            val target = when {
+                velocity < -450f -> expandedH
+                velocity > 450f -> collapsedH
+                else -> listOf(collapsedH, midH, expandedH).minByOrNull { abs((it - panelHeight).value) } ?: midH
+            }
+            panelHeight = target
+        }
+        // At the very top of the stop list a downward drag moves the whole panel; inside the list
+        // the normal scroll wins. This is the one nested-scroll hand-off, not a second drag layer.
+        val nested = remember(listState, collapsedH, expandedH) {
+            object : NestedScrollConnection {
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (available.y < 0f && !listState.canScrollBackward) {
+                        panelHeight = (panelHeight + with(density) { available.y.toDp() }).coerceIn(collapsedH, expandedH)
+                        return available
+                    }
+                    return Offset.Zero
                 }
             }
-            if (trip != null && !state.loading) {
-                if (state.boarding != null && state.mine == null && state.selectedStopId == null) {
-                    Text("Choose where you get off in the list below, then start.", fontSize = KType.caption, color = secondaryText)
-                } else {
-                    AuroraPrimaryButton(
-                        title = if (ride?.cancelled == true) "Cancelled · choose another" else "Start navigation",
-                        icon = Icons.Filled.Navigation,
-                        subtitle = ride?.let { "${it.line.ifEmpty { it.mode }} · ${it.fromName} → ${it.toName}" },
-                        modifier = Modifier.fillMaxWidth(), height = 48.dp,
-                    ) {
-                        if (ride?.cancelled == true) model.notice = "Choose another service from the trip list."
-                        else model.startTransitNavigation(trip, state.boarding, chosenStop)
+        }
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .padding(bottom = 10.dp)
+                .height(panelHeight)
+                .navigationBarsPadding()
+                .shadow(if (dark) 16.dp else 12.dp, RoundedCornerShape(28.dp))
+                .auroraPanel(RoundedCornerShape(28.dp)),
+        ) {
+            Box(
+                Modifier.fillMaxWidth().height(30.dp)
+                    .draggable(
+                        state = rememberDraggableState { deltaPx ->
+                            panelHeight = (panelHeight - with(density) { deltaPx.toDp() }).coerceIn(collapsedH, expandedH)
+                        },
+                        orientation = Orientation.Vertical,
+                        onDragStopped = { settle(it) },
+                    )
+                    .clickable { panelHeight = if (compact) midH else collapsedH }
+                    .semantics {
+                        contentDescription = if (compact) "Expand line detail" else "Collapse line detail"
+                        customActions = listOf(
+                            CustomAccessibilityAction("Collapse") { panelHeight = collapsedH; true },
+                            CustomAccessibilityAction("Expand") { panelHeight = expandedH; true },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
+            }
+            Column(
+                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 18.dp).padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (ride != null) LineChip(ride)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(if (state.loading && trip == null && ride == null) "Loading line…" else "Line detail",
+                            fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText)
+                        Text(
+                            ride?.let { listOfNotNull(it.headsign?.let { h -> "→ $h" }, it.agencyName).joinToString(" · ") }
+                                ?: state.tripId,
+                            fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap { panelHeight = collapsedH }.semantics { contentDescription = "Collapse line detail" },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowDown, null, tint = primaryText, modifier = Modifier.size(22.dp))
+                    }
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap { model.closeTransitLine() }.semantics { contentDescription = "Close line detail" },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Close, null, tint = primaryText, modifier = Modifier.size(22.dp))
                     }
                 }
-            }
-            model.transitStartError?.let { Text(it, fontSize = KType.caption, color = Vela.closed) }
-            state.error?.let { Text(it, fontSize = KType.caption, color = secondaryText) }
-            ride?.delayMinutes?.takeIf { it != 0 }?.let { late ->
-                Text(if (late > 0) "$late min late · live" else "${-late} min early · live", fontSize = KType.caption,
-                    fontWeight = FontWeight.SemiBold, color = if (late > 0) Vela.closed else Vela.open)
-            }
-            if (stops.isNotEmpty()) {
-                LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    items(stops, key = { "${it.id ?: it.name}:${it.sequence}" }) { stop ->
-                        val selected = stop.id != null && stop.id == state.selectedStopId
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) Aurora.accent(dark).copy(alpha = 0.13f) else Color.Transparent)
-                            .tap { model.selectTransitStop(stop) }.padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(10.dp).clip(CircleShape).background(if (selected) Aurora.accent(dark) else Aurora.mint(dark)))
-                            Column(Modifier.weight(1f)) {
-                                Text(stop.name, fontSize = KType.subheadline, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (compact) {
+                    Text("Tap or drag up for stops and start", fontSize = KType.caption, color = secondaryText, maxLines = 1)
+                } else {
+                    if (state.loading) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Loading the whole service…", fontSize = KType.caption, color = secondaryText)
+                    }
+                    val exactDeparture = state.boarding != null && state.mine == null
+                    val mineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }
+                        ?: state.mine?.rides?.firstOrNull()
+                    val chosenStop = state.selectedStopId ?: mineRide?.toStopId ?: boardingRide?.toStopId
+                    if (trip != null && !state.loading) {
+                        if (exactDeparture && state.selectedStopId == null) {
+                            Text("Choose where you get off in the list below, then start.", fontSize = KType.caption, color = secondaryText)
+                        } else {
+                            AuroraPrimaryButton(
+                                title = if (boardingRide?.cancelled == true) "Cancelled · choose another" else "Start navigation",
+                                icon = Icons.Filled.Navigation,
+                                subtitle = boardingRide?.let { "${it.line.ifEmpty { it.mode }} · ${it.fromName} → ${it.toName}" },
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 48.dp,
+                            ) {
+                                if (boardingRide?.cancelled == true) model.notice = "Choose another service from the trip list."
+                                else model.startTransitNavigation(trip, state.boarding, chosenStop)
                             }
-                            stop.at?.let { Text(Fmt.time(it), fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText) }
                         }
                     }
+                    model.transitStartError?.let { Text(it, fontSize = KType.caption, color = Vela.closed) }
+                    state.error?.let { Text(it, fontSize = KType.caption, color = secondaryText) }
+                    if (state.mine != null && state.trip != null && state.mine?.serviceKey != state.trip?.serviceKey) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(true to "Whole service", false to "My section").forEach { (full, label) ->
+                                val active = state.showFull == full
+                                Text(label, fontSize = KType.caption, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) Color.White else primaryText,
+                                    modifier = Modifier.clip(CircleShape)
+                                        .background(if (active) Aurora.accent(dark) else Vela.chip(dark))
+                                        .tap { model.setTransitLineFull(full) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp))
+                            }
+                        }
+                    }
+                    ride?.delayMinutes?.takeIf { it != 0 }?.let { late ->
+                        Text(
+                            if (late > 0) "$late min late · live" else "${-late} min early · live",
+                            fontSize = KType.caption, fontWeight = FontWeight.SemiBold,
+                            color = if (late > 0) Vela.closed else Vela.open,
+                        )
+                    }
+                    when (ride?.shapeKind) {
+                        "stops" -> Text("Approximate stop-to-stop geometry · the provider has no shape for this trip.", fontSize = KType.caption2, color = secondaryText)
+                        "straight" -> Text("No map connector · only two endpoints are known, so no line is invented.", fontSize = KType.caption2, color = secondaryText)
+                    }
+                    if (stops.isNotEmpty()) {
+                        LazyColumn(
+                            Modifier.fillMaxWidth().weight(1f).nestedScroll(nested),
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            items(stops, key = { "${it.id ?: it.name}:${it.sequence}" }) { stop ->
+                                val selected = stop.id != null && stop.id == state.selectedStopId
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) Aurora.accent(dark).copy(alpha = 0.13f) else Color.Transparent)
+                                        .tap { model.selectTransitStop(stop) }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (selected) Aurora.accent(dark) else Aurora.mint(dark)))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(stop.name, fontSize = KType.subheadline, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val sub = listOfNotNull(stop.platform?.let { "Platform $it" }, stop.scheduled?.let { "Scheduled ${Fmt.time(it)}" }).joinToString(" · ")
+                                        if (sub.isNotEmpty()) Text(sub, fontSize = KType.caption2, color = secondaryText, maxLines = 1)
+                                    }
+                                    stop.at?.let { at ->
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(Fmt.time(at), fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText)
+                                            stop.delayMinutes?.takeIf { it != 0 }?.let { late ->
+                                                Text(if (late > 0) "+$late" else "$late", fontSize = KType.caption2,
+                                                    color = if (late > 0) Vela.closed else Vela.open)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!state.loading) {
+                        Text("No ordered stop list is available from the provider.", fontSize = KType.caption, color = secondaryText)
+                    }
+                    stops.firstOrNull { it.id != null && it.id == state.selectedStopId }?.let { stop ->
+                        val providerId = stop.id?.takeUnless { it.startsWith("fallback:") }
+                        if (providerId != null) {
+                            TextButton(onClick = { model.openStopDepartures(stop) }, modifier = Modifier.align(Alignment.Start)) {
+                                Icon(Icons.Filled.Schedule, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Departures at ${stop.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    val footer = when {
+                        !state.showFull && state.mine != null -> "Your trip section · timetable provider"
+                        state.trip != null && state.error == null -> "Transitous · full service from the provider"
+                        state.mine != null -> "Your trip section · full service unavailable"
+                        else -> "Provider detail unavailable · only your section is shown"
+                    }
+                    Text(footer, fontSize = KType.caption2, color = secondaryText)
                 }
-            } else if (!state.loading) {
-                Text("No ordered stop list is available from the provider.", fontSize = KType.caption, color = secondaryText)
             }
-            Text("Transitous · service detail", fontSize = KType.caption2, color = secondaryText)
         }
     }
 }
+
 @Composable
 fun TransitSteps(model: AppModel, trip: TransitTrip) {    val dark = LocalDark.current
     fun times(t: Long?, text: String) = t?.let { "${clock(it)}  $text" } ?: text
