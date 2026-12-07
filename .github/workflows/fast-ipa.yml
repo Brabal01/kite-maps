@@ -15,7 +15,7 @@ concurrency:
 jobs:
   fast-ipa:
     name: Build Aurora-Kite-iOS-Fast.ipa
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - name: Checkout fork
