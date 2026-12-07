@@ -39,9 +39,10 @@ data class Place(
         return location.distanceTo(other.location) <= 150
     }
 
-    /** A Google Maps link for the place, for sharing and for opening it in Google Maps. */
+    /** A map link for sharing. Apple's own POIs get an Apple Maps link, never a Google relabel. */
     val shareUrl: String
         get() {
+            if (source == "apple") return "https://maps.apple.com/?ll=${location.lat.plain()},${location.lng.plain()}&q=" + enc(name)
             placeId?.let {
                 return "https://www.google.com/maps/search/?api=1&query=" + enc(name) + "&query_place_id=" + enc(it)
             }

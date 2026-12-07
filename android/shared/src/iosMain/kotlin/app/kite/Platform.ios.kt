@@ -60,12 +60,12 @@ actual val googlePlacesApiKey: String?
         ?.takeIf { it.isNotEmpty() && !it.startsWith("\$(") }
 
 /**
- * Search already uses the configured web key, but a persistent map layer needs the official Places
- * UI Kit SDK linked and the project's map-layer entitlement. Neither is in this target, so the
- * setting can keep the preference without pretending the layer is live.
+ * Search already uses the configured web key, but the official Places UI Kit map layer is not
+ * linked in this target. Its GMSMarker-based UI is not an MKMapView marker source, so a key or a
+ * search-capable SDK class would not make a truthful Google overlay on Apple Maps.
  */
 actual val googlePlacesMapLayerAvailable: Boolean
-    get() = googlePlacesApiKey != null && NSClassFromString("GMSPlacesClient") != null
+    get() = false
 
 actual val appleMapsAvailable: Boolean
     get() = AppleMaps.bridge != null

@@ -170,6 +170,7 @@ fun PlaceBody(model: AppModel, place: Place) {
             else -> PlaceOverview(model, place)
         }
         val attribution = when {
+            place.source == "apple" -> "Place details from Apple Maps · Map: ${AppSettings.mapEngine.label}"
             place.source == "google" -> "Place details from Google · Map: ${AppSettings.mapEngine.label}"
             else -> "Place data © OpenStreetMap contributors · Map: ${AppSettings.mapEngine.label}"
         }

@@ -471,11 +471,11 @@ private fun MapSettings() {
             s.mapEngine == MapEngineKind.MAPLIBRE ->
                 "MapLibre draws its own OpenStreetMap places. Apple Places applies to the Apple Map renderer; your choice is kept when you switch back. Search, saved places, cameras and alerts keep their own source."
             s.mapPlaces == MapPlaces.GOOGLE && !googleReady ->
-                "Google search still works with the configured key, but the persistent Google Places map layer needs the official Places UI Kit SDK linked and the Google Cloud map-layer authorization. This build does not include that layer, so Apple's real places stay visible and Google is only a saved preference. Search, saved places, cameras and alerts are unchanged."
+                "Google search keeps working with its configured key, but this build does not link an authorised Places UI Kit marker layer. The official GMSMarker UI is not an MKMapView marker source, and no Google Cloud map-layer authorization is configured here. Google therefore remains only a saved preference; Apple's real places stay visible and clickable. Search, saved places, cameras, alerts, transit and routes are unchanged."
             s.mapPlaces == MapPlaces.GOOGLE ->
                 "Authorised Google Places are shown on the Apple map with Google attribution. Apple's own passive POIs are hidden; search, saved places, cameras and alerts keep their own source."
             else ->
-                "Apple's own points of interest are shown on the Apple map. Google Places search is unaffected. On MapLibre, places come from OpenStreetMap."
+                "Apple's own points of interest are shown on the Apple map and can be tapped for their real Apple Maps detail. Google Places search is unaffected. On MapLibre, places come from OpenStreetMap."
         },
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -486,7 +486,7 @@ private fun MapSettings() {
                     Icon(Icons.Filled.Info, null, tint = secondaryText, modifier = Modifier.size(18.dp))
                     Text(
                         "Google Places map layer unavailable in this build" +
-                            if (googlePlacesApiKey != null) " (a search key is configured, but a key alone does not authorise a map layer)." else " (no Places API key is configured).",
+                            if (googlePlacesApiKey != null) " (a search key is configured, but a key alone does not authorise or implement a map layer)." else " (no Places API key is configured).",
                         fontSize = KType.subheadline, color = secondaryText,
                     )
                 }
@@ -548,22 +548,27 @@ private fun PlacesSettings(model: AppModel) {
 private fun PrivacySettings() {
     val s = AppSettings
     val hasPlacesKey = googlePlacesApiKey != null
+    val mapLayerReady = googlePlacesMapLayerAvailable
     SettingsGroup(
         header = "Search & Places source",
         footer = if (hasPlacesKey)
             "Google Places API key detected in app configuration. Open-data fallback (OpenStreetMap/Photon) remains available whenever needed."
         else
-            "Off (default): uses Kite's built-in Google search, photos and ratings with automatic OpenStreetMap/Photon fallback. On: strictly OpenStreetMap open data only. Official iOS Places UI Kit requires a Google Cloud project + GOOGLE_PLACES_API_KEY.",
+            "Off (default): uses Kite's built-in Google search, photos and ratings with automatic OpenStreetMap/Photon fallback. On: strictly OpenStreetMap open data only. Official iOS Places UI Kit requires a Google Cloud project + GOOGLE_PLACES_API_KEY and a linked, authorised marker layer; a key alone is not enough.",
     ) {
         ToggleRow("Use open data only (without Google)", Icons.Filled.Lock, 0x475569, s.noGoogle) { s.noGoogle = it }
         RowDivider()
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             SettingLabel("Official Places UI Kit", Icons.Filled.Place, 0x0055FF, Modifier.weight(1f))
             Text(
-                if (hasPlacesKey) "Key configured" else "Key not set",
+                when {
+                    mapLayerReady -> "Layer ready"
+                    hasPlacesKey -> "Key only · layer unavailable"
+                    else -> "Not configured"
+                },
                 fontSize = KType.subheadline,
                 fontWeight = FontWeight.SemiBold,
-                color = if (hasPlacesKey) Aurora.mint(LocalDark.current) else secondaryText,
+                color = if (mapLayerReady) Aurora.mint(LocalDark.current) else secondaryText,
             )
         }
     }

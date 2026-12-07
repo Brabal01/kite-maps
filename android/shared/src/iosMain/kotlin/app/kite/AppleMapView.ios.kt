@@ -37,6 +37,17 @@ interface AppleMapCallbacks {
     fun onRouteTapped(routeIndex: Int, isAlternative: Boolean, lat: Double, lng: Double)
     fun onMapTapped(lat: Double, lng: Double)
     fun onMapLongPressed(lat: Double, lng: Double)
+    /** A real Apple Maps POI resolved through MKMapItemRequest; details are the item's own. */
+    fun onApplePlaceSelected(
+        id: String?,
+        name: String,
+        lat: Double,
+        lng: Double,
+        category: String?,
+        address: String?,
+        phone: String?,
+        website: String?,
+    )
     /** Two fingers held still on two separate places: renderer already projected both to coordinates. */
     fun onMeasurePoints(aLat: Double, aLng: Double, bLat: Double, bLng: Double)
 }
@@ -264,6 +275,34 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 if (model.nav != null || model.directions != null) return
                 haptic(long = true)
                 model.dropPin(LatLng(lat, lng))
+            }
+
+            override fun onApplePlaceSelected(
+                id: String?,
+                name: String,
+                lat: Double,
+                lng: Double,
+                category: String?,
+                address: String?,
+                phone: String?,
+                website: String?,
+            ) {
+                if (model.nav != null || model.directions != null) return
+                if (name.isBlank() || !lat.isFinite() || !lng.isFinite()) return
+                val point = LatLng(lat, lng)
+                val place = Place(
+                    id = id?.takeIf { it.isNotBlank() } ?: "apple:$lat,$lng",
+                    name = name,
+                    location = point,
+                    source = "apple",
+                    category = category?.takeIf { it.isNotBlank() },
+                    address = address?.takeIf { it.isNotBlank() },
+                    phone = phone?.takeIf { it.isNotBlank() },
+                    website = website?.takeIf { it.isNotBlank() },
+                    distanceMeters = model.userLatLng?.distanceTo(point),
+                )
+                haptic()
+                model.select(place)
             }
 
             override fun onMeasurePoints(aLat: Double, aLng: Double, bLat: Double, bLng: Double) {

@@ -99,6 +99,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var overlayReassert: DispatchWorkItem?
     private var lastOverlayDebug = ""
     private var lastSignalDebug = ""
+    /** The one in-flight native map-item lookup; a newer POI tap cancels the older answer. */
+    private var mapItemRequest: MKMapItemRequest?
+    private var mapItemRequestToken = 0
     private var userAnnotation: AuroraAnnotation?
     private var navPuckAnnotation: AuroraAnnotation?
     /** Overlays by stable id; only changed revisions are replaced, so a GPS tick never wipes the route. */
@@ -131,6 +134,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         mapView.isZoomEnabled = true
         mapView.isScrollEnabled = true
         mapView.pointOfInterestFilter = .includingAll
+        if #available(iOS 16.0, *) {
+            mapView.selectableMapFeatures = [.pointsOfInterest]
+        }
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleMapTap(_:)))
         tap.cancelsTouchesInView = false
@@ -158,6 +164,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     func destroy() {
         idleWork?.cancel()
         overlayReassert?.cancel()
+        cancelMapItemRequest()
         mapView.delegate = nil
         mapView.removeOverlays(mapView.overlays)
         mapView.removeAnnotations(mapView.annotations)
@@ -171,6 +178,57 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     private func onMain(_ block: @escaping () -> Void) {
         if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
+    }
+
+    /** A newer POI tap or an empty-map tap makes the previous native place lookup irrelevant. */
+    private func cancelMapItemRequest() {
+        mapItemRequestToken &+= 1
+        mapItemRequest?.cancel()
+        mapItemRequest = nil
+    }
+
+    @available(iOS 16.0, *)
+    private func resolveMapFeature(_ feature: MKMapFeatureAnnotation) {
+        mapView.deselectAnnotation(feature, animated: false)
+        cancelMapItemRequest()
+        let token = mapItemRequestToken
+        let request = MKMapItemRequest(mapFeatureAnnotation: feature)
+        mapItemRequest = request
+        request.getMapItem { [weak self] item, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // A fast second tap has a newer token: its answer is the only one allowed through.
+                guard token == self.mapItemRequestToken else { return }
+                self.mapItemRequest = nil
+                guard error == nil, let item else { return }
+                let coord = item.placemark.coordinate
+                guard CLLocationCoordinate2DIsValid(coord) else { return }
+                let placemark = item.placemark
+                var addressParts: [String] = []
+                if let sub = placemark.subThoroughfare, let road = placemark.thoroughfare {
+                    addressParts.append("\(sub) \(road)")
+                } else if let road = placemark.thoroughfare {
+                    addressParts.append(road)
+                }
+                if let locality = placemark.locality { addressParts.append(locality) }
+                if let postal = placemark.postalCode { addressParts.append(postal) }
+                let address = addressParts.isEmpty ? placemark.title : addressParts.joined(separator: ", ")
+                let category = item.pointOfInterestCategory?.rawValue
+                    .replacingOccurrences(of: "MKPOICategory", with: "")
+                let name = item.name ?? "Apple Maps place"
+                let stableId = "apple:\(String(format: "%.5f", coord.latitude)),\(String(format: "%.5f", coord.longitude)):\(name)"
+                self.callbacks.onApplePlaceSelected(
+                    id: stableId,
+                    name: name,
+                    lat: coord.latitude,
+                    lng: coord.longitude,
+                    category: category,
+                    address: address,
+                    phone: item.phoneNumber,
+                    website: item.url?.absoluteString
+                )
+            }
+        }
     }
 
     // MARK: - Rendering Snapshot
@@ -216,6 +274,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
 
         mapView.overrideUserInterfaceStyle = dark ? .dark : .light
+        if #available(iOS 16.0, *) {
+            mapView.selectableMapFeatures = applePoi ? [.pointsOfInterest] : []
+        }
         let filter: MKPointOfInterestFilter = applePoi ? .includingAll : .excludingAll
         // Navigation stays flat: a realistic city with 3D buildings can hide a street-level route
         // and the puck behind extruded geometry. Browse keeps terrain.
@@ -986,7 +1047,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+        if #available(iOS 16.0, *), let feature = view.annotation as? MKMapFeatureAnnotation {
+            resolveMapFeature(feature)
+            return
+        }
         guard let ann = view.annotation as? AuroraAnnotation else { return }
+        cancelMapItemRequest()
         if measureMode, ann.pinId != "__user__", ann.pinId != "__puck__" {
             // Measuring: the pin is the second point, not a new selection.
             mapView.deselectAnnotation(ann, animated: false)
@@ -1000,6 +1066,13 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         mapView.deselectAnnotation(ann, animated: false)
         if ann.pinId == "__user__" || ann.pinId == "__puck__" || ann.pinId == "origin" { return }
         callbacks.onPinTapped(pinId: ann.pinId)
+    }
+
+    /** The iOS 16 selectable-feature path also delivers the annotation itself. */
+    func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
+        if #available(iOS 16.0, *), let feature = annotation as? MKMapFeatureAnnotation {
+            resolveMapFeature(feature)
+        }
     }
 
     private func symbolName(for kind: String) -> String {
