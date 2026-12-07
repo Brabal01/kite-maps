@@ -6,7 +6,7 @@ This report separates **implemented**, **verified automatically**, **verified ag
 
 ## 0. Second field-test batch (after `c4a98cd`)
 
-Work commits: `f66e928` (Apple line, native puck, viewport feeds, places preference), `f8f192d` (alternative-route decision, GPS filter), `d232b42` (trip sheet, preview fit, slow-mode zoom). Fast run `47844984604` was started for `d232b42`; its final state is recorded in §11.
+Work commits: `f66e928` (Apple line, native puck, viewport feeds, places preference), `f8f192d` (alternative-route decision, GPS filter), `d232b42` (trip sheet, preview fit, slow-mode zoom), `23f2362` (settled follow anchor and report), `0ddc8f4` (optional geometry refresh and Waze/toast collision). The final docs commit is the one that contains this report. Fast runs are listed in §11.
 
 ### 0.1 Line roles measured from the source
 
@@ -48,7 +48,8 @@ This is a **source-level cause and deterministic regression**, not a MapKit meas
 
 - The navigation sheet has a real collapsed height of 84 pt plus the bottom safe area: handle + time/distance/arrival row. The former ✕/End action is no longer in the collapsed row.
 - Dragging updates height continuously from the finger delta, with a velocity settle. **End trip** exists only inside the expanded sheet (and the system Back handler). A downward swipe only collapses; it can never end guidance.
-- The right rail and the Re-centre/Back CTA are siblings of the sheet in one `BoxWithConstraints`, lifted by the animated sheet height (`sheet + navigation bar + 10 pt`). When the sheet occupies more than 40% of the screen, the rail keeps Layers and the secondary 2D/3D and voice actions move into the sheet's action grid; the speed badge hides to protect the next instruction.
+- The right rail and the Re-centre/Back CTA are siblings of the sheet in one `BoxWithConstraints`, lifted by the animated sheet height (`sheet + navigation bar + 10 pt`). When the sheet occupies more than 40% of the screen, the rail keeps Layers and the secondary 2D/3D and voice actions move into the sheet's action grid; the speed badge hides to protect the next instruction. A tapped Waze card adds 92 pt to the lift, so the rail and CTA never sit on top of it.
+- After the sheet settles, the follow camera receives one bottom inset update (never one per drag frame), so the padded anchor and the Compose arrow stay above the panel. In preview, a settle triggers one refit unless the user moved the map by hand.
 - Bottom insets are applied once (panel `navigationBarsPadding`; the outer navigation column uses `statusBarsPadding`). The Waze card reads the measured panel height and no longer adds a second bottom inset.
 - The browse/planning sheet also owns its bottom safe area now; the right rail is positioned from the full sheet height instead of subtracting the navigation bar a second time.
 
@@ -88,7 +89,7 @@ The comparable decision lives in `FasterRoutes` (core, tested):
 - Divergence must be at least 12% of sampled candidate points and reach 55 m from the current corridor; a snap shift or identical geometry is rejected.
 - The card expires after 20 s and only dismisses; **Use it** is the only adoption path. There is no automatic takeover and no 5 km minimum.
 - Cooldowns: drive 240 s, bike 360 s, walk 600 s. A rejected signature is not offered again immediately. A reroute/timeout/network/stale id leaves the active route running.
-- Optional geometry is drawn dashed and muted in both renderers, distinct from the cyan preview.
+- Optional geometry is drawn dashed and muted in both renderers, distinct from the cyan preview. The alternative is observed by both snapshot flows, so the line appears and disappears with the card.
 
 ### 0.8 Places on the map
 
@@ -212,6 +213,8 @@ Regression: plan “My location → place” after a clean start, walk, look aro
 
 ## 11. Fast artifact status
 
-- Validation run: `47844984604` for code commit `d232b426700f335a695cf8c2c713ce16ec7b5156` — queued when this report was written; runner label `xcode-27` has not picked it up yet.
-- Final artifact: pending. Do not treat this report as a passed TestFlight/device build until the run completes and the IPA exists for the exact SHA.
+- Final code commit before this report: `0ddc8f4`.
+- The earlier push run `47846621885` and the manual dispatch `47848226860` stayed queued on the `xcode-27` hosted runner; the push runner was replaced by a manual dispatch under the workflow's `cancel-in-progress` concurrency rule.
+- The final Fast run is dispatched for the branch head that contains this report. The final response links the exact run, SHA and artifact; the IPA is not claimed until that run completes.
+- Physical iPhone checks remain pending as listed in §10.
 

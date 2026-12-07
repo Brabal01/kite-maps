@@ -17,5 +17,5 @@
 | done | explicit alternatives with 15 s band and no auto-take | `FasterRoutesTests` | drive + walk card |
 | done | GPS outlier filter | `GpsFilterTests` | stop/go and parallel street |
 | done | Apple Places / Google Places preference | compile; Google map layer correctly unavailable | restart + renderer switch |
-| pending | final Fast IPA for this batch | Fast run `47844984604` | collect artifact link + SHA |
+| pending | final Fast IPA for this batch | Fast runs stay queued for the `xcode-27` runner | collect artifact link + SHA |
 | pending | physical iPhone checks | manual checklist in `AURORA_KITE_NAV_REPORT.md` | run checklist |
