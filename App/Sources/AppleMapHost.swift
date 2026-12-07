@@ -412,9 +412,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             return CLLocationCoordinate2D(latitude: lat, longitude: lng)
         }
         // A pitched view compresses ground distance vertically. Move the target by the screen
-        // offset divided by sin(pitch), so the user still lands at the padded anchor (70% down)
-        // instead of ~30 pt too high. At pitch 0 the projection is 1:1.
-        let projection = tilt > 1.0 ? max(0.35, sin(tilt * .pi / 180.0)) : 1.0
+        // offset divided by cos(pitch): MapKit's pitch is measured from straight down, so 0° is
+        // the flat 1:1 view and 60° compresses the ground to 0.5. Keep it continuous at 0°.
+        let clampedTilt = min(max(tilt, 0.0), 65.0)
+        let projection = max(0.35, cos(clampedTilt * .pi / 180.0))
         // Shift camera target along the current heading so the user's anchor sits lower/higher on screen.
         let metersPerPt = (40_075_016.686 * max(cos(lat * .pi / 180.0), 0.15)) / (512.0 * pow(2.0, min(max(zoom, 1.0), 20.0)))
         let shiftMeters = (netShiftPt / projection) * metersPerPt
@@ -456,9 +457,54 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     func cameraForBounds(north: Double, east: Double, south: Double, west: Double, leftPad: Double, topPad: Double, rightPad: Double, bottomPad: Double) -> AppleCameraState? {
+        let spanLngRaw = abs(east - west)
+        let width = mapView.bounds.width
+        let height = mapView.bounds.height
+        // The public MapKit fit knows the real map projection and applies asymmetric padding.
+        // Use it for ordinary bounds; keep the short-arc fallback for the antimeridian and for a
+        // view that has not been laid out yet.
+        if spanLngRaw <= 180.0 && width > 1 && height > 1 {
+            let nw = MKMapPoint(CLLocationCoordinate2D(latitude: north, longitude: west))
+            let se = MKMapPoint(CLLocationCoordinate2D(latitude: south, longitude: east))
+            let minX = min(nw.x, se.x)
+            let maxX = max(nw.x, se.x)
+            let minY = min(nw.y, se.y)
+            let maxY = max(nw.y, se.y)
+            let rect = MKMapRect(
+                x: minX,
+                y: minY,
+                width: max(maxX - minX, 1.0),
+                height: max(maxY - minY, 1.0)
+            )
+            let fitted = mapView.mapRectThatFits(
+                rect,
+                edgePadding: UIEdgeInsets(
+                    top: CGFloat(max(topPad, 0.0)),
+                    left: CGFloat(max(leftPad, 0.0)),
+                    bottom: CGFloat(max(bottomPad, 0.0)),
+                    right: CGFloat(max(rightPad, 0.0))
+                )
+            )
+            if fitted.size.width.isFinite && fitted.size.height.isFinite && fitted.size.width > 0 && fitted.size.height > 0 {
+                let center = MKCoordinateRegion(fitted).center
+                let widthPt = max(Double(width), 1.0)
+                let cosLat = max(cos(center.latitude * .pi / 180.0), 0.15)
+                let metersWide = max(fitted.size.width * MKMetersPerMapPointAtLatitude(center.latitude), 1.0)
+                // Same definition as getCameraPosition(): meters across the real view width.
+                let z = log2(40_075_016.686 * cosLat * widthPt / (512.0 * metersWide))
+                return AppleCameraState(
+                    lat: center.latitude,
+                    lng: center.longitude,
+                    zoom: min(max(z, 1.0), 20.0),
+                    bearing: 0.0,
+                    tilt: 0.0
+                )
+            }
+        }
+
         let midLat = (north + south) * 0.5
         let spanLat = max(abs(north - south), 0.002)
-        var spanLng = abs(east - west)
+        var spanLng = spanLngRaw
         var midLng = (east + west) * 0.5
         // A route crossing the antimeridian has min/max longitudes near ±180. Fit the short arc,
         // not 358° of the world; keep the centre on the same side as the route.
@@ -660,7 +706,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             return MKOverlayRenderer(overlay: overlay)
         }
         let renderer = AuroraPolylineRenderer(polyline: poly)
-        renderer.strokeColor = uiColor(poly.colorHex).withAlphaComponent(poly.isAlternative ? 0.72 : 0.98)
+        renderer.strokeColor = uiColor(poly.colorHex).withAlphaComponent(poly.lineAlpha)
         renderer.lineWidth = poly.lineWidth
         renderer.lineCap = .round
         renderer.lineJoin = .round

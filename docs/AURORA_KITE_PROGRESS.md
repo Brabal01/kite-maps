@@ -14,7 +14,8 @@
 | done | fully collapsed navigation sheet + measured header/panel camera padding | common/iOS compile | drag/video on iPhone |
 | done | preview anchor geometry and stale-fit generation | common/iOS compile | swipes on iPhone |
 | done | walking/cycling NavZoom profile | `NavZoomTests` | 230/150/70/25 m on iPhone |
-| done | explicit alternatives with 15 s band and no auto-take | `FasterRoutesTests` | drive + walk card |
+| done | explicit alternatives with 15 s band, shortest-duration ordering and no auto-take | `FasterRoutesTests` (10) | drive + walk card |
+| done | audit fixes: `lineAlpha`, cos pitch, public `mapRectThatFits`, signed sheet drag, `panPreview` padding, stale preview clear | 200 core tests, 0 failures; common/iOS compile | device visual |
 | done | GPS outlier filter | `GpsFilterTests` | stop/go and parallel street |
 | done | Apple Places / Google Places preference | compile; Google map layer correctly unavailable | restart + renderer switch |
 | blocked | final Fast IPA for this batch | runs 47849669647 and 47853728014 queued 15 min, no runner assigned | retry Fast when `xcode-27` capacity returns |

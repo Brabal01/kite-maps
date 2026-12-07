@@ -63,6 +63,18 @@ class FasterRoutesTests {
         assertEquals(FasterKind.FASTER, c?.kind)
     }
 
+    @Test fun exactSameBeatsASlowerApproxCandidate() {
+        // 430 s is 10 s slower than the 420 s reference: inside the APPROX band but not equal.
+        val slowerApprox = candidate(430.0)
+        val exactSame = candidate(420.0)
+        assertEquals(FasterKind.APPROX,
+            FasterRoutes.choose(420.0, Geo.length(straight), straight, listOf(slowerApprox))?.kind)
+        val chosen = FasterRoutes.choose(420.0, Geo.length(straight), straight, listOf(slowerApprox, exactSame))
+        assertEquals(1, chosen?.index)
+        assertEquals(FasterKind.SAME, chosen?.kind)
+        assertEquals(0.0, chosen?.savingSeconds ?: -1.0, 0.001)
+    }
+
     @Test fun rejectedCandidateIsNotOfferedAgainImmediately() {
         val alt = candidate(300.0)
         val sig = FasterRoutes.signature(alt)

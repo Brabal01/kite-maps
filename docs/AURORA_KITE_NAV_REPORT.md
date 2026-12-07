@@ -39,7 +39,13 @@ Source-derived cause of the reported “~100 m ahead” symptom: at the field wa
 - One native Apple puck at the real projected coordinate; one MapLibre arrow, never both.
 - `NavGlide` keys its line by `Geo.revision`, not only endpoints/count.
 - Prediction is capped at 1.2 s, is zero at a standstill, with a stale fix (>1.5 s) or accuracy >35 m, and a walker only predicts with a known course.
-- The follow-camera anchor uses the pitch-projected offset (`/ sin(pitch)`), not a flat guess.
+- The follow-camera anchor uses the pitch-projected offset (`/ cos(pitch)`), not a flat guess; MapKit pitch is measured from straight down, so 0° is 1:1 and 60° is 0.5.
+- The Apple renderer applies the actual `poly.lineAlpha` in `rendererFor` (driven 0.45, optional faster geometry 0.55, walking transit 0.85), instead of a hardcoded 0.72/0.98.
+- `cameraForBounds` now uses the public `mapView.mapRectThatFits(_:edgePadding:)` for ordinary bounds and derives the centre from the fitted rect; the short-arc fallback remains for the antimeridian and an unlaid-out view.
+- The bottom sheet drag accumulates signed finger travel relative to the settled height, so it moves both up from collapsed and down from expanded.
+- `panPreview` passes the real top/bottom padding into `MapCam.animate`, so a later preview swipe does not snap back to zero padding.
+- A route identity change (`onRouteChanged`) drops an in-flight fit and clears a stale preview when `previewRouteId` no longer matches the new route.
+- `FasterRoutes` chooses the shortest comparable duration, so an exact `SAME` candidate beats a 10 s slower `APPROX` inside the 15 s band.
 - Fit is voided on a user gesture, viewport change, preview end or a newer fit (`fitGeneration`); a switched renderer stores the real fix as `lastCamera`, not the padded camera target.
 
 This is a **source-level cause and deterministic regression**, not a MapKit measurement: no macOS/Xcode or MapKit runtime exists on this Windows host. Device confirmation of the exact screen point is pending.
@@ -47,7 +53,7 @@ This is a **source-level cause and deterministic regression**, not a MapKit meas
 ### 0.3 Bottom sheet
 
 - The navigation sheet has a real collapsed height of 84 pt plus the bottom safe area: handle + time/distance/arrival row. The former ✕/End action is no longer in the collapsed row.
-- Dragging updates height continuously from the finger delta, with a velocity settle. **End trip** exists only inside the expanded sheet (and the system Back handler). A downward swipe only collapses; it can never end guidance.
+- Dragging updates height continuously from the signed finger delta relative to the settled height, with a velocity settle. **End trip** exists only inside the expanded sheet (and the system Back handler). A downward swipe only collapses; it can never end guidance.
 - The right rail and the Re-centre/Back CTA are siblings of the sheet in one `BoxWithConstraints`, lifted by the animated sheet height (`sheet + navigation bar + 10 pt`). When the sheet occupies more than 40% of the screen, the rail keeps Layers and the secondary 2D/3D and voice actions move into the sheet's action grid; the speed badge hides to protect the next instruction. A tapped Waze card adds 92 pt to the lift, so the rail and CTA never sit on top of it.
 - After the sheet settles, the follow camera receives one bottom inset update (never one per drag frame), so the padded anchor and the Compose arrow stay above the panel. In preview, a settle triggers one refit unless the user moved the map by hand.
 - Bottom insets are applied once (panel `navigationBarsPadding`; the outer navigation column uses `statusBarsPadding`). The Waze card reads the measured panel height and no longer adds a second bottom inset.
@@ -59,7 +65,7 @@ This is a **source-level cause and deterministic regression**, not a MapKit meas
 - Padding comes from the measured top banner height and the live animated sheet height plus the CTA, not fixed `210`/`0.5`.
 - Async fits carry a generation and route/follow ownership; a stale animation is dropped after a quick swipe, route change, rotation or manual gesture.
 - The preview bar uses 44 pt icon actions (Previous, Next, Recentre) instead of squeezed text; the single clear return is the CTA **Back to navigation**. This removes the broken “Ba ck” and the two competing return paths from photo 3.
-- Manual pan/zoom survives later swipes; returning to follow restores the live camera. The accepted route, progress, ETA and voice are untouched.
+- Manual pan/zoom survives later swipes; returning to follow restores the live camera. A reroute or accepted alternative invalidates the old preview when its route identity changes. The accepted route, progress, ETA and voice are untouched.
 
 ### 0.5 Adaptive zoom
 
@@ -86,6 +92,7 @@ The comparable decision lives in `FasterRoutes` (core, tested):
 - Reference = **remaining** active-route ETA in the same traffic model; never the original total.
 - Candidate = fresh fix, remaining stops in order, same destination/mode, avoid flags and heading where supported, provider already allowed for that mode/area.
 - `BAND = 15 s`: exact equality → “Another route · same speed”; within ±15 s → “about the same speed”; slower than −15 s → hidden; faster than +15 s → saving shown.
+- Candidates are ordered by shortest remaining duration, so an exact `SAME` beats a slightly slower `APPROX`; equal durations keep provider order. Regression: `exactSameBeatsASlowerApproxCandidate`.
 - Divergence must be at least 12% of sampled candidate points and reach 55 m from the current corridor; a snap shift or identical geometry is rejected.
 - The card expires after 20 s and only dismisses; **Use it** is the only adoption path. There is no automatic takeover and no 5 km minimum.
 - Cooldowns: drive 240 s, bike 360 s, walk 600 s. A rejected signature is not offered again immediately. A reroute/timeout/network/stale id leaves the active route running.
@@ -184,7 +191,7 @@ The comparable decision lives in `FasterRoutes` (core, tested):
 
 | Check | Where | Result |
 |---|---|---|
-| `:core:jvmTest` (199 tests incl. revision, Valhalla, GPS filter, faster-route, NavZoom) | local Windows, Temurin JDK 17 | PASSED, 0 failures |
+| `:core:jvmTest` (200 tests incl. revision, Valhalla, GPS filter, faster-route, NavZoom) | local Windows, Temurin JDK 17 | PASSED, 0 failures |
 | `:shared:compileCommonMainKotlinMetadata` | local Windows | PASSED |
 | `:shared:compileKotlinIosSimulatorArm64` | local Windows | PASSED (compile only) |
 | `swiftc -parse App/Sources/AppleMapHost.swift` (Swift 6.4.3, Windows) | local Windows | PASSED (syntax only; no MapKit SDK) |
@@ -217,5 +224,5 @@ Regression: plan “My location → place” after a clean start, walk, look aro
 - Final code commit before this report: `ac5892a`; report commit: `a4c0550` (the branch head before the blocker note).
 - Two Fast attempts for `a4c0550` (push `47849669647`, manual dispatch `47853728014`) sat on the GitHub-hosted `xcode-27` label for exactly 15 minutes and were then **cancelled by GitHub with no runner assigned**. The job steps array is empty; this is runner capacity, not a compile failure.
 - Therefore **no IPA exists for this SHA yet** and no physical iPhone test was run. The code is ready for a Fast build as soon as `xcode-27` capacity is available; do not present this batch as a passed device build before that.
-- Local evidence is complete for what this Windows host can do: 199 core tests, common metadata compile, iOS simulator Kotlin compile, and Swift syntax parse. The Xcode/MapKit type check and IPA packaging remain external.
+- Local evidence is complete for what this Windows host can do: 200 core tests, common metadata compile, iOS simulator Kotlin compile, and Swift syntax parse. The Xcode/MapKit type check and IPA packaging remain external.
 

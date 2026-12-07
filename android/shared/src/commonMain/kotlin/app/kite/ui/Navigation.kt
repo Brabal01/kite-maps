@@ -193,7 +193,9 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         }
         fun dragBy(delta: Float) {
             dragging = true
-            dragPx = (dragPx - delta).coerceIn(0f, expandedPx - collapsedPx)
+            // Signed finger travel: negative = up (taller), positive = down (shorter). The bounds
+            // are relative to the current settled height, so both directions move immediately.
+            dragPx = (dragPx + delta).coerceIn(settledPx - expandedPx, settledPx - collapsedPx)
         }
         fun settleSheet(velocity: Float) {
             val end = livePx - velocity * 0.18f

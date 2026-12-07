@@ -146,6 +146,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** The road matcher's lane counts into each roundabout on this route. */
     private var entryLanes: List<RoundaboutEntry> = emptyList()
     var onFinished: (() -> Unit)? = null
+    /** Called after a reroute or an accepted alternative replaces the route identity. */
+    var onRouteChanged: (() -> Unit)? = null
     private var toldContinue = mutableSetOf<Int>()
     private var lastReroute = 0L
     private var rerouteRequest = 0
@@ -1103,6 +1105,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         wazeAhead = null
         loadWaze()
         lastFix?.let { handle(it, estimating) }
+        onRouteChanged?.invoke()
     }
 
     /** Something the app needs to tell the driver mid-drive, where a notice wouldn't be seen. */

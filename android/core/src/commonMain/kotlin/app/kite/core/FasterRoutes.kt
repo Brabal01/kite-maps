@@ -107,9 +107,8 @@ object FasterRoutes {
         return best
     }
 
-    /** Prefer a real saving, then the shorter remaining time; equal candidates keep provider order. */
-    private fun better(a: FasterChoice, b: FasterChoice, candidates: List<FasterCandidate>): Boolean {
-        if (a.kind != b.kind) return a.kind == FasterKind.FASTER && b.kind != FasterKind.FASTER
-        return candidates[a.index].durationSeconds < candidates[b.index].durationSeconds
-    }
+    /** The shortest remaining time wins; equal candidates keep provider order. FASTER already has
+     *  a lower duration than SAME/APPROX, and an exact SAME beats a slower APPROX inside the band. */
+    private fun better(a: FasterChoice, b: FasterChoice, candidates: List<FasterCandidate>): Boolean =
+        candidates[a.index].durationSeconds < candidates[b.index].durationSeconds
 }

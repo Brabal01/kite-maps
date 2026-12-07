@@ -189,7 +189,12 @@ class AppModel {
     private var cruiseClosedStill: Long? = null
 
     var map: MapHandle? = null
-        set(v) { field = v; glide.map = v }
+        set(v) {
+            // A new renderer instance owns the camera now; an old async fit must not animate it.
+            if (field !== v) fitGeneration++
+            field = v
+            glide.map = v
+        }
     /** The map's own drawing, once the map screen has made it. */
     var kiteMap: KiteMap? = null
 
@@ -910,6 +915,14 @@ class AppModel {
         if (d.mode == TravelMode.DRIVE) n.avoid = d.avoid
         nav = n
         n.onFinished = { if (nav === n) endNavigation() }
+        // A reroute or an accepted alternative is a new route identity: drop any in-flight fit and
+        // end a preview that can no longer be matched to the new geometry.
+        n.onRouteChanged = {
+            if (nav === n) {
+                fitGeneration++
+                if (previewIndex != null && previewRouteId != n.route.id) clearPreview()
+            }
+        }
         // In a tunnel the Navigator carries on along the route by itself: move the arrow with it.
         n.onEstimate = { f ->
             if (nav === n) {
@@ -1050,7 +1063,12 @@ class AppModel {
         val point = n.route.maneuvers.getOrNull(index)?.location ?: return
         fitGeneration++
         val now = m.cameraPosition
-        MapCam.animate(m, CameraPosition.Builder(now).target(point).padding(0.0, 0.0, 0.0, 0.0).build(), ms = 500)
+        MapCam.animate(
+            m,
+            CameraPosition.Builder(now).target(point).build(),
+            padding = intArrayOf(0, (navHeaderHeightDp + 12f).toInt(), 0, (navPanelHeightDp + 62f).toInt()),
+            ms = 500,
+        )
     }
 
     fun recenterNav() {
@@ -1338,8 +1356,15 @@ class AppModel {
         }
         val b = LatLngBounds.Builder().apply { points.forEach { include(it) } }.build()
         val bottomPad = bottom ?: (mapHeightDp * bottomFraction + 20).toInt()
+        // The result is only valid for the map instance, route revision and previewed instruction
+        // that asked for it. A quick swipe, reroute or renderer switch voids the old animation.
+        val expectedRouteId = nav?.route?.id
+        val expectedPreview = previewIndex
         MapCam.fit(m, scope, b, intArrayOf(40, top, 40, bottomPad), ms = 600,
-            widthDp = mapWidthDp, heightDp = mapHeightDp, valid = { generation == fitGeneration && nav?.following != true })
+            widthDp = mapWidthDp, heightDp = mapHeightDp, valid = {
+                m === map && generation == fitGeneration && nav?.following != true &&
+                    nav?.route?.id == expectedRouteId && previewIndex == expectedPreview
+            })
     }
 
     companion object {
