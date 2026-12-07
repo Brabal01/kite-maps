@@ -4,6 +4,21 @@ Branch: `feature/aurora-ios` · Baseline `61e0817e1befc0526e5bfa39094752345fd298
 
 This report separates **implemented**, **verified automatically**, **verified against a live source**, and **still unverified on a physical iPhone**. Nothing below claims a device test that was not run.
 
+## Current batch — stages A–F (2026-12-08)
+
+Baseline `2b2202cb64a7cc57b080985926332c69be9d6555`. Stage commits: `712c6aa` (A), `1651c63` (B), `ea17383` (C), `e4429bd` (D), `ee64dfc` (E), `04eec03` (D boarding-wait fix). The F/report commit is the head pushed with this batch.
+
+| Stage | Verified code | Automated evidence | Live data / native runtime |
+|---|---|---|---|
+| A — signals and crossings | shared typed set, stable OSM ids, one viewport request, differential Apple annotations, four symbols | `SignalTests` 15/15; real Bern/Holligen sample: 5 provider objects → 5 parsed → 5 in view → 5 Apple snapshot items | Overpass sample used during development; MapKit annotation pixels and tap still need iPhone |
+| B — heading preview | `PreviewCamera`, provider `bearing_before`, local tangent, roundabout entry, shortest 359↔1 rotation, single camera+padding command | `PreviewGeometryTests` 11/11 | MapKit rotation/animation on device pending |
+| C — transit paint/geometry | real `routeColor`/`routeTextColor` + contrast, `routeType`/trolleybus, separate legs, straight fallback omitted, 4.2/2.8 pt Apple widths | `TransitDetailTests` 12/12 | Provider fixtures; live Olomouc line and three zoom/theme samples pending |
+| D — specific trip navigation | `TransitJourneyState`, `tripId`/direction/boarding preserved, walk router fallback, wait/ride/alight phases, manual boarding/alighting, tunnel estimate, Aurora active UI | phase/identity tests in `TransitDetailTests` and `PreviewGeometryTests`; `:core:jvmTest` | Real GPS walk/ride, background return and iPhone UI pending |
+| E — draggable detail/rail | non-modal collapsed/mid/expanded sheet, nested-scroll hand-off, measured bottom stack/top chrome, 48 pt My location, extras menu | compile + code inspection; no UI instrumentation on Windows | iPhone 14 photo-2 overlap and panel gestures pending |
+| F — Apple Places | `selectableMapFeatures = [.pointsOfInterest]`, `MKMapItemRequest`, stale request token/cancel, Apple detail through the existing Aurora sheet, Apple share link, custom annotations preserved | `ApplePlaceTests` 2/2; Kotlin/iOS compile | MapKit `MKMapItemRequest` runtime and native POI tap pending; see Google status below |
+
+**Code verified:** Kotlin core, common shared code and iOS Kotlin compilation. **Live data:** one real Overpass signal/crossing sample; transit provider fixtures. **Native runtime:** not executed on this Windows host. **Waiting on iPhone 14:** native POI selection/detail, panel/rail geometry, real GPS phase flow, MapKit pixels.
+
 ## 0. Second field-test batch (after `c4a98cd`)
 
 Work commits: `f66e928` (Apple line, native puck, viewport feeds, places preference), `f8f192d` (alternative-route decision, GPS filter), `d232b42` (trip sheet, preview fit, slow-mode zoom), `23f2362` (settled follow anchor and report), `0ddc8f4` (optional geometry refresh and Waze/toast collision), `ac5892a` (projected preview highlight and current alternative corridor). The final docs commit is the one that contains this report. Fast runs are listed in §11.
@@ -102,7 +117,7 @@ The comparable decision lives in `FasterRoutes` (core, tested):
 
 - New persistent `Settings → Map → Places on the map`: **Apple Places / Google Places**, default Apple Places.
 - Apple standard and hybrid configurations receive `pointOfInterestFilter` from the snapshot; the selection does not touch search, saved places, route pins, radars or Waze.
-- This target does **not** link the official Google Places UI Kit map layer. `googlePlacesMapLayerAvailable` checks both the configured key and the `GMSPlacesClient` class; it is false here. Selecting Google therefore keeps Apple’s real places, saves the preference for later, and shows the exact missing capability. No original markers are relabelled and no empty map is shown.
+- This target does **not** link the official Google Places UI Kit map layer. `googlePlacesMapLayerAvailable` returns false even when a search key is present: the SDK's GMSMarker UI is not an MKMapView marker source, and no authorised Google marker layer is configured. Selecting Google therefore keeps Apple’s real places, saves the preference for later, and shows the exact missing capability. No original markers are relabelled and no empty map is shown.
 - MapLibre always shows its own OpenStreetMap places; the Settings footer says so. Google search is unchanged.
 
 ### 0.9 Measured per-renderer matrix (source and automated)
@@ -259,7 +274,7 @@ Baseline for this batch: `32cfc639f132fdffb00afd58b22e4a403191d7bb`. Work commit
 
 - Physical iPhone: exact MapKit pixels, line width at walking zoom, native puck on screen, sheet velocity, preview junction in the free viewport, adaptive zoom series and the alternative card. The local host is Windows and has no MapKit/Xcode runtime.
 - Waze live data: this fork has no Waze for Cities read feed or public authorized Waze feed. The deterministic display/filter/detail paths are fixed; no live Waze data is claimed.
-- Google Places map layer: Google search works with the configured web key, but a persistent map layer needs the official Places UI Kit SDK linked and Google Cloud map-layer authorization. `GMSPlacesClient` is not linked in this target, so `googlePlacesMapLayerAvailable` is false. The preference is saved, Apple's real places stay visible, and the Settings page states the exact missing capability. No fake Google layer is shown.
+- Google Places map layer: Google search works with an optionally configured web key, but a persistent map layer needs an authorised source that can render on Apple MapKit. This target links no such layer; the official Places UI Kit marker component is described in terms of `GMSMarker`/Google map UI, not `MKMapView` markers, and no Google Cloud map-layer authorization is configured. `googlePlacesMapLayerAvailable` is false even with a search key. The preference is saved, Apple's real places stay visible and clickable, and Settings states the exact missing capability. No fake Google layer is shown.
 - CarPlay and new widgets: not added (entitlement / scope).
 
 ## 10. iPhone 14 test sequence (the eight acceptance rows)
@@ -275,9 +290,19 @@ Baseline for this batch: `32cfc639f132fdffb00afd58b22e4a403191d7bb`. Work commit
 
 Regression: plan “My location → place” after a clean start, walk, look around, return; keep two-finger measurement active without cancelling the pinch; check Valhalla provider geometry, native lanes with active lane, roundabout exit number, voice and no car lanes in walking guidance.
 
+### 10.1 Stage F iPhone 14 checklist
+
+1. **Apple Places default** — Settings → Map → Places on the map is Apple Places after a clean install. On Apple Maps tap a named café/museum/station in a city: the native POI resolves through `MKMapItemRequest` and opens the compact Aurora detail with its real name, address, optional phone/website, coordinates, Navigate, Save and Share. Tap Navigate, go back, tap Save twice, share and close.
+2. **Fast taps and dismiss** — tap two different native POIs quickly; only the second detail appears. Tap empty map, pan, pinch and rotate while a lookup is in flight; no stale detail replaces the newer selection. Tap a custom signal/crossing/selected/result pin: its existing hit target still wins.
+3. **Custom annotations stay** — with Apple POIs visible, confirm the traffic-light and level-crossing symbols from stage A, selected/result pins and the navigation puck are unchanged. Switch Apple ↔ MapLibre ↔ Apple; custom pins, signals, Waze and cameras are still present.
+4. **Google preference** — choose Google Places. Settings must state that the map layer is unavailable in this build (search key alone is not a layer); Apple’s real POIs remain visible and clickable, Google search still returns its existing results, and the choice survives restart. Never accept Apple markers relabelled as Google or an empty map under a Google label.
+5. **Regression** — Apple/MapLibre route and walking follow, camera/Waze alerts, signals/crossings, transit detail and the measured right rail remain unchanged.
+6. **Google/EEA note** — this build has no Google map-layer SDK or Cloud authorization to inspect. No live Google account, key type or EEA eligibility is claimed; Google search remains the existing independent path.
+
+
 ## 11. Fast artifact status
 
-- Third-batch code commits: `cdb381a` (A), `fb9e80f` and `42f9248` (B–E, transit fallback polish). The report and parity documents are updated on top of them in the final docs commit.
-- Local evidence: **220 core tests, 0 failures**, common metadata compile, iOS simulator Kotlin compile, Swift 6.4.3 syntax parse, `git diff --check`. The Xcode/MapKit type check and IPA packaging must come from GitHub Actions.
-- Fast workflow for the final commit: <https://github.com/Brabal01/kite-maps/actions/workflows/fast-ipa.yml>. It runs `:core:jvmTest`, builds the Release XCFramework, runs `xcodegen`, builds generic iOS arm64 and uploads `Aurora-Kite-iOS-Fast`. The baseline runner `macos-26-intel` produced a successful IPA for `32cfc63`; the final run result is recorded in the workflow run, not claimed before it finishes.
-- **No physical iPhone test was run by the agent.** The manual checklist remains §10.
+- Current batch: `712c6aa` (A), `1651c63` (B), `ea17383` (C), `e4429bd` (D), `ee64dfc` (E), `04eec03` (D boarding-wait fix), plus the F/report commit in this push. The workflow file was not changed.
+- Local evidence: **252 core tests, 0 failures**, `:shared:compileKotlinIosSimulatorArm64` passed, `git diff --check` clean. The Xcode/MapKit type check, Swift runtime and IPA packaging must come from GitHub Actions; this Windows host has no Swift/MapKit SDK.
+- Fast workflow: <https://github.com/Brabal01/kite-maps/actions/workflows/fast-ipa.yml>. The final push triggers `:core:jvmTest`, the Release XCFramework, `xcodegen`, a generic iOS arm64 build and upload of `Aurora-Kite-iOS-Fast`. The run result is not claimed before it finishes.
+- **No physical iPhone test was run by the agent.** The manual checklist remains §10, including the new stage F checks.
