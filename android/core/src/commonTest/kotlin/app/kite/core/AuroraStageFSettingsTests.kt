@@ -149,7 +149,7 @@ class AuroraStageFSettingsTests {
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
-        assertEquals("TRANSITOUS", SettingsPreferenceContract.spec("transitSource")?.defaultValue)
+        assertEquals("AUTO", SettingsPreferenceContract.spec("transitSource")?.defaultValue)
         assertEquals("empty", SettingsPreferenceContract.spec("transitFilterModes")?.defaultValue)
         assertEquals("120", SettingsPreferenceContract.spec("wazeMaxAge")?.defaultValue)
         assertEquals("POLICE,ACCIDENT,HAZARD,WEATHER", SettingsPreferenceContract.spec("wazeKinds")?.defaultValue)

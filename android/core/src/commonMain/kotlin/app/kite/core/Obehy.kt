@@ -6,6 +6,8 @@ import kotlin.math.roundToInt
 
 /** Which provider supplied a stop, trip or live position. Saved in the model, never guessed in UI. */
 enum class TransitProvider(val key: String, val label: String) {
+    /** The default: capability-based combination; never a concrete data row. */
+    AUTO("auto", "Automatic"),
     TRANSITOUS("transitous", "Transitous"),
     OBEHY("obehy", "Oběhy"),
 }
@@ -448,8 +450,15 @@ object Obehy {
         val list = root["vehicles"].asMaps() ?: return VehiclesAnswer(emptyList(), code, "unreadable")
         val vehicles = list.mapNotNull { v ->
             val id = v["vehicle_id"] as? String ?: return@mapNotNull null
+            if (id.isBlank()) return@mapNotNull null
             val lat = v["latitude"].num() ?: return@mapNotNull null
             val lon = v["longitude"].num() ?: return@mapNotNull null
+            if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return@mapNotNull null
+            val positionAt = Transitous.date(v["position_at"])
+            val lastSeen = Transitous.date(v["last_seen"])
+            // No timestamp means no verified live position. A timetable row or a scheduled
+            // FlixBus must never become a map vehicle merely because it has a destination.
+            if (positionAt == null && lastSeen == null) return@mapNotNull null
             val line = v["line"].asMap()
             TransitVehicle(
                 provider = TransitProvider.OBEHY,
@@ -463,8 +472,8 @@ object Obehy {
                 bearing = v["bearing"].num(),
                 tripId = v["trip_id"] as? String,
                 serviceDate = v["service_date"] as? String,
-                positionAt = Transitous.date(v["position_at"]),
-                lastSeen = Transitous.date(v["last_seen"]),
+                positionAt = positionAt,
+                lastSeen = lastSeen,
                 state = v["state"] as? String ?: "",
                 punctuality = v["punctuality"] as? String,
                 delayMinutes = v["delay_min"].int(),

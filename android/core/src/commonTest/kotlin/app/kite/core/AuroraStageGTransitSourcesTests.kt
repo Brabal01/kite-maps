@@ -1,0 +1,258 @@
+package app.kite.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Stage G: automatic source rules, live-only markers and safe board/vehicle merging. */
+class AuroraStageGTransitSourcesTests {
+    private val prague = LatLng(50.08, 14.42)
+    private val olomouc = LatLng(49.59, 17.25)
+    private val vienna = LatLng(48.2082, 16.3738)
+
+    private fun vehicle(
+        id: String,
+        mode: String = "tram",
+        lat: Double = 50.08,
+        lng: Double = 14.42,
+        fresh: Boolean = false,
+        stale: Boolean = false,
+        tripId: String? = "trip-1",
+        serviceDate: String? = "2026-12-08",
+        positionAt: Long? = 1_800_000_000_000L,
+    ) = TransitVehicle(
+        provider = TransitProvider.OBEHY,
+        id = id,
+        line = "22",
+        mode = mode,
+        color = null,
+        textColor = null,
+        headsign = "Nádraží",
+        location = LatLng(lat, lng),
+        bearing = 90.0,
+        tripId = tripId,
+        serviceDate = serviceDate,
+        positionAt = positionAt,
+        lastSeen = positionAt,
+        state = "running",
+        punctuality = "on_time",
+        delayMinutes = 0,
+        fresh = fresh,
+        stale = stale,
+    )
+
+    private fun dep(
+        line: String,
+        tripId: String?,
+        provider: TransitProvider,
+        time: Long,
+        headsign: String = "Centrum",
+    ) = Transitous.Departure(
+        line = line, mode = "bus", color = null, textColor = null, headsign = headsign,
+        time = time, delayMinutes = null, tripId = tripId, provider = provider,
+        serviceDate = "2026-12-08",
+    )
+
+    private fun board(provider: TransitProvider, vararg ds: Transitous.Departure) =
+        Transitous.Board("Olomouc,hl.nádr.", ds.toList(), "stop-1", provider)
+
+    @Test
+    fun automaticCombinesByCapabilityAndManualChoicesStayManual() {
+        assertEquals(TransitProvider.OBEHY, TransitSourcePolicy.providerAt(TransitProvider.AUTO, prague, TransitCapability.STOPS))
+        assertEquals(TransitProvider.OBEHY, TransitSourcePolicy.providerAt(TransitProvider.AUTO, olomouc, TransitCapability.LIVE_VEHICLES))
+        assertEquals(TransitProvider.OBEHY, TransitSourcePolicy.providerAt(TransitProvider.AUTO, prague, TransitCapability.BOARDS))
+        assertEquals(TransitProvider.OBEHY, TransitSourcePolicy.providerAt(TransitProvider.AUTO, prague, TransitCapability.ENRICHMENT))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.providerAt(TransitProvider.AUTO, prague, TransitCapability.PLANNING))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.providerAt(TransitProvider.AUTO, vienna, TransitCapability.STOPS))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.providerAt(TransitProvider.AUTO, vienna, TransitCapability.LIVE_VEHICLES))
+
+        assertEquals(TransitProvider.OBEHY, TransitSourcePolicy.providerAt(TransitProvider.OBEHY, prague, TransitCapability.STOPS))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.providerAt(TransitProvider.OBEHY, vienna, TransitCapability.STOPS))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.providerAt(TransitProvider.TRANSITOUS, prague, TransitCapability.STOPS))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.providerAt(TransitProvider.OBEHY, prague, TransitCapability.PLANNING))
+
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.fallbackFor(
+            TransitProvider.AUTO, prague, TransitCapability.BOARDS, TransitProvider.OBEHY,
+        ))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.fallbackFor(
+            TransitProvider.AUTO, prague, TransitCapability.STOPS, TransitProvider.OBEHY,
+        ))
+        assertNull(TransitSourcePolicy.fallbackFor(
+            TransitProvider.AUTO, prague, TransitCapability.LIVE_VEHICLES, TransitProvider.OBEHY,
+        ))
+        assertNull(TransitSourcePolicy.fallbackFor(
+            TransitProvider.OBEHY, prague, TransitCapability.BOARDS, TransitProvider.OBEHY,
+        ))
+        assertNull(TransitSourcePolicy.fallbackFor(
+            TransitProvider.AUTO, vienna, TransitCapability.BOARDS, TransitProvider.OBEHY,
+        ))
+    }
+
+    @Test
+    fun automaticIsTheNewDefaultButStoredManualKeysStillResolve() {
+        assertEquals("AUTO", SettingsPreferenceContract.spec("transitSource")?.defaultValue)
+        assertEquals("auto", TransitProvider.AUTO.key)
+        assertEquals("Automatic", TransitProvider.AUTO.label)
+        assertEquals(TransitProvider.OBEHY, TransitProvider.entries.firstOrNull { it.key == "obehy" })
+        assertEquals(TransitProvider.TRANSITOUS, TransitProvider.entries.firstOrNull { it.key == "transitous" })
+        assertTrue(TransitProvider.AUTO in TransitProvider.entries)
+    }
+
+    @Test
+    fun boardPinsUseTheirNamedSourceAndAutomaticGenericPlacesMayFallBack() {
+        assertEquals(TransitProvider.OBEHY, TransitSourcePolicy.boardPrimary(
+            TransitProvider.AUTO, prague, TransitProvider.OBEHY.key,
+        ))
+        assertNull(TransitSourcePolicy.boardFallback(
+            TransitProvider.AUTO, prague, TransitProvider.OBEHY.key, TransitProvider.OBEHY,
+        ))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.boardPrimary(
+            TransitProvider.AUTO, prague, TransitProvider.TRANSITOUS.key,
+        ))
+        assertNull(TransitSourcePolicy.boardFallback(
+            TransitProvider.AUTO, prague, TransitProvider.TRANSITOUS.key, TransitProvider.TRANSITOUS,
+        ))
+        assertEquals(TransitProvider.OBEHY, TransitSourcePolicy.boardPrimary(
+            TransitProvider.AUTO, prague, "osm",
+        ))
+        assertEquals(TransitProvider.TRANSITOUS, TransitSourcePolicy.boardFallback(
+            TransitProvider.AUTO, prague, "osm", TransitProvider.OBEHY,
+        ))
+    }
+
+    @Test
+    fun onlyARealFreshPositionCanBecomeAVehiclePin() {
+        val now = 1_800_000_000_000L
+        val bounds = SignalBounds(50.2, 14.6, 49.9, 14.2)
+        val fresh = vehicle("fresh", fresh = true, positionAt = now - 5_000)
+        val stale = vehicle("stale", stale = true, positionAt = now - 120_000)
+        val scheduled = vehicle("scheduled-flixbus", mode = "coach", fresh = false, stale = false, positionAt = null, tripId = "flix-1")
+        val outside = vehicle("outside", lat = 49.0, lng = 13.0, fresh = true)
+        val bus = vehicle("bus", mode = "bus", fresh = true)
+        val all = listOf(fresh, stale, scheduled, outside, bus)
+
+        assertEquals(listOf("fresh", "bus"), TransitVehicleSelection.visible(all, bounds).map { it.id })
+        assertEquals(listOf("fresh"), TransitVehicleSelection.visible(
+            all, bounds, setOf(TransitFilterMode.TRAM), freshOnly = true,
+        ).map { it.id })
+        assertFalse(scheduled.isLive)
+        assertTrue(TransitVehicleSelection.visible(all, bounds).none { it.id == "scheduled-flixbus" })
+        assertEquals(listOf("fresh", "stale", "bus"), TransitVehicleSelection.visible(
+            all, bounds, freshOnly = false,
+        ).map { it.id })
+    }
+
+    @Test
+    fun matchingActiveTripPrefersFreshButKeepsTheExactServiceIdentity() {
+        val fresh = vehicle("fresh", fresh = true, tripId = "trip-1", serviceDate = "2026-12-08")
+        val stale = vehicle("stale", stale = true, tripId = "trip-1", serviceDate = "2026-12-08")
+        assertEquals("fresh", TransitVehicleSelection.matching(listOf(stale, fresh), "trip-1", "2026-12-08")?.id)
+        assertEquals("stale", TransitVehicleSelection.matching(listOf(stale), "trip-1", "2026-12-08")?.id)
+        assertNull(TransitVehicleSelection.matching(listOf(fresh), "trip-1", "2026-12-09"))
+        assertNull(TransitVehicleSelection.matching(listOf(fresh), "other", "2026-12-08"))
+    }
+
+    @Test
+    fun obehyParseDropsInvalidCoordinatesAndMissingPositionTimes() {
+        val json = """
+        {"vehicles":[
+          {"vehicle_id":"ok","latitude":49.59,"longitude":17.25,"position_at":"2026-12-08T22:34:39+01:00",
+           "line":{"short_name":"11","mode":"bus"},"headsign":"Lošov"},
+          {"vehicle_id":"bad-lat","latitude":999,"longitude":17.25,"position_at":"2026-12-08T22:34:39+01:00",
+           "line":{"short_name":"12","mode":"bus"}},
+          {"vehicle_id":"bad-lon","latitude":49.59,"longitude":-999,"position_at":"2026-12-08T22:34:39+01:00",
+           "line":{"short_name":"13","mode":"bus"}},
+          {"vehicle_id":"no-time","latitude":49.59,"longitude":17.25,
+           "line":{"short_name":"14","mode":"bus"}}
+        ]}
+        """.trimIndent()
+        val answer = Obehy.parseVehicles(200, json.encodeToByteArray())
+        assertTrue(answer.valid)
+        assertEquals(1, answer.vehicles.size)
+        assertEquals("ok", answer.vehicles.single().id)
+    }
+
+    @Test
+    fun boardsMergeExactRowsKeepFlixbusAndSortAcrossMidnight() {
+        val ob = board(
+            TransitProvider.OBEHY,
+            dep("22", "obehy-1", TransitProvider.OBEHY, 1_000),
+            dep("22", "obehy-1", TransitProvider.OBEHY, 1_000), // same provider/trip duplicate
+            dep("22", "obehy-2", TransitProvider.OBEHY, 2_000, "Airport"),
+        )
+        val tr = board(
+            TransitProvider.TRANSITOUS,
+            dep("FLIX", "flix-1", TransitProvider.TRANSITOUS, 500, "Vídeň"),
+            dep("22", "transitous-1", TransitProvider.TRANSITOUS, 1_000),
+            dep("22", "transitous-2", TransitProvider.TRANSITOUS, 3_000, "Airport"),
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(ob, tr))
+        assertEquals(listOf(500L, 1_000L, 1_000L, 2_000L, 3_000L), merged.departures.map { it.time })
+        assertEquals(1, merged.departures.count { it.tripId == "obehy-1" })
+        assertTrue(merged.departures.any { it.tripId == "flix-1" }, "unpaired FlixBus must survive")
+        assertEquals(TransitProvider.AUTO, merged.provider)
+        assertTrue(merged.departures.zipWithNext().all { (a, b) -> a.time <= b.time })
+        // Parallel departures from the same line are not collapsed by line number.
+        assertEquals(2, merged.departures.count { it.line == "22" && it.time == 1_000L })
+    }
+
+    @Test
+    fun oneBoardSourceFailingOrEmptyNeverDropsTheOther() {
+        val primary = board(TransitProvider.OBEHY, dep("1", "obehy-1", TransitProvider.OBEHY, 1_000))
+        val fallback = board(TransitProvider.TRANSITOUS, dep("FLIX", "flix-1", TransitProvider.TRANSITOUS, 1_500))
+        assertEquals(primary, TransitSourcePolicy.mergeBoards(primary, null))
+        assertEquals(fallback, TransitSourcePolicy.mergeBoards(null, fallback))
+        assertEquals(primary, TransitSourcePolicy.mergeBoards(primary, board(TransitProvider.TRANSITOUS)))
+        assertNull(TransitSourcePolicy.mergeBoards(null, null))
+        val mixed = assertNotNull(TransitSourcePolicy.mergeBoards(primary, fallback))
+        assertEquals(setOf("obehy-1", "flix-1"), mixed.departures.map { it.tripId }.toSet())
+    }
+
+    @Test
+    fun aValidEmptyNightBoardIsAnEmptyStateNotAnErrorOrAFakeVehicle() {
+        val empty = Obehy.parseVehicles(200, """{"vehicles":[]}""".encodeToByteArray())
+        assertTrue(empty.valid)
+        assertTrue(empty.empty)
+        assertNull(empty.error)
+        assertTrue(TransitVehicleSelection.visible(empty.vehicles).isEmpty())
+        val noBoard = TransitSourcePolicy.mergeBoards(null, null)
+        assertNull(noBoard)
+        val emptyBoard = TransitSourcePolicy.mergeBoards(
+            board(TransitProvider.OBEHY), board(TransitProvider.TRANSITOUS),
+        )
+        assertNotNull(emptyBoard)
+        assertTrue(emptyBoard.departures.isEmpty())
+    }
+
+    @Test
+    fun exactTripIdIsRequiredForEnrichmentSoALineNameAloneCannotPair() {
+        val sameLineA = trip("motis:a", "22", "Nádraží")
+        val sameLineB = trip("motis:b", "22", "Nádraží")
+        val json = """
+        {"legs":[{"motis_trip_id":"motis:a","outcome":"resolved",
+          "trip":{"trip_id":"obehy:a","service_date":"2026-12-08"},
+          "line":{"short_name":"22","mode":"bus"}}]}
+        """.trimIndent()
+        val mapped = Obehy.applyEnrichment(
+            listOf(sameLineA, sameLineB),
+            Obehy.parseEnrichment(json.encodeToByteArray()),
+        )
+        assertEquals("obehy:a", mapped[0].rides.single().tripId)
+        assertEquals(TransitProvider.OBEHY, mapped[0].provider)
+        assertEquals("motis:b", mapped[1].rides.single().tripId)
+        assertEquals(TransitProvider.TRANSITOUS, mapped[1].provider)
+        assertTrue(mapped[0].rides.single().line == mapped[1].rides.single().line)
+    }
+
+    private fun trip(id: String, line: String, headsign: String): TransitTrip {
+        val leg = TransitLeg(
+            isWalk = false, mode = "bus", line = line, path = listOf(prague, olomouc),
+            tripId = id, headsign = headsign, provider = TransitProvider.TRANSITOUS,
+        )
+        leg.shapeKind = "provider"
+        return TransitTrip(1_000, 2_000, 1_000.0, 0, listOf(leg), id = id)
+    }
+}

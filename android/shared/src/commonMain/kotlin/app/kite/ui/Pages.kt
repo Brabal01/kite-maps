@@ -578,10 +578,8 @@ private fun PublicTransportSettings() {
     SettingsGroup(
         header = SettingsText.pick("Zdroj v Česku", "Source in Czechia", lang),
         footer = SettingsText.pick(
-            "Plánování A→B zůstává v obou volbách na Transitous; Oběhy nemají veřejný plánovač. V Česku Oběhy dodávají odjezdové tabule, detail celé služby, přesné obohacení spojů a živé polohy vozidel. Mimo Česko zůstává zdrojem Transitous. Každá tabule a spoj uvádí, který zdroj odpověděl.",
-            "A to B planning stays with Transitous in both choices; Oběhy has no public A→B planner. " +
-                "In Czechia, Oběhy supplies stop boards, whole service detail, exact trip enrichment and live vehicle positions. " +
-                "Outside Czechia Transitous remains the source. Every board and trip says which source answered.",
+            "Automaticky kombinuje zdroje podle možností: v Česku Oběhy pro zastávky, odjezdy, obohacení spojů a živé polohy, zatímco plánování A→B zůstává na Transitous. Spoje, které Oběhy nemají (například FlixBus), zůstávají z Transitous. Mimo Česko se používá Transitous. Ruční volby se nemění.",
+            "Automatic combines by capability: inside Czechia Oběhy supplies stops, boards, exact-trip enrichment and live positions, while A→B planning stays with Transitous. Services absent from Oběhy (for example FlixBus) remain from Transitous. Outside Czechia Transitous is used. Manual choices are never migrated.",
             lang,
         ),
     ) {
@@ -589,16 +587,21 @@ private fun PublicTransportSettings() {
             SettingLabel(SettingsText.pick("Česká veřejná doprava", "Czech public transport", lang), SettingsFeatureRoles.transitProvider)
             Segmented(TransitProvider.entries.toList(), s.transitSource, { SettingsText.transitProvider(it, lang) }) { s.transitSource = it }
             Text(
-                if (s.transitSource == TransitProvider.OBEHY)
-                    SettingsText.pick(
+                when (s.transitSource) {
+                    TransitProvider.AUTO -> SettingsText.pick(
+                        "Automaticky: v Česku Oběhy pro zastávky, tabule, obohacení a živá vozidla; plánování a služby mimo Oběhy zůstávají na Transitous. Mimo Česko Transitous.",
+                        "Automatic: inside Czechia Oběhy supplies stops, boards, enrichment and live vehicles; planning and services absent from Oběhy stay with Transitous. Outside Czechia, Transitous.",
+                        lang,
+                    )
+                    TransitProvider.OBEHY -> SettingsText.pick(
                         "Oběhy: české zastávky, odjezdy, celé spoje a živá vozidla. Plánovač: Transitous.",
                         "Oběhy: Czech stops, departure boards, whole trips and live vehicles. Planner: Transitous.", lang,
                     )
-                else
-                    SettingsText.pick(
+                    TransitProvider.TRANSITOUS -> SettingsText.pick(
                         "Transitous: plánování po Evropě a tabule tam, kde je jeho feed má. Živé polohy vozidel nezveřejňuje.",
                         "Transitous: Europe-wide planning and boards where its feed has them. No live vehicle positions are published there.", lang,
-                    ),
+                    )
+                },
                 fontSize = KType.caption, color = secondaryText,
             )
         }
@@ -619,8 +622,17 @@ private fun PublicTransportSettings() {
         ToggleRow(
             SettingsText.pick("Živá vozidla MHD", "Live transit vehicles", lang),
             SettingsFeatureRoles.transitVehicles, s.transitVehicles,
-            detail = if (s.transitSource != TransitProvider.OBEHY)
-                SettingsText.pick("Vyžaduje Oběhy v Česku.", "Requires Oběhy in Czechia.", lang) else null,
+            detail = when (s.transitSource) {
+                TransitProvider.TRANSITOUS -> SettingsText.pick(
+                    "Transitous živé polohy nezveřejňuje.", "Transitous publishes no live positions.", lang,
+                )
+                TransitProvider.OBEHY -> SettingsText.pick(
+                    "Živé polohy jsou dostupné v Česku.", "Live positions are available in Czechia.", lang,
+                )
+                TransitProvider.AUTO -> SettingsText.pick(
+                    "Automaticky použije Oběhy v Česku.", "Automatic uses Oběhy inside Czechia.", lang,
+                )
+            },
         ) { s.transitVehicles = it }
     }
 }
@@ -1234,7 +1246,7 @@ fun LayersSheet(
     val selectedModes = s.transitFilterModes
     val liveStatus = when {
         !s.transitVehicles -> "Off"
-        s.transitSource != TransitProvider.OBEHY -> "Needs Oběhy"
+        s.transitSource == TransitProvider.TRANSITOUS -> "No live feed"
         zoom != null && zoom < 10 -> "Zoom in"
         transitNote != null -> transitNote
         else -> "On"
@@ -1377,8 +1389,8 @@ fun LayersSheet(
                         s.transitStops = it
                     }
                 }
-                if (s.transitVehicles && s.transitSource != TransitProvider.OBEHY) {
-                    Text("Live vehicles need Oběhy in Settings → Public transport; Transitous publishes no live positions.",
+                if (s.transitVehicles && s.transitSource == TransitProvider.TRANSITOUS) {
+                    Text("Transitous publishes no live positions. Switch Public transport to Automatic or Oběhy for Czech live vehicles.",
                         fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
                 }
                 if (s.transitLines && selectedModes.isNotEmpty()) {

@@ -77,15 +77,17 @@ object AppSettings {
     var transitFilterModes: Set<TransitFilterMode> by Pref("transitFilterModes",
         { p -> TransitFilterMode.ofKeys(p.getStringSet("transitFilterModes").orEmpty()) },
         { e, v -> e.putStringSet("transitFilterModes", v.map { it.key }.toSet()) })
-    /** In Czechia, Oběhy can supply stops, boards, whole trips and live vehicles; elsewhere Transitous. */
+    /**
+     * Automatic is the default for new installs. Existing stored `obehy`/`transitous` values are
+     * read unchanged and are never migrated to Automatic.
+     */
     var transitSource: TransitProvider by Pref("transitSource",
-        { p -> TransitProvider.entries.firstOrNull { it.key == p.getString("transitSource") } ?: TransitProvider.TRANSITOUS },
+        { p -> TransitProvider.entries.firstOrNull { it.key == p.getString("transitSource") } ?: TransitProvider.AUTO },
         { e, v -> e.putString("transitSource", v.key) })
 
-    /** The provider that can actually answer for this point. Outside Czechia Transitous stays. */
-    fun transitProviderAt(p: LatLng?): TransitProvider =
-        if (p != null && Geo.inCzechia(p) && transitSource == TransitProvider.OBEHY) TransitProvider.OBEHY
-        else TransitProvider.TRANSITOUS
+    /** The concrete provider that can answer for this point and capability. */
+    fun transitProviderAt(p: LatLng?, capability: TransitCapability = TransitCapability.STOPS): TransitProvider =
+        TransitSourcePolicy.providerAt(transitSource, p, capability)
     var avoidTolls by bool("avoidTolls")
     var avoidHighways by bool("avoidHighways")
     /** Automatic tries Valhalla first, then the existing OSRM/Google path; the other two are explicit. */

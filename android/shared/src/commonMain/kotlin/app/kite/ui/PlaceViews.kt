@@ -307,21 +307,27 @@ fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String)
 /** Next departures at a stop from Transitous, refreshed every 30 seconds while it's open. */
 @Composable
 fun DepartureBoard(model: AppModel, place: Place) {
-    val provider = when {
-        place.source == TransitProvider.OBEHY.key -> TransitProvider.OBEHY
-        else -> AppSettings.transitProviderAt(place.location)
-    }
-    var board by remember(place.id, provider) { mutableStateOf<Transitous.Board?>(null) }
-    var loaded by remember(place.id, provider) { mutableStateOf(false) }
-    LaunchedEffect(place.id, provider) {
+    val setting = AppSettings.transitSource
+    val primary = TransitSourcePolicy.boardPrimary(setting, place.location, place.source)
+    val fallback = TransitSourcePolicy.boardFallback(setting, place.location, place.source, primary)
+    var board by remember(place.id, primary, fallback) { mutableStateOf<Transitous.Board?>(null) }
+    var loaded by remember(place.id, primary, fallback) { mutableStateOf(false) }
+    LaunchedEffect(place.id, primary, fallback) {
+        suspend fun fetch(provider: TransitProvider): Transitous.Board? = runCatching {
+            if (provider == TransitProvider.OBEHY) {
+                val direct = place.id.removePrefix("${TransitProvider.OBEHY.key}:").takeIf { it != place.id }
+                if (direct != null) Obehy.departuresForStop(direct) else Obehy.departures(place.location)
+            } else Transitous.departures(place.location)
+        }.getOrNull()
+
         while (true) {
-            val b = runCatching {
-                if (provider == TransitProvider.OBEHY) {
-                    val direct = place.id.removePrefix("${TransitProvider.OBEHY.key}:").takeIf { it != place.id }
-                    if (direct != null) Obehy.departuresForStop(direct) else Obehy.departures(place.location)
-                } else Transitous.departures(place.location)
-            }.getOrNull()
-            if (b != null || !loaded) board = b
+            val first = fetch(primary)
+            // Automatic complements the Czech board with Transitous for unpaired services such
+            // as FlixBus. Exact provider/service/trip rows are merged, never line-name matches.
+            val second = if (fallback != null) fetch(fallback) else null
+            val chosen = TransitSourcePolicy.mergeBoards(first, second)
+            // A transient failure keeps the last valid board; a successful empty answer is shown.
+            if (chosen != null || !loaded) board = chosen
             loaded = true
             delay(30_000)
         }
@@ -371,13 +377,17 @@ fun DepartureBoard(model: AppModel, place: Place) {
                         }
                     }
                 }
+                val sources = b.departures.map { it.provider }.distinct()
                 Text(
                     (if (b.departures.any { it.realtime }) "Live times in green" else "Timetable") +
-                        " · from ${b.provider.label}",
+                        " · from " + (
+                            if (sources.size <= 1) b.provider.label
+                            else "Automatic (" + sources.joinToString(" + ") { it.label } + ")"
+                        ),
                     fontSize = KType.caption, color = secondaryText,
                 )
             }
-            loaded -> Text("No departures from ${provider.label} at this stop right now.", fontSize = KType.subheadline, color = secondaryText)
+            loaded -> Text("No departures from ${primary.label} at this stop right now.", fontSize = KType.subheadline, color = secondaryText)
             else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Text("Loading departures…", color = secondaryText)

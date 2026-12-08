@@ -59,6 +59,7 @@ object SettingsText {
     }
 
     fun transitProvider(provider: TransitProvider, lang: AppLanguage = language): String = when (provider) {
+        TransitProvider.AUTO -> pick("Automaticky", "Automatic", lang)
         TransitProvider.TRANSITOUS -> "Transitous"
         TransitProvider.OBEHY -> "Oběhy"
     }

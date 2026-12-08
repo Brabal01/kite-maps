@@ -507,7 +507,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // labelled live. Transitous does not publish live positions, so this only has Oběhy rows.
     if ((s.transitVehicles || model.transitJourney != null) && cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)) {
         val shownVehicles = if (s.transitVehicles) model.kiteMap?.transitVehicleItems().orEmpty()
-        else listOfNotNull(model.transitLiveVehicle)
+        else listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })
         shownVehicles.filter { inside(viewport, it.location) }.take(300).forEach { v ->
             pins += MapPinItem(
                 id = "transit-vehicle:${v.provider.key}:${v.id}",
@@ -516,7 +516,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 title = (v.line.ifEmpty { v.mode }) + (v.headsign?.let { " → $it" } ?: ""),
                 subtitle = listOfNotNull(
                     v.provider.label,
-                    if (v.fresh) "live" else "stale",
+                    if (v.isLive) "live" else "stale",
+                    v.positionAt?.let { "${((nowMillis() - it) / 1000).coerceAtLeast(0)}s old" },
                     v.state.takeIf { it.isNotEmpty() },
                 ).joinToString(" · "),
                 kind = "transit-vehicle-${v.mode.lowercase().ifEmpty { "other" }}",

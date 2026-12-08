@@ -964,8 +964,9 @@ class KiteMap(private val model: AppModel) {
 
     private fun renderTransitVehicles(style: Style) {
         val s = model.settings
-        // With the layer off, an active ride still draws its one matching provider vehicle.
-        val shown = if (s.transitVehicles) transitVehicleItems() else listOfNotNull(model.transitLiveVehicle)
+        // With the layer off, an active ride still draws its one matching fresh provider vehicle.
+        val shown = if (s.transitVehicles) transitVehicleItems()
+        else listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })
         val filter = s.transitFilterModes.map { it.key }.sorted().joinToString(",")
         val key = "${s.transitVehicles}:$filter:${transitVehicleVersion}:${shown.size}:${model.transitLiveVehicle?.id ?: ""}"
         if (key == lastTransitVehicleKey) return
@@ -1317,9 +1318,9 @@ class KiteMap(private val model: AppModel) {
     fun loadTransitVehicles(m: MapHandle) {
         val s = model.settings
         val zoom = m.cameraPosition.zoom
-        val provider = s.transitProviderAt(m.cameraPosition.target)
+        val provider = s.transitProviderAt(m.cameraPosition.target, TransitCapability.LIVE_VEHICLES)
         // An active transit ride asks for the provider fix around its own map even when the live
-        // vehicles layer is off; only the matching vehicle is drawn in that case.
+        // vehicles layer is off; only the matching fresh vehicle is drawn in that case.
         val active = (s.transitVehicles || model.transitJourney != null) && zoom >= 10 &&
             provider == TransitProvider.OBEHY && (model.nav == null || model.transitJourney != null)
         if (!active) {
@@ -1333,10 +1334,11 @@ class KiteMap(private val model: AppModel) {
             }
             transitVehicleNote = when {
                 !s.transitVehicles -> null
-                s.transitSource != TransitProvider.OBEHY -> "Live transit vehicles need Oběhy in Czechia."
+                s.transitSource == TransitProvider.TRANSITOUS -> "Transitous publishes no live vehicle positions."
+                provider != TransitProvider.OBEHY -> "Outside Oběhy's Czech coverage; no live vehicle source is available here."
                 model.map?.cameraPosition?.zoom?.let { it < 10 } == true -> "Zoom in to see live transit vehicles."
                 model.nav != null && model.transitJourney == null -> "Live vehicles are hidden during driving guidance."
-                else -> "Outside Oběhy's Czech coverage; no live vehicle source is available here."
+                else -> "Live vehicles are not available for this view."
             }
             return
         }
@@ -1355,7 +1357,8 @@ class KiteMap(private val model: AppModel) {
             transitVehicleTick = scope.launch {
                 while (true) {
                     delay(30_000)
-                    if (!model.settings.transitVehicles || model.map == null ||
+                    val keepRide = model.transitJourney != null
+                    if ((!model.settings.transitVehicles && !keepRide) || model.map == null ||
                         model.map?.cameraPosition?.zoom?.let { it < 10 } == true) break
                     refreshTransitVehicles()
                 }
@@ -1395,13 +1398,22 @@ class KiteMap(private val model: AppModel) {
     }
 
     private fun refreshTransitVehicles() {
-        val snapshot = ObehyVehicleStore.shared.snapshot()
+        val bounds = map?.visibleBounds?.let {
+            SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
+        }
+        // The store is a shared multi-cell cache. The layer sees the current viewport and mode
+        // filter only; stale rows stay in this list for the status text but never become pins.
+        val snapshot = TransitVehicleSelection.visible(
+            ObehyVehicleStore.shared.snapshot(),
+            bounds = bounds,
+            freshOnly = false,
+        )
         if (snapshot != transitVehicles) {
             transitVehicles = snapshot
             transitVehicleVersion++
             render()
         }
-        val fresh = snapshot.count { it.fresh }
+        val fresh = snapshot.count { it.isLive }
         val stale = snapshot.count { it.stale }
         transitVehicleNote = transitVehicleProblem ?: when {
             fresh > 0 && stale > 0 -> "Live from Oběhy · $fresh fresh, $stale stale"
@@ -1411,26 +1423,25 @@ class KiteMap(private val model: AppModel) {
         }
     }
 
-    /** Live vehicles share the transit mode filter; with no filter the provider list is unchanged. */
+    /** Only verified fresh positions become pins; the shared transit mode filter still applies. */
     fun transitVehicleItems(): List<TransitVehicle> {
-        val selected = model.settings.transitFilterModes
-        if (selected.isEmpty()) return transitVehicles
-        return transitVehicles.filter { v ->
-            val mode = TransitFilterMode.fromRaw(v.mode)
-            mode != null && mode in selected
+        val bounds = map?.visibleBounds?.let {
+            SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
         }
+        return TransitVehicleSelection.visible(
+            transitVehicles,
+            bounds = bounds,
+            selectedModes = model.settings.transitFilterModes,
+            freshOnly = true,
+        )
     }
 
     /**
      * The provider row for exactly this trip and service date, never a timetable guess. A fresh
      * row is preferred; a stale one is still returned so the ride status can say the feed is old.
      */
-    fun matchingVehicleFor(tripId: String?, serviceDate: String?): TransitVehicle? {
-        if (tripId.isNullOrEmpty() || serviceDate.isNullOrEmpty()) return null
-        fun matches(v: TransitVehicle) = v.tripId == tripId && v.serviceDate == serviceDate
-        return transitVehicles.firstOrNull { matches(it) && it.fresh && !it.stale }
-            ?: transitVehicles.firstOrNull(::matches)
-    }
+    fun matchingVehicleFor(tripId: String?, serviceDate: String?): TransitVehicle? =
+        TransitVehicleSelection.matching(transitVehicles, tripId, serviceDate)
 
     fun transitVehicleByPin(pinId: String): TransitVehicle? =
         transitVehicles.firstOrNull { "transit-vehicle:${it.provider.key}:${it.id}" == pinId }
@@ -1440,8 +1451,8 @@ class KiteMap(private val model: AppModel) {
         val line = v.line.ifEmpty { v.mode }
         return listOfNotNull(
             "$line → ${v.headsign ?: "transit"}",
-            if (v.fresh) "Live from Oběhy" else "Stale from Oběhy",
-            age?.let { "${it}s ago" },
+            if (v.isLive) "Live from ${v.provider.label}" else "Stale from ${v.provider.label}",
+            age?.let { "position ${it}s old" },
             v.delayMinutes?.takeIf { it != 0 }?.let { if (it > 0) "$it min late" else "${-it} min early" },
             v.state.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")

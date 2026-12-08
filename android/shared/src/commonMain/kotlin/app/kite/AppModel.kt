@@ -1214,8 +1214,10 @@ class AppModel {
                 val planned = Transitous.plan(from, to, d.transitTime, d.arriveBy)
                 // Oběhy has no public A→B planner. Keep Transitous's plan and enrich only legs
                 // whose exact MOTIS tripId resolves; a line name is never used as identity.
-                val useObehy = settings.transitSource == TransitProvider.OBEHY &&
-                    (Geo.inCzechia(from) || Geo.inCzechia(to))
+                // A→B planning always stays with Transitous. Oběhy may enrich only its exact
+                // tripIds; a failure leaves the Transitous plan untouched.
+                val useObehy = settings.transitProviderAt(from, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY ||
+                    settings.transitProviderAt(to, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY
                 val trips = if (useObehy && planned.isNotEmpty()) {
                     try { Obehy.enrich(planned) }
                     catch (e: CancellationException) { throw e }
