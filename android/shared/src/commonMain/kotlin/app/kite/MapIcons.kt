@@ -1,7 +1,6 @@
 package app.kite
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -176,12 +175,11 @@ object MapIcons {
         cv.drawLine(17f, 5f, 5f, 17f, mark)
     }
 
-    /** A pedestrian railway crossing: the saltire is replaced by a walking figure, so it can't be confused. */
-    fun railwayCrossing() = image(22f, 22f) { cv ->
-        cv.drawCircle(11f, 11f, 11f, paint(Color.WHITE))
-        cv.drawCircle(11f, 11f, 9.5f, paint(c(0x0F766E)))
-        drawIcon(cv, Icons.AutoMirrored.Filled.DirectionsWalk, RectF(4f, 4f, 18f, 18f), Color.WHITE)
-    }
+    /**
+     * A mapped pedestrian rail crossing shares the same red-and-white crossing saltire as a level
+     * crossing. It is a crossing badge, never the walking figure (and only shown on foot/bike).
+     */
+    fun railwayCrossing() = levelCrossing()
 
     /** A railway signal: a mast with two neutral lamps, never a claimed red/green aspect. */
     fun railwaySignal() = image(18f, 28f) { cv ->

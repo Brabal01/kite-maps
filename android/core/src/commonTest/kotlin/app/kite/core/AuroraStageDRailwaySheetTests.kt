@@ -21,7 +21,9 @@ class AuroraStageDRailwaySheetTests {
     // 1. Classification stays honest and the two renderers share the same symbols.
 
     @Test
-    fun aLevelCrossingNeverBorrowsThePedestrianOrRailwaySignalIcon() {
+    fun crossingsShareTheSaltireBadgeWhileTheRailwaySignalStaysDistinct() {
+        // Both crossing kinds draw the same saltire badge at the renderer, but keep distinct
+        // stable ids, labels and rules; the railway mast is never reused as a crossing.
         assertEquals("signal-level-crossing", RoadSignalKind.LEVEL_CROSSING.icon)
         assertEquals("signal-railway-crossing", RoadSignalKind.RAILWAY_CROSSING.icon)
         assertEquals("signal-railway", RoadSignalKind.RAILWAY_SIGNAL.icon)

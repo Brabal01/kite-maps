@@ -759,7 +759,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         case "signal-level-crossing":
             view.centerOffset = CGPoint(x: 0, y: -15)
         case "signal-railway-crossing":
-            view.centerOffset = CGPoint(x: 0, y: -13)
+            view.centerOffset = CGPoint(x: 0, y: -15)
         case "signal-railway":
             view.centerOffset = CGPoint(x: 0, y: -15)
         default:
@@ -1514,19 +1514,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
-    /** A pedestrian railway crossing: a walking figure, deliberately unlike the road saltire. */
+    /**
+     * A mapped pedestrian rail crossing shares the same red-and-white crossing saltire as a level
+     * crossing. It is never drawn as a walking figure, and the two kinds stay separate annotations.
+     */
     private func makeRailwayCrossingImage() -> UIImage {
-        let size = CGSize(width: 26, height: 26)
-        return UIGraphicsImageRenderer(size: size).image { ctx in
-            let cg = ctx.cgContext
-            UIColor.white.setFill()
-            cg.fillEllipse(in: CGRect(x: 0.5, y: 0.5, width: 25, height: 25))
-            UIColor(red: 0.06, green: 0.46, blue: 0.43, alpha: 1.0).setFill()
-            cg.fillEllipse(in: CGRect(x: 2.5, y: 2.5, width: 21, height: 21))
-            if let walk = UIImage(systemName: "figure.walk")?.withTintColor(.white, renderingMode: .alwaysOriginal) {
-                walk.draw(in: CGRect(x: 6, y: 5, width: 14, height: 16))
-            }
-        }
+        makeLevelCrossingImage()
     }
 
     /** A railway mast with two neutral lamps; it never pretends to show the current aspect. */
