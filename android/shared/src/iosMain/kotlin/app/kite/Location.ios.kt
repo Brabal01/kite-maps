@@ -10,6 +10,7 @@ import platform.darwin.*
 actual object GpsHardware {
     private val manager = CLLocationManager()
     private var onFix: ((Fix, Boolean) -> Unit)? = null
+    private var onHeading: ((Double, Double) -> Unit)? = null
     private var onChange: (() -> Unit)? = null
 
     private val delegate = object : NSObject(), CLLocationManagerDelegateProtocol {
@@ -25,6 +26,12 @@ actual object GpsHardware {
         }
 
         override fun locationManagerDidChangeAuthorization(manager: CLLocationManager) { onChange?.invoke() }
+
+        override fun locationManager(manager: CLLocationManager, didUpdateHeading: CLHeading) {
+            // True north when the phone knows the declination; magnetic is an honest fallback.
+            val degrees = if (didUpdateHeading.trueHeading >= 0.0) didUpdateHeading.trueHeading else didUpdateHeading.magneticHeading
+            onHeading?.invoke(degrees, didUpdateHeading.headingAccuracy)
+        }
 
         override fun locationManager(manager: CLLocationManager, didFailWithError: NSError) {
             // Never leave a silent gap: the UI can say the GPS failed and offer a real retry.
@@ -81,6 +88,17 @@ actual object GpsHardware {
     }
 
     actual fun removeUpdates() { manager.stopUpdatingLocation() }
+
+    actual fun startHeading(onHeading: (degrees: Double, accuracyDegrees: Double) -> Unit) {
+        this.onHeading = onHeading
+        manager.headingFilter = 1.0
+        manager.startUpdatingHeading()
+    }
+
+    actual fun stopHeading() {
+        onHeading = null
+        manager.stopUpdatingHeading()
+    }
 
     actual fun lastKnown(): Fix? = manager.location?.let { fix(it) }
 

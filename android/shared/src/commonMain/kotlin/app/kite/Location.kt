@@ -3,7 +3,9 @@ package app.kite
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.kite.core.DeviceHeading
 import app.kite.core.GpsSample
+import app.kite.core.HeadingSmoother
 import app.kite.core.LatLng
 import app.kite.core.LocationIntake
 import kotlin.math.abs
@@ -55,6 +57,9 @@ expect object GpsHardware {
     /** Starts fixes every [intervalMs] (0 = as fast as the GPS gives them), replacing any earlier request. */
     fun request(intervalMs: Long, navigating: Boolean, onFix: (Fix, fromGps: Boolean) -> Unit)
     fun removeUpdates()
+    /** Compass heading in degrees and its stated accuracy; null while unavailable. */
+    fun startHeading(onHeading: (degrees: Double, accuracyDegrees: Double) -> Unit)
+    fun stopHeading()
     /** The newest position the phone already knows, if any. */
     fun lastKnown(): Fix?
     /** Kite's page in the phone's Settings, where location can be turned back on. */
@@ -66,6 +71,12 @@ expect object GpsHardware {
  */
 object LocationService {
     var last by mutableStateOf<Fix?>(null); private set
+    /** Smoothed compass heading for the browse cone. GPS course stays separate on the fix. */
+    var heading by mutableStateOf<DeviceHeading?>(null); private set
+    private val headingSmoother = HeadingSmoother()
+    private val headingUpdate: (Double, Double) -> Unit = { degrees, accuracy ->
+        heading = headingSmoother.push(degrees, accuracy, elapsedRealtime())
+    }
     var authorized by mutableStateOf(false); private set
     var denied by mutableStateOf(false)
     /** The phone's own Location switch is off (Kite's permission can still be on). */
@@ -120,6 +131,7 @@ object LocationService {
         // the started flag survived a drive, so iOS cannot leave us with a silent stopped stream.
         if (authorized && (visible || navigating)) {
             if (!started) start() else request()
+            if (visible && !navigating) GpsHardware.startHeading(headingUpdate)
         }
     }
 
@@ -136,6 +148,7 @@ object LocationService {
         if (started) return
         started = true
         request()
+        GpsHardware.startHeading(headingUpdate)
         // At most 2 minutes old: an older one is somewhere already left. A cached fix is still a
         // real fix: publish it through the same path as a live one, or "waiting for location"
         // stays stuck and the first camera/plan never sees it.
@@ -170,13 +183,23 @@ object LocationService {
     fun setNavigating(on: Boolean) {
         navigating = on
         if (started) request()
+        if (on) {
+            GpsHardware.stopHeading()
+            heading = null
+            headingSmoother.reset()
+        } else if (started) {
+            if (visible) GpsHardware.startHeading(headingUpdate)
+        }
     }
 
     fun stop() {
         if (navigating) return
         started = false
         GpsHardware.removeUpdates()
+        GpsHardware.stopHeading()
         intake.clear()
+        heading = null
+        headingSmoother.reset()
         // Back later, perhaps somewhere else: the last fix isn't where the phone is any more.
         last = null
     }

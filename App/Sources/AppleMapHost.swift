@@ -25,6 +25,7 @@ private final class AuroraAnnotation: NSObject, MKAnnotation {
     var colorHex: Int64
     var isSelectedPin: Bool
     var bearing: Double = 0.0
+    var coneOpacity: Double = 0.0
 
     init(
         pinId: String,
@@ -358,13 +359,19 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         let coord = CLLocationCoordinate2D(latitude: snapshot.userLat, longitude: snapshot.userLng)
         let kind = snapshot.userStale ? "user-stale" : "user"
-        let heading = (snapshot.hasUserHeading && !snapshot.userStale) ? snapshot.userHeading : -1.0
+        let coneHeading = snapshot.hasUserCone ? snapshot.userConeHeading : -1.0
+        let coneOpacity = snapshot.hasUserCone ? snapshot.userConeOpacity : 0.0
         if let existing = userAnnotation {
             existing.coordinate = coord
             existing.kind = kind
-            existing.bearing = heading
+            existing.bearing = coneHeading
+            existing.coneOpacity = coneOpacity
             if let v = mapView.view(for: existing) {
-                v.image = makeUserDotImage(heading: heading, stale: snapshot.userStale)
+                v.image = makeUserDotImage(heading: -1.0, stale: snapshot.userStale,
+                                           coneHeading: coneHeading, coneOpacity: coneOpacity)
+                v.transform = coneHeading >= 0.0
+                    ? CGAffineTransform(rotationAngle: CGFloat((coneHeading - mapView.camera.heading) * .pi / 180.0))
+                    : .identity
             }
             if !mapView.annotations.contains(where: { ($0 as AnyObject) === existing }) {
                 mapView.addAnnotation(existing)
@@ -378,8 +385,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 kind: kind,
                 colorHex: 0x0055FF,
                 isSelectedPin: false,
-                bearing: heading
+                bearing: coneHeading
             )
+            ann.coneOpacity = coneOpacity
             userAnnotation = ann
             mapView.addAnnotation(ann)
         }
@@ -972,6 +980,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         if let puck = navPuckAnnotation, let v = mapView.view(for: puck) {
             v.transform = CGAffineTransform(rotationAngle: CGFloat((puck.bearing - mapView.camera.heading) * .pi / 180.0))
         }
+        if let user = userAnnotation, user.bearing >= 0.0, let v = mapView.view(for: user) {
+            v.transform = CGAffineTransform(rotationAngle: CGFloat((user.bearing - mapView.camera.heading) * .pi / 180.0))
+        }
         callbacks.onCameraChanged(camera: getCameraPosition())
     }
 
@@ -1025,7 +1036,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
             v.annotation = ann
             v.canShowCallout = false
-            v.image = makeUserDotImage(heading: ann.bearing, stale: ann.kind == "user-stale")
+            v.isUserInteractionEnabled = false
+            v.image = makeUserDotImage(heading: -1.0, stale: ann.kind == "user-stale",
+                                       coneHeading: ann.bearing, coneOpacity: ann.coneOpacity)
+            v.transform = ann.bearing >= 0.0
+                ? CGAffineTransform(rotationAngle: CGFloat((ann.bearing - mapView.camera.heading) * .pi / 180.0))
+                : .identity
             v.displayPriority = .required
             v.zPriority = .max
             return v
@@ -1058,6 +1074,17 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
             v.annotation = ann
             configureSignalView(v, ann: ann)
+            return v
+        }
+
+        if ann.kind == "saved-dot" {
+            let id = "aurora.saved-dot"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            v.annotation = ann
+            v.canShowCallout = false
+            v.image = makeSavedDotImage(uiColor(ann.colorHex))
+            v.displayPriority = .defaultHigh
+            v.zPriority = .defaultUnselected
             return v
         }
 
@@ -1155,29 +1182,54 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         return UIColor(red: r, green: g, blue: b, alpha: 1.0)
     }
 
-    private func makeUserDotImage(heading: Double, stale: Bool = false) -> UIImage {
-        let size = CGSize(width: 34, height: 34)
+    private func makeSavedDotImage(_ color: UIColor) -> UIImage {
+        let size = CGSize(width: 18, height: 18)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             let cg = ctx.cgContext
+            UIColor.white.setFill()
+            cg.fillEllipse(in: CGRect(x: 0.5, y: 0.5, width: 17, height: 17))
+            color.setFill()
+            cg.fillEllipse(in: CGRect(x: 3.5, y: 3.5, width: 11, height: 11))
+        }
+    }
+
+    private func makeUserDotImage(
+        heading: Double,
+        stale: Bool = false,
+        coneHeading: Double = -1.0,
+        coneOpacity: Double = 0.0
+    ) -> UIImage {
+        let hasCone = !stale && coneHeading >= 0.0 && coneOpacity > 0.0
+        let side: CGFloat = hasCone ? 120 : 34
+        let mid = side / 2
+        let size = CGSize(width: side, height: side)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let cg = ctx.cgContext
+            if hasCone {
+                let cone = UIBezierPath()
+                cone.move(to: CGPoint(x: mid, y: mid))
+                cone.addLine(to: CGPoint(x: mid + 20, y: 18))
+                cone.addQuadCurve(to: CGPoint(x: mid - 20, y: 18), controlPoint: CGPoint(x: mid, y: 8))
+                cone.close()
+                UIColor(red: 0.0, green: 0.62, blue: 0.96, alpha: 0.16 * CGFloat(coneOpacity)).setFill()
+                cone.fill()
+            }
             if stale {
-                // Last known, not here-now: a dim slate dot with a dashed-looking pale rim.
                 UIColor(red: 0.39, green: 0.45, blue: 0.55, alpha: 0.18).setFill()
-                cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 30, height: 30))
+                cg.fillEllipse(in: CGRect(x: mid - 15, y: mid - 15, width: 30, height: 30))
                 UIColor(white: 1.0, alpha: 0.82).setFill()
-                cg.fillEllipse(in: CGRect(x: 8, y: 8, width: 18, height: 18))
+                cg.fillEllipse(in: CGRect(x: mid - 9, y: mid - 9, width: 18, height: 18))
                 UIColor(red: 0.39, green: 0.45, blue: 0.55, alpha: 0.72).setFill()
-                cg.fillEllipse(in: CGRect(x: 11, y: 11, width: 12, height: 12))
+                cg.fillEllipse(in: CGRect(x: mid - 6, y: mid - 6, width: 12, height: 12))
                 return
             }
-            // Soft outer halo
+            // Soft outer halo, crisp white rim, Aurora blue core.
             UIColor(red: 0.0, green: 0.38, blue: 1.0, alpha: 0.20).setFill()
-            cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 30, height: 30))
-            // Crisp white rim
+            cg.fillEllipse(in: CGRect(x: mid - 15, y: mid - 15, width: 30, height: 30))
             UIColor.white.setFill()
-            cg.fillEllipse(in: CGRect(x: 8, y: 8, width: 18, height: 18))
-            // Aurora blue core
+            cg.fillEllipse(in: CGRect(x: mid - 9, y: mid - 9, width: 18, height: 18))
             UIColor(red: 0.0, green: 0.33, blue: 1.0, alpha: 1.0).setFill()
-            cg.fillEllipse(in: CGRect(x: 11, y: 11, width: 12, height: 12))
+            cg.fillEllipse(in: CGRect(x: mid - 6, y: mid - 6, width: 12, height: 12))
         }
     }
 

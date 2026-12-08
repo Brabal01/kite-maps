@@ -255,7 +255,10 @@ class KiteMap(private val model: AppModel) {
         moveToUserOnce(f)
         val show = model.nav == null && LocationService.authorized
         val stale = f.ageMs > 30_000L
-        val key = if (show) fmt("%.6f,%.6f,%.0f,%.0f,%s", f.lat, f.lng, f.accuracy, if (f.courseKnown) f.course else -1.0, if (stale) "last" else "now") else ""
+        val heading = LocationService.heading?.takeIf { it.usable && !stale }
+        val key = if (show) fmt("%.6f,%.6f,%.0f,%.0f,%s,%.0f,%.2f", f.lat, f.lng, f.accuracy,
+            if (f.courseKnown) f.course else -1.0, if (stale) "last" else "now",
+            heading?.degrees ?: -1.0, heading?.opacity?.toDouble() ?: 0.0) else ""
         if (key == lastMeKey) return
         lastMeKey = key
         if (!show) { setShape(st, "vela-me", emptyList()); return }
@@ -265,6 +268,8 @@ class KiteMap(private val model: AppModel) {
             "r0" to r0,
             "stale" to if (stale) 1 else 0,
             "bearing" to if (!stale && f.courseKnown && f.speed > 0.5) f.course else null,
+            "cone" to heading?.degrees,
+            "coneOp" to heading?.opacity,
         ))))
     }
 
@@ -294,6 +299,7 @@ class KiteMap(private val model: AppModel) {
     private fun moveToUserOnce(f: Fix) {
         val m = map ?: return
         if (!styleReady) return
+        if (movedToUser) return
         if (movedToUser) return
         if (!f.freshForRoute) {
             // A last-known cache may show the neighbourhood, but only at a wide, clearly stale
@@ -543,7 +549,12 @@ class KiteMap(private val model: AppModel) {
         style.addLayer(SymbolLayer("vela-mine", "vela-mine").withProperties(
             iconImage(get("icon")), iconAllowOverlap(true), textField(get("label")), textFont(arrayOf("Noto Sans Bold")),
             textSize(11f), textAnchor(Property.TEXT_ANCHOR_TOP), textOffset(arrayOf(0f, 1.1f)), textOptional(true),
-            textMaxWidth(8f)).apply { minZoom = 9f })
+            textMaxWidth(8f),
+            iconSize(interpolate(linear(), zoom(),
+                stop(5, switchCase(eq(get("far"), literal(1)), literal(0.62f), literal(0.9f))),
+                stop(11, switchCase(eq(get("far"), literal(1)), literal(0.78f), literal(0.95f))),
+                stop(15, literal(1.0f)))))
+            .apply { minZoom = 5f })
 
         src("vela-results")
         // Pins that would land on top of each other aren't piled up: the best-ranked one shows, and the
@@ -619,6 +630,11 @@ class KiteMap(private val model: AppModel) {
         src("vela-me")
         val meRadius = Expression(listOf("interpolate", listOf("exponential", 2), listOf("zoom"),
             0, listOf("get", "r0"), 22, listOf("*", listOf("get", "r0"), 4_194_304)))
+        style.addLayer(SymbolLayer("vela-me-cone", "vela-me").withProperties(
+            iconImage("me-cone"), iconRotate(get("cone")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+            iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconOpacity(get("coneOp")),
+            iconAllowOverlap(true), iconIgnorePlacement(true)
+        ).apply { setFilter(has("cone")) })
         style.addLayer(CircleLayer("vela-me-accuracy", "vela-me").withProperties(
             circleColor(c(0x0055FF)), circleOpacity(0.15f), circleRadius(meRadius)
         ).apply { setFilter(eq(get("stale"), literal(0))) })
@@ -782,20 +798,24 @@ class KiteMap(private val model: AppModel) {
     private fun renderMine(style: Style) {
         val s = model.settings
         val hidden = model.nav != null || model.directions != null
-        val items = mutableListOf<Triple<Place, String, String>>()
-        if (!hidden) {
-            s.home?.let { items.add(Triple(it, "mine-home", "Home")) }
-            s.work?.let { items.add(Triple(it, "mine-work", "Work")) }
-            s.parking?.let { items.add(Triple(it, "mine-parking", "Parked car")) }
-            for (p in s.saved.take(200)) if (items.none { it.first.id == p.id }) items.add(Triple(p, "mine-saved", p.name))
-        }
         val selected = model.selected
+        val m = map
+        val bounds = m?.visibleBounds?.let { PinBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest) }
+        val zoom = m?.cameraPosition?.zoom ?: 0.0
+        val far = zoom < 11.0
+        val all = SavedPins.collect(s.home, s.work, s.parking, s.saved, selected)
+        val shown = if (hidden) emptyList() else SavedPins.visible(all, bounds)
         // The label too, so a renamed place shows its new name.
-        val key = items.joinToString(",") { it.first.id + it.second + it.third } + "|" + (selected?.id ?: "")
+        val key = shown.joinToString(",") { it.place.id + it.kind + it.label } + "|" + (selected?.id ?: "") + "|" + far
         if (key == lastMineKey) return
         lastMineKey = key
-        setShape(style, "vela-mine", items.filter { selected == null || !it.first.matchesNearby(selected) }.map { (p, icon, label) ->
-            point(p.location, mapOf("id" to p.id, "icon" to icon, "label" to label))
+        setShape(style, "vela-mine", shown.map { pin ->
+            point(pin.place.location, mapOf(
+                "id" to pin.place.id,
+                "icon" to pin.kind,
+                "label" to if (far) "" else pin.label,
+                "far" to if (far) 1 else 0,
+            ))
         })
     }
 
@@ -827,11 +847,13 @@ class KiteMap(private val model: AppModel) {
         val s = model.settings
         val line = model.nav?.route?.polyline ?: model.directions?.route?.polyline ?: emptyList()
         val waze = s.speedCameras && s.wazeOn
+        val hidden = model.searchActive
         // While driving, only what's on your way stands out: everything off the route fades back.
         val driving = model.nav?.route?.mode == TravelMode.DRIVE
-        val key = "${s.speedCameras}${s.plateCameras}${s.surveillanceCameras}${surveillance.size}${cameras.size}${cameraVersion}${line.size}${line.firstOrNull()?.lat ?: 0}$waze${WazeCameras.shared.version}$driving"
+        val key = "${s.speedCameras}${s.plateCameras}${s.surveillanceCameras}${surveillance.size}${cameras.size}${cameraVersion}${line.size}${line.firstOrNull()?.lat ?: 0}$waze${WazeCameras.shared.version}$driving$hidden"
         if (key == lastCameraKey) return
         lastCameraKey = key
+        if (hidden) { setShape(style, "vela-cameras", emptyList()); return }
         val mapped = cameras.values.filter { if (it.kind == RoadCamera.Kind.SPEED) s.speedCameras else s.plateCameras }
         // Waze's speed cameras join OpenStreetMap's; one both maps hold shows once.
         val shown = if (waze) WazeCameras.merge(mapped, WazeCameras.shared.known()) else mapped
@@ -930,12 +952,12 @@ class KiteMap(private val model: AppModel) {
             center = m?.cameraPosition?.target,
             traveledMeters = model.nav?.let { it.progress?.alongMeters ?: 0.0 },
         )
-        val lights = Signals.withoutNavigationOverlap(
+        val lights = if (model.searchActive) emptyList() else Signals.withoutNavigationOverlap(
             selection.signals, model.glide.displayedCoord, model.nav?.nextManeuver?.location,
         )
         // A stable revision of the whole set: size + first point missed a changed second light.
         val revision = Signals.revision(lights)
-        val key = "${lights.size}:$revision:${selection.inViewport}"
+        val key = "${lights.size}:$revision:${selection.inViewport}:${model.searchActive}"
         if (key == lastSignalsKey) return
         lastSignalsKey = key
         setShape(style, "vela-signals", lights.map {
@@ -961,9 +983,15 @@ class KiteMap(private val model: AppModel) {
         val live = model.nav?.liveAlerts ?: (if (model.directions != null) model.routeReports else emptyList())
         // While driving, reports off your route fade back so the ones you'll meet stand out.
         val route = if (model.nav?.route?.mode == TravelMode.DRIVE) model.nav?.route?.polyline ?: emptyList() else emptyList()
-        val key = "${s.wazeOn}${s.wazeOnMap}${s.wazeHeatmap}${s.wazeMaxAge}$kinds$wazeAt${history.size}${live.joinToString("") { it.id }}${route.size}${route.firstOrNull()?.lat ?: 0}"
+        val key = "${s.wazeOn}${s.wazeOnMap}${s.wazeHeatmap}${s.wazeMaxAge}$kinds$wazeAt${history.size}${live.joinToString("") { it.id }}${route.size}${route.firstOrNull()?.lat ?: 0}${model.searchActive}"
         if (key == lastWazeKey) return
         lastWazeKey = key
+        if (model.searchActive) {
+            setShape(style, "vela-waze", emptyList())
+            setShape(style, "vela-waze-group", emptyList())
+            visible(style, "vela-waze-heat", false)
+            return
+        }
         val ids = wazeAlerts.map { it.id }.toSet()
         val all = wazeAlerts + live.filter { !ids.contains(it.id) }
         val shown = if (s.wazeOn && s.wazeOnMap) all.filter { s.shows(it) } else emptyList()
@@ -985,7 +1013,7 @@ class KiteMap(private val model: AppModel) {
     fun updateHeat() {
         val s = model.settings
         val st = style ?: return
-        visible(st, "hr-heat", styleReady && s.wazeOn && s.wazeHeatmap && s.wazePolice)
+        visible(st, "hr-heat", styleReady && s.wazeOn && s.wazeHeatmap && s.wazePolice && !model.searchActive)
     }
 
     /** Live Waze reports for the view and a margin, asked again after two minutes or when the map leaves the box. */

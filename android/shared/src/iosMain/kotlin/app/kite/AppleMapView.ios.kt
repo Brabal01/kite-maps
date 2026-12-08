@@ -409,6 +409,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.transitJourney
             model.transitRideStatus
             model.transitLiveVehicle
+            LocationService.heading
+            model.searchActive
+            model.searchFocused
+            model.searching
             model.openNowOnly
             model.rating4Only
             model.routeReports

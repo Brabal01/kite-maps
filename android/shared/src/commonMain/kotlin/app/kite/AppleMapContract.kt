@@ -118,6 +118,10 @@ data class MapRenderSnapshot(
     val userHeading: Double,
     /** A cached/last-known dot must never look like a live "here now" position. */
     val userStale: Boolean,
+    /** Compass cone for ordinary browsing; absent during navigation and with a poor compass. */
+    val hasUserCone: Boolean,
+    val userConeHeading: Double,
+    val userConeOpacity: Double,
     /** Apple's own passive POIs. False only when an authorised Google map layer is really active. */
     val showApplePoi: Boolean,
     val navigating: Boolean,
@@ -516,24 +520,38 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
     }
 
-    // 4. Saved places (Home, Work, Parking, Saved) while browsing.
+    // 4. Saved places (Home, Work, Parking, Saved) while browsing. Viewport filtering happens
+    // before the cap; far away the same local data is a small colored dot, closer it is a pin.
     if (dir == null && nav == null) {
-        fun addMine(p: Place?, kind: String, label: String, color: Long) {
-            if (p == null) return
-            if (target != null && p.matchesNearby(target)) return
-            if (pins.any { it.id == "mine:${p.id}" }) return
-            pins += MapPinItem("mine:${p.id}", p.location.lat, p.location.lng, label, p.address ?: "", kind, color, false)
+        val savedBounds = viewport?.let {
+            PinBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
         }
-        addMine(s.home, "home", "Home", 0x0055FFL)
-        addMine(s.work, "work", "Work", 0x7B2FF7L)
-        addMine(s.parking, "parking", "Parked car", 0x0284C7L)
-        s.saved.take(40).forEach { addMine(it, "saved", it.name, 0xFF1680L) }
+        val far = cameraZoom < 11.0
+        val local = SavedPins.collect(s.home, s.work, s.parking, s.saved, target)
+        SavedPins.visible(local, savedBounds).forEach { pin ->
+            val p = pin.place
+            pins += MapPinItem(
+                id = "mine:${p.id}",
+                lat = p.location.lat,
+                lng = p.location.lng,
+                title = pin.label,
+                subtitle = p.address ?: "",
+                kind = if (far) "saved-dot" else when (pin.kind) {
+                    "mine-home" -> "home"
+                    "mine-work" -> "work"
+                    "mine-parking" -> "parking"
+                    else -> "saved"
+                },
+                colorHex = pin.color,
+                selected = false,
+            )
+        }
     }
 
     // 5. Speed and plate cameras from the same shared OSM/Waze store the MapLibre renderer uses.
     // Viewport filtering happens before the cap, so an unrelated old object cannot push a camera
     // that is actually on screen out of the list.
-    if (cameraZoom >= 12 && (s.speedCameras || s.plateCameras)) {
+    if (cameraZoom >= 12 && (s.speedCameras || s.plateCameras) && !model.searchActive) {
         model.kiteMap?.cameraItems().orEmpty()
             .filter { if (it.kind == RoadCamera.Kind.SPEED) s.speedCameras else s.plateCameras }
             .filter { inside(viewport, it.location) }
@@ -556,7 +574,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     // 6. Route, viewport and live Waze alerts when enabled. While browsing with a planned route
     // open, the viewport feed still belongs on the map (MapLibre draws it too).
-    if (s.wazeOn && s.wazeOnMap) {
+    if (s.wazeOn && s.wazeOnMap && !model.searchActive) {
         val browse = if (nav == null) model.kiteMap?.browseAlerts().orEmpty() else emptyList()
         val alerts = (nav?.liveAlerts ?: if (dir != null) model.routeReports else emptyList()) + browse
         val seen = mutableSetOf<String>()
@@ -615,8 +633,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         it.kind == "camera-speed" || it.kind == "camera-plate" || it.kind == "waze" || it.kind == "preview"
     }
     // The puck and the next maneuver keep the highest priority: a signal never covers them.
-    val shownSignals = Signals.withoutNavigationOverlap(signalSelection.signals, puck, nextTurn)
-        .filter { s -> occupied.none { LatLng(it.lat, it.lng).distanceTo(s.location) < 16.0 } }
+    val shownSignals = if (model.searchActive) emptyList() else Signals.withoutNavigationOverlap(
+        signalSelection.signals, puck, nextTurn,
+    ).filter { s -> occupied.none { LatLng(it.lat, it.lng).distanceTo(s.location) < 16.0 } }
     signalsRevision = Signals.revision(shownSignals)
     shownSignals.forEach { s ->
         signalItems += MapSignalItem(
@@ -656,6 +675,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     val validFix = fix?.takeIf { it.lat.isFinite() && it.lng.isFinite() && !(abs(it.lat) < 1e-7 && abs(it.lng) < 1e-7) }
     val showUser = !navigating && LocationService.authorized && validFix != null
+    val userStale = showUser && (validFix?.ageMs ?: 0L) > 30_000L
+    val cone = LocationService.heading?.takeIf { it.usable && it.opacity > 0f }
     if (isDebugBuild) {
         // Counts and stable ids only: no user coordinates, addresses or keys.
         val camPins = pins.filter { it.kind.startsWith("camera-") }
@@ -698,7 +719,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         userLng = validFix?.lng ?: 0.0,
         hasUserHeading = showUser && (validFix?.courseKnown == true) && (validFix?.speed ?: 0.0) > 0.5,
         userHeading = validFix?.course ?: 0.0,
-        userStale = showUser && (validFix?.ageMs ?: 0L) > 30_000L,
+        userStale = userStale,
+        hasUserCone = showUser && !userStale && cone != null,
+        userConeHeading = cone?.degrees ?: 0.0,
+        userConeOpacity = cone?.opacity?.toDouble() ?: 0.0,
         // If Google's map layer is unavailable, keep Apple's real places rather than an empty map
         // under a "Google Places" label. The preference is kept separately in Settings.
         showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable),

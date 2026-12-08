@@ -115,6 +115,7 @@ object MapIcons {
         style.addImage("puck", puck(dark))
         style.addImage("me-dot", meDot())
         style.addImage("me-heading", meHeading())
+        style.addImage("me-cone", meCone())
         // Aurora route time bubbles: blue gradient tone for selected, deep navy for alternatives.
         style.addImage("bubble-sel", bubble(c(0x0055FF), c(0x40DAF7)))
         style.addImage("bubble-alt", bubble(c(0x14233F), c(0x40DAF7)))
@@ -281,6 +282,17 @@ object MapIcons {
     fun meHeading() = image(48f, 48f) { cv ->
         val p = Path().apply { moveTo(24f, 2f); lineTo(32f, 14f); quadraticTo(24f, 10f, 16f, 14f); close() }
         cv.drawPath(p, paint(c(0x009FF5)))
+    }
+
+    /** A soft Aurora cone showing which way the phone points while browsing. */
+    fun meCone() = image(120f, 120f) { cv ->
+        val p = Path().apply {
+            moveTo(60f, 60f)
+            lineTo(80f, 18f)
+            quadraticTo(60f, 8f, 40f, 18f)
+            close()
+        }
+        cv.drawPath(p, paint(c(0x009FF5, 0.16f)))
     }
 
     /** A chevron along the route line, pointing the way you go. */

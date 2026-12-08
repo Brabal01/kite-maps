@@ -5,6 +5,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -22,7 +26,10 @@ actual object GpsHardware {
     private val app get() = AndroidHost.app
     private val lm by lazy { app.getSystemService(Context.LOCATION_SERVICE) as LocationManager }
     private var onFix: ((Fix, Boolean) -> Unit)? = null
+    private var onHeading: ((Double, Double) -> Unit)? = null
     private val listener = LocationListener { loc -> handle(loc) }
+    private var headingListener: SensorEventListener? = null
+    private var headingAccuracy = 15.0
     private var watching = false
     /** Set by the Android shell: asks for permissions with the activity's launcher. */
     var asker: ((Array<String>) -> Unit)? = null
@@ -80,6 +87,42 @@ actual object GpsHardware {
     }
 
     actual fun removeUpdates() { runCatching { lm.removeUpdates(listener) } }
+
+    actual fun startHeading(onHeading: (degrees: Double, accuracyDegrees: Double) -> Unit) {
+        this.onHeading = onHeading
+        if (headingListener != null) return
+        val sensors = app.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val rotation = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return
+        val r = FloatArray(9)
+        val orientation = FloatArray(3)
+        val l = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                SensorManager.getRotationMatrixFromVector(r, event.values)
+                SensorManager.getOrientation(r, orientation)
+                val degrees = (Math.toDegrees(orientation[0].toDouble()) + 360.0) % 360.0
+                onHeading?.invoke(degrees, headingAccuracy)
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+                headingAccuracy = when (accuracy) {
+                    SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> 6.0
+                    SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> 15.0
+                    SensorManager.SENSOR_STATUS_ACCURACY_LOW -> 30.0
+                    else -> 45.0
+                }
+            }
+        }
+        headingListener = l
+        sensors.registerListener(l, rotation, SensorManager.SENSOR_DELAY_UI)
+    }
+
+    actual fun stopHeading() {
+        headingListener?.let { l ->
+            (app.getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.unregisterListener(l)
+        }
+        headingListener = null
+        onHeading = null
+    }
 
     @SuppressLint("MissingPermission")
     actual fun lastKnown(): Fix? {

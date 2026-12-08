@@ -74,7 +74,7 @@ fun BrowseOverlay(model: AppModel) {
     val focus = LocalFocusManager.current
     val hasSheet = model.selected != null || model.results.isNotEmpty()
     val idle = !hasSheet && !focused
-    var homeExpanded by remember { mutableStateOf(false) }
+    var homeStage by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val full = maxHeight
@@ -91,10 +91,20 @@ fun BrowseOverlay(model: AppModel) {
         var homeStackDp by remember { mutableStateOf(0.dp) }
         var topChromeDp by remember { mutableStateOf(statusTop) }
         val homeSheetMin = if (wide) 104.dp else 96.dp
-        val homeSheetMax = minOf(full * 0.56f, 430.dp)
-        var homeHeightDp by remember(full, wide) { mutableStateOf(homeSheetMin) }
-        LaunchedEffect(homeExpanded) {
-            homeHeightDp = if (homeExpanded) homeSheetMax else homeSheetMin
+        val capHeight = (full - 16.dp).coerceAtLeast(homeSheetMin)
+        val homeSheetCompact = (homeSheetMin + 64.dp).coerceAtMost(capHeight)
+        val homeSheetMedium = minOf(full * 0.40f, 320.dp, capHeight).coerceAtLeast(homeSheetCompact)
+        val homeSheetMax = minOf(full * 0.56f, 430.dp, capHeight).coerceAtLeast(homeSheetMedium)
+        val homeHeights = remember(full, wide) {
+            listOf(homeSheetMin, homeSheetCompact, homeSheetMedium, homeSheetMax)
+        }
+        val homeUsable = remember(homeHeights) {
+            PanelDetents.distinctIndices(homeHeights.map { it.value }, 24f).map { homeHeights[it] }
+        }
+        var homeHeightDp by remember(homeUsable) { mutableStateOf(homeUsable.first()) }
+        LaunchedEffect(homeUsable, homeStage) {
+            homeStage = homeStage.coerceIn(0, homeUsable.lastIndex)
+            homeHeightDp = homeUsable[homeStage]
         }
 
         // Static Aurora atmospheric glow across top ~20% (never intercepts map gestures).
@@ -161,6 +171,17 @@ fun BrowseOverlay(model: AppModel) {
                 MoreMapControls(model)
                 LocateButton(model)
             }
+        } else if (focused) {
+            // Search keeps its suggestions, but the one primary map action stays reachable.
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding().windowInsetsPadding(sides)
+                    .padding(end = 14.dp).padding(top = topChromeDp + 12.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (freeRailDp >= 118.dp) MoreMapControls(model)
+                LocateButton(model)
+            }
         }
 
         // Idle Aurora Home panel (R01): transport mode pills + draggable favorites/recents sheet + bottom bar.
@@ -186,25 +207,27 @@ fun BrowseOverlay(model: AppModel) {
                     height = homeHeightDp,
                     minHeight = homeSheetMin,
                     maxHeight = homeSheetMax,
-                    expanded = homeExpanded,
+                    expanded = homeStage > 0,
                     onHeightDelta = { deltaPx ->
                         val deltaDp = with(density) { deltaPx.toDp() }
-                        homeHeightDp = (homeHeightDp - deltaDp).coerceIn(homeSheetMin, homeSheetMax)
+                        homeHeightDp = (homeHeightDp - deltaDp).coerceIn(homeUsable.first(), homeUsable.last())
                     },
                     onSettle = { velocity ->
-                        homeExpanded = when {
-                            velocity < -450f -> true
-                            velocity > 450f -> false
-                            else -> homeHeightDp > (homeSheetMin + homeSheetMax) / 2f
+                        val nearest = PanelDetents.nearestIndex(homeUsable.map { it.value }, homeHeightDp.value)
+                        homeStage = when {
+                            velocity < -450f -> (homeStage + 1).coerceAtMost(homeUsable.lastIndex)
+                            velocity > 450f -> (homeStage - 1).coerceAtLeast(0)
+                            else -> nearest
                         }
-                        homeHeightDp = if (homeExpanded) homeSheetMax else homeSheetMin
+                        homeHeightDp = homeUsable[homeStage]
                     },
                     onToggleExpand = { expand ->
-                        homeExpanded = expand
-                        homeHeightDp = if (expand) homeSheetMax else homeSheetMin
+                        homeStage = if (expand) (homeStage + 1).coerceAtMost(homeUsable.lastIndex)
+                            else (homeStage - 1).coerceAtLeast(0)
+                        homeHeightDp = homeUsable[homeStage]
                     },
                     onSearchArea = {
-                        model.searchFocused = true
+                        model.searchCurrentArea()
                     },
                 )
                 KiteDock(model)
@@ -223,10 +246,28 @@ fun BrowseOverlay(model: AppModel) {
                 if (place != null) {
                     key(place.id) {
                         BottomSheet(model.detent, { model.detent = it }, full, 240.dp,
+                            minimumHeight = 112.dp,
+                            minimumAction = {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(place.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    PillButton("Directions", Icons.Filled.Navigation, filled = true) { model.openDirections(place) }
+                                }
+                            },
                             header = { PlaceHeader(model, place) }, content = { PlaceBody(model, place) })
                     }
                 } else {
                     BottomSheet(model.detent, { model.detent = it }, full, 230.dp,
+                        minimumHeight = 96.dp,
+                        minimumAction = {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("${model.visibleResults.size} results", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                    color = primaryText, modifier = Modifier.weight(1f))
+                                PillButton("Show", Icons.Filled.UnfoldMore) { model.detent = SheetDetent.HALF }
+                            }
+                        },
                         header = { ResultsHeader(model) }, content = { ResultsList(model) })
                 }
             }
@@ -254,6 +295,11 @@ fun BrowseOverlay(model: AppModel) {
                 SuggestionsPanel(model) { focus.clearFocus(); model.searchFocused = false }
             }
             val n = model.notice
+            if (!focused && model.searchHere) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    PillButton("Search here", Icons.Filled.Search, filled = true) { model.searchHereNow() }
+                }
+            }
             if (n != null && !focused) NoticeBanner(n) { model.notice = null }
             if (n != null) LaunchedEffect(n, Connectivity.online) {
                 if (n.startsWith("No internet") && Connectivity.online) { model.notice = null; return@LaunchedEffect }
@@ -652,7 +698,7 @@ private fun MoreMapControls(model: AppModel) {
 /** "Centre on me", with sharing and parking on a long press. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LocateButton(model: AppModel) {
+fun LocateButton(model: AppModel) {
     val dark = LocalDark.current
     val ctx = Phone
     var menu by remember { mutableStateOf(false) }

@@ -66,8 +66,11 @@ fun BottomSheet(
     onDetent: (SheetDetent) -> Unit,
     containerHeight: Dp,
     peekHeight: Dp = 230.dp,
+    /** Handle plus the one key action; always above the safe area. */
+    minimumHeight: Dp = 96.dp,
     /** Room kept clear above the sheet at full height (the directions from/to card). */
     topClearance: Dp = 0.dp,
+    minimumAction: (@Composable () -> Unit)? = null,
     header: @Composable ColumnScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -75,35 +78,55 @@ fun BottomSheet(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-    fun height(d: SheetDetent): Float = with(density) {
+    fun rawHeight(d: SheetDetent): Float = with(density) {
         when (d) {
+            SheetDetent.MINIMUM -> minimumHeight.toPx()
             SheetDetent.PEEK -> peekHeight.toPx()
             SheetDetent.HALF -> containerHeight.toPx() * 0.46f
             SheetDetent.FULL -> if (topClearance > 0.dp) containerHeight.toPx() - topClearance.toPx() else containerHeight.toPx() * 0.94f
         }
     }
+    val allDetents = remember(containerHeight, peekHeight, minimumHeight, topClearance) {
+        SheetDetent.entries.sortedBy { rawHeight(it) }
+    }
+    val rawHeights = remember(containerHeight, peekHeight, minimumHeight, topClearance) {
+        allDetents.map { rawHeight(it) }
+    }
+    val gapPx = with(density) { 24.dp.toPx() }
+    val usable = remember(rawHeights, gapPx) {
+        PanelDetents.distinctIndices(rawHeights, gapPx).map { allDetents[it] }
+    }
+    val effective = if (detent in usable) detent else {
+        val target = rawHeight(detent)
+        usable[PanelDetents.nearestIndex(usable.map { rawHeight(it) }, target)]
+    }
+    LaunchedEffect(usable, detent) {
+        if (detent !in usable) onDetent(effective)
+    }
     var drag by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
-    val target = height(detent) - drag
+    val target = rawHeight(effective) - drag
     val animated by animateFloatAsState(target, if (dragging) spring(stiffness = Spring.StiffnessHigh * 4) else
         spring(dampingRatio = 0.85f, stiffness = 380f), label = "sheet")
     val top = with(density) { containerHeight.toPx() * 0.96f }
-    val current = animated.coerceIn(with(density) { peekHeight.toPx() } * 0.8f, top)
+    val current = (if (dragging) target else animated)
+        .coerceIn(rawHeight(usable.firstOrNull() ?: SheetDetent.MINIMUM) * 0.8f, top)
 
     fun settle(velocity: Float) {
-        val end = height(detent) - drag - velocity * 0.18f
-        val best = SheetDetent.entries.minBy { abs(height(it) - end) }
+        val end = rawHeight(effective) - drag - velocity * 0.18f
+        val heights = usable.map { rawHeight(it) }
+        val best = usable[PanelDetents.nearestIndex(heights, end)]
         if (best != detent) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         dragging = false
         drag = 0f
         onDetent(best)
     }
 
-    val connection = remember(detent) {
+    val connection = remember(effective) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 // Below full height a drag on the list moves the sheet, not the list.
-                if (detent != SheetDetent.FULL || drag != 0f) {
+                if (effective != SheetDetent.FULL || drag != 0f) {
                     dragging = true
                     drag += available.y
                     return Offset(0f, available.y)
@@ -130,7 +153,7 @@ fun BottomSheet(
         }
     }
 
-    val floating = detent != SheetDetent.FULL
+    val floating = effective != SheetDetent.FULL
     val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = if (floating) 28.dp else 0.dp, bottomEnd = if (floating) 28.dp else 0.dp)
     // `peekHeight` is content height. The bottom safe area is added outside it, so the real
     // compact panel keeps its Start CTA and still touches the system safe area (photo 2 regression).
@@ -151,25 +174,37 @@ fun BottomSheet(
                 .draggable(rememberDraggableState { dragging = true; drag += it }, Orientation.Vertical,
                     onDragStarted = { dragging = true }, onDragStopped = { v -> settle(v) })
                 .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {
-                    if (detent == SheetDetent.PEEK) onDetent(SheetDetent.HALF)
+                    val i = usable.indexOf(effective)
+                    usable.getOrNull(i + 1)?.let { if (it != effective) onDetent(it) }
                 }
                 .semantics {
                     contentDescription = "Sheet handle"
                     customActions = buildList {
-                        if (detent != SheetDetent.FULL) add(CustomAccessibilityAction("Expand") {
-                            onDetent(if (detent == SheetDetent.PEEK) SheetDetent.HALF else SheetDetent.FULL); true
+                        val i = usable.indexOf(effective)
+                        if (i >= 0 && i < usable.lastIndex) add(CustomAccessibilityAction("Expand") {
+                            onDetent(usable[i + 1]); true
                         })
-                        if (detent != SheetDetent.PEEK) add(CustomAccessibilityAction("Collapse") {
-                            onDetent(if (detent == SheetDetent.FULL) SheetDetent.HALF else SheetDetent.PEEK); true
+                        if (i > 0) add(CustomAccessibilityAction("Collapse") {
+                            onDetent(usable[i - 1]); true
                         })
                     }
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(Modifier.padding(top = 10.dp, bottom = 8.dp).size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
-            Column(Modifier.fillMaxWidth()) { header() }
+            if (effective == SheetDetent.MINIMUM) {
+                if (minimumAction != null) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) { minimumAction() }
+                } else {
+                    Column(Modifier.fillMaxWidth()) { header() }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth()) { header() }
+            }
         }
-        Column(Modifier.fillMaxWidth().weight(1f)) { content() }
+        if (effective != SheetDetent.MINIMUM) {
+            Column(Modifier.fillMaxWidth().weight(1f)) { content() }
+        }
     }
 }
 

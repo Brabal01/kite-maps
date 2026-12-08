@@ -18,7 +18,7 @@ enum class AppTab { MAP, SAVED, SETTINGS }
 /** Which of your places the "pick a place" sheet is choosing. */
 enum class PickKind { HOME, WORK }
 
-enum class SheetDetent { PEEK, HALF, FULL }
+enum class SheetDetent { MINIMUM, PEEK, HALF, FULL }
 
 enum class SortMode(val label: String) { RELEVANCE("Relevance"), DISTANCE("Distance"), RATING("Rating") }
 
@@ -114,10 +114,20 @@ class AppModel {
     /** Autocomplete while typing: Google's, or OpenStreetMap's without Google. */
     var suggestions by mutableStateOf(SuggestParser.Result())
     private var suggestTask: Job? = null
+    private val suggestRequests = LatestRequest()
     var results by mutableStateOf<List<Place>>(emptyList())
     var resultsTitle by mutableStateOf("")
     var selected by mutableStateOf<Place?>(null)
     var searching by mutableStateOf(false)
+    /** A confirmed search can be re-run for the current viewport without changing the query. */
+    var searchHere by mutableStateOf(false); private set
+    private var confirmedQuery = ""
+    private var searchAnchor: LatLng? = null
+    private var searchAnchorSpan: Double? = null
+    private var searchHereJob: Job? = null
+    /** Search hides distracting map layers only while browsing, never during active navigation. */
+    val searchActive: Boolean get() = nav == null && directions == null &&
+        (searchFocused || searching)
     var notice by mutableStateOf<String?>(null)
     /** Goes up each time the Settings tab is tapped while already on it: the page goes back to its main list. */
     var settingsHome by mutableStateOf(0)
@@ -250,6 +260,7 @@ class AppModel {
     private var transitRequest = 0
     private var transitLoadedAt = 0L
     private var searchTask: Job? = null
+    private val searchRequests = LatestRequest()
 
     init {
         location.onUpdate = { locationChanged(it) }
@@ -329,8 +340,12 @@ class AppModel {
         if (q.isEmpty()) return
         if (title == null && MapLinks.looksLikeLink(q)) { openLink(q); return }
         query = title ?: q
+        confirmedQuery = q
+        searchHere = false
         settings.addRecent(title ?: q)
         searchTask?.cancel()
+        val request = searchRequests.begin()
+        suggestRequests.cancel()
         selected = null
         directions = null
         searching = true
@@ -341,12 +356,15 @@ class AppModel {
         resultsScrollIndex = 0
         resultsScrollOffset = 0
         val vp = viewport
+        searchAnchor = vp.first
+        searchAnchorSpan = vp.second
         val useGoogle = !settings.noGoogle
         val user = userLatLng
         searchTask = scope.launch {
             val r = PlaceSearch.search(q, vp.first, vp.second, useGoogle)
-            // Cleared or replaced while it was loading: leave the screen to the newer one.
+            // Cleared, replaced or cancelled while it was loading: leave the screen to the newer one.
             ensureActive()
+            if (!searchRequests.isCurrent(request)) return@launch
             var places = r.places
             if (user != null) places = places.map { it.copy(distanceMeters = user.distanceTo(it.location)) }
             searching = false
@@ -377,6 +395,7 @@ class AppModel {
 
     fun typed(text: String) {
         suggestTask?.cancel()
+        val request = suggestRequests.begin()
         val q = text.trim()
         if (q.length < 2 || MapLinks.looksLikeLink(q)) { suggestions = SuggestParser.Result(); return }
         val vp = viewport
@@ -394,6 +413,7 @@ class AppModel {
             if (places.isEmpty() && queries.isEmpty()) Postcodes.lookup(q)?.let { places = listOf(it) }
             if (places.isEmpty() && queries.isEmpty()) places = runCatching { Photon.search(q, vp.first, 8) }.getOrDefault(emptyList())
             ensureActive()
+            if (!suggestRequests.isCurrent(request)) return@launch
             places = PlaceSearch.nearFirst(places, vp.first)
             // The same place listed more than once (a station and its stops, say): keep the first.
             places = places.fold(mutableListOf<Place>()) { out, p ->
@@ -412,6 +432,9 @@ class AppModel {
     fun openLink(text: String) {
         searchTask?.cancel()
         suggestTask?.cancel()
+        searchRequests.cancel()
+        suggestRequests.cancel()
+        cancelSearchHere()
         suggestions = SuggestParser.Result()
         selected = null
         directions = null
@@ -447,10 +470,14 @@ class AppModel {
     fun openSuggestion(place: Place) {
         suggestTask?.cancel()
         searchTask?.cancel()
+        searchRequests.cancel()
+        suggestRequests.cancel()
+        cancelSearchHere()
         searching = false
         notice = null
         settings.addRecent(place.name)
         query = place.name
+        confirmedQuery = place.name
         results = emptyList()
         directions = null
         resolve(place)
@@ -458,6 +485,9 @@ class AppModel {
 
     fun clearSearch() {
         searchTask?.cancel()
+        searchRequests.cancel()
+        suggestRequests.cancel()
+        cancelSearchHere()
         query = ""
         results = emptyList()
         resultsTitle = ""
@@ -466,6 +496,54 @@ class AppModel {
         selected = null
         searching = false
         notice = null
+    }
+
+    private fun cancelSearchHere() {
+        searchHereJob?.cancel()
+        searchHereJob = null
+        searchHere = false
+        searchAnchor = null
+        searchAnchorSpan = null
+        confirmedQuery = ""
+    }
+
+    /**
+     * Re-run the confirmed query for the map's current viewport. The old anchor is never reused,
+     * so the map stays where the user moved it instead of jumping back to the previous area.
+     */
+    fun searchHereNow() {
+        if (!searchHere || searching) return
+        val q = confirmedQuery.ifBlank { query }.trim()
+        if (q.isEmpty()) return
+        searchHere = false
+        search(q, resultsTitle.ifBlank { query })
+    }
+
+    /** The home sheet's "Search this area": use the confirmed query, or open the search field. */
+    fun searchCurrentArea() {
+        val q = confirmedQuery.ifBlank { query }.trim()
+        if (q.isEmpty()) { searchFocused = true; return }
+        search(q, resultsTitle.ifBlank { q })
+    }
+
+    private fun updateSearchHere() {
+        val anchor = searchAnchor
+        if (anchor == null || results.isEmpty() || confirmedQuery.isBlank() ||
+            nav != null || directions != null || searching) {
+            searchHere = false
+            return
+        }
+        val vp = viewport
+        searchHere = SearchViewport.shouldOffer(anchor, searchAnchorSpan, vp.first, vp.second)
+    }
+
+    private fun scheduleSearchHereCheck() {
+        if (searchAnchor == null) return
+        searchHereJob?.cancel()
+        searchHereJob = scope.launch {
+            delay(450)
+            updateSearchHere()
+        }
     }
 
     fun select(place: Place, focus: Boolean = true) {
@@ -1707,6 +1785,7 @@ class AppModel {
             pendingRouteFit = false
             pendingRouteFitExplicit = false
         }
+        if (searchAnchor != null) scheduleSearchHereCheck()
     }
 
     /**

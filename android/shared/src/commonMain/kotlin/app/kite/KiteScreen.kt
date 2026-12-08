@@ -124,6 +124,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 model.measureFirst, model.previewIndex, model.nav?.route?.id, model.nav?.progress?.alongMeters, model.nav?.fasterOffer,
                 model.nav?.routeSignals, model.transitLine, model.transitLine?.selectedStopId,
                 model.transitJourney, model.transitRideStatus, model.transitLiveVehicle, model.kiteMap?.signalVersion,
+                LocationService.heading, model.searchActive, model.searchFocused, model.searching,
                 model.kiteMap?.transitLinesVersion, model.kiteMap?.transitStopsVersion, model.kiteMap?.transitVehicleVersion)
         }.collect { kiteMap.render() }
     }

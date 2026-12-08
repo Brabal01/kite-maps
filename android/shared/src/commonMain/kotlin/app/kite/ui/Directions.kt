@@ -92,7 +92,23 @@ fun DirectionsOverlay(model: AppModel) {
             model.directionsBottomInsetDp = with(density) { it.height.toDp().value }
         }) {
             BottomSheet(model.detent, { model.detent = it }, full, tripPeek(d),
+                minimumHeight = 112.dp,
                 topClearance = statusTop + 6.dp + cardHeight + 16.dp,
+                minimumAction = {
+                    val dir = model.directions
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (dir?.transit == true) "Transit" else "Route", fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
+                        if (dir?.previewOnly != true) {
+                            PillButton("Start", Icons.Filled.Navigation, filled = true) {
+                                val trip = dir?.pickedTrip
+                                if (dir?.transit == true && trip != null) model.startTransitNavigation(trip)
+                                else model.startNavigation()
+                            }
+                        }
+                    }
+                },
                 header = { TripHeader(model) }, content = { TripBody(model) })
         }
         if (d != null) {
@@ -117,6 +133,10 @@ fun DirectionsOverlay(model: AppModel) {
             Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 12.dp).padding(horizontal = 16.dp).fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter) {
                 AvoidRoadCard(model, d)
+            }
+            Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 12.dp).padding(end = 16.dp)
+                .align(Alignment.TopEnd)) {
+                LocateButton(model)
             }
         }
     }
@@ -992,32 +1012,42 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
     // Only a provider that really returned the selected section is trimmed to that section.
     val stops = if (state.boarding != null && state.mine == null && !state.fullService && boardIndex >= 0)
         allStops.drop(boardIndex + 1) else allStops
+    val lineExact = state.boarding != null && state.mine == null
+    val lineMineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }
+        ?: state.mine?.rides?.firstOrNull()
+    val lineChosen = state.selectedStopId ?: lineMineRide?.toStopId ?: boardingRide?.toStopId
+    val lineCanStart = trip != null && !state.loading && (!lineExact || state.selectedStopId != null)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         androidx.compose.ui.backhandler.BackHandler { model.closeTransitLine() }
         val density = LocalDensity.current
         val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
         val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        val minimumH = 74.dp + navBottom
         val collapsedH = 112.dp + navBottom
         val midH = maxOf(collapsedH + 42.dp, maxHeight * 0.44f)
         val expandedH = (maxHeight - statusTop - 12.dp).coerceAtLeast(midH)
-        var panelHeight by remember(state.tripId, maxHeight) { mutableStateOf(midH) }
+        val usableHeights = listOf(minimumH, collapsedH, midH, expandedH)
+        val usable = PanelDetents.distinctIndices(usableHeights.map { it.value }, 24f).map { usableHeights[it] }
+        var panelHeight by remember(state.tripId, maxHeight) {
+            mutableStateOf(usable.getOrElse(1) { usable.first() })
+        }
         val compact = panelHeight <= collapsedH + 18.dp
         val listState = rememberLazyListState()
         fun settle(velocity: Float) {
             val target = when {
                 velocity < -450f -> expandedH
-                velocity > 450f -> collapsedH
-                else -> listOf(collapsedH, midH, expandedH).minByOrNull { abs((it - panelHeight).value) } ?: midH
+                velocity > 450f -> usable.first()
+                else -> usable[PanelDetents.nearestIndex(usable.map { it.value }, panelHeight.value)]
             }
             panelHeight = target
         }
         // At the very top of the stop list a downward drag moves the whole panel; inside the list
         // the normal scroll wins. This is the one nested-scroll hand-off, not a second drag layer.
-        val nested = remember(listState, collapsedH, expandedH) {
+        val nested = remember(listState, minimumH, expandedH) {
             object : NestedScrollConnection {
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                     if (available.y < 0f && !listState.canScrollBackward) {
-                        panelHeight = (panelHeight + with(density) { available.y.toDp() }).coerceIn(collapsedH, expandedH)
+                        panelHeight = (panelHeight + with(density) { available.y.toDp() }).coerceIn(minimumH, expandedH)
                         return available
                     }
                     return Offset.Zero
@@ -1039,7 +1069,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                 Modifier.fillMaxWidth().height(30.dp)
                     .draggable(
                         state = rememberDraggableState { deltaPx ->
-                            panelHeight = (panelHeight - with(density) { deltaPx.toDp() }).coerceIn(collapsedH, expandedH)
+                            panelHeight = (panelHeight - with(density) { deltaPx.toDp() }).coerceIn(minimumH, expandedH)
                         },
                         orientation = Orientation.Vertical,
                         onDragStopped = { settle(it) },
@@ -1071,6 +1101,14 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                             fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (lineCanStart) {
+                        Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                            if (boardingRide?.cancelled == true) model.notice = "Choose another service from the trip list."
+                            else model.startTransitNavigation(trip, state.boarding, lineChosen)
+                        }.semantics { contentDescription = "Start navigation" }, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Navigation, null, tint = Aurora.accent(dark), modifier = Modifier.size(22.dp))
+                        }
+                    }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap { panelHeight = collapsedH }.semantics { contentDescription = "Collapse line detail" },
                         contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowDown, null, tint = primaryText, modifier = Modifier.size(22.dp))
@@ -1081,7 +1119,22 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     }
                 }
                 if (compact) {
-                    Text("Tap or drag up for stops and start", fontSize = KType.caption, color = secondaryText, maxLines = 1)
+                    val exactDeparture = state.boarding != null && state.mine == null
+                    val mineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }
+                        ?: state.mine?.rides?.firstOrNull()
+                    val chosenStop = state.selectedStopId ?: mineRide?.toStopId ?: boardingRide?.toStopId
+                    val canStart = trip != null && !state.loading && (!exactDeparture || state.selectedStopId != null)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Tap or drag up for stops and start", fontSize = KType.caption, color = secondaryText,
+                            maxLines = 2, modifier = Modifier.weight(1f))
+                        if (canStart) {
+                            PillButton("Start", Icons.Filled.Navigation, filled = true) {
+                                if (boardingRide?.cancelled == true) model.notice = "Choose another service from the trip list."
+                                else model.startTransitNavigation(trip, state.boarding, chosenStop)
+                            }
+                        }
+                    }
                 } else {
                     if (state.loading) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
