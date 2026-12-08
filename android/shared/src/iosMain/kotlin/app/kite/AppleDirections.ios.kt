@@ -4,10 +4,11 @@ import app.kite.core.*
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
-/** One MKRoute step's instruction and distance. Geometry stays on the parent route. */
+/** One MKRoute step's instruction, distance and its own provider polyline. */
 data class AppleDirectionsStep(
     val instruction: String,
     val distanceMeters: Double,
+    val polyline: List<LatLng> = emptyList(),
 )
 
 /** One MKRoute result: geometry, steps and the duration/distance all from the same native route. */
@@ -165,19 +166,30 @@ private object AppleNativeRoutes : NativeRouteProvider {
         if (line.size < 2) return null
         val total = Geo.length(line)
         val maneuvers = mutableListOf<Maneuver>()
+        val cum = Geo.cumulative(line)
         var along = 0.0
+        var previousAt = 0.0
         raw.steps.forEach { step ->
             val instruction = step.instruction.trim().ifEmpty { "Continue" }
-            val at = along.coerceIn(0.0, total)
+            // Use the real MKDirections step geometry for the anchor. A malformed/missing step
+            // polyline falls back to the previous step's own distance, never another provider's.
+            val anchor = AppleStepInstruction.anchorAlong(step.polyline, line, cum)
+            val at = (anchor ?: along).coerceIn(previousAt, total)
+            val before = Geo.point(line, maxOf(0.0, at - 12.0), cum)
+            val here = Geo.point(line, at, cum)
+            val after = Geo.point(line, minOf(total, at + 15.0), cum)
+            val incoming = if (before.distanceTo(here) > 3.0) Geo.bearing(before, here) else null
+            val outgoing = if (here.distanceTo(after) > 3.0) Geo.bearing(here, after) else null
             maneuvers += Maneuver(
-                type = maneuverType(instruction),
+                type = AppleStepInstruction.maneuverType(instruction, incoming, outgoing),
                 instruction = instruction,
                 location = RouteGeometry.pointAt(line, at),
                 alongMeters = at,
                 distanceMeters = step.distanceMeters.coerceAtLeast(0.0),
-                exit = exitNumber(instruction),
+                exit = AppleStepInstruction.exitNumber(instruction),
             )
-            along = (along + step.distanceMeters.coerceAtLeast(0.0)).coerceAtMost(total)
+            previousAt = at
+            along = (at + step.distanceMeters.coerceAtLeast(0.0)).coerceAtMost(total)
         }
         if (maneuvers.isEmpty() || maneuvers.first().alongMeters > 2.0) {
             maneuvers.add(0, Maneuver(
@@ -211,30 +223,4 @@ private object AppleNativeRoutes : NativeRouteProvider {
         )
     }
 
-    /** Only words the provider actually wrote; no lane, exit or direction is invented. */
-    private fun maneuverType(instruction: String): ManeuverType {
-        val t = instruction.lowercase()
-        return when {
-            t.contains("arrive") || t.contains("destination") -> ManeuverType.ARRIVE
-            t.contains("roundabout") || t.contains("take the") && t.contains("exit") -> ManeuverType.ROUNDABOUT
-            t.contains("u-turn") || t.contains("uturn") -> ManeuverType.UTURN
-            t.contains("sharp left") -> ManeuverType.SHARP_LEFT
-            t.contains("sharp right") -> ManeuverType.SHARP_RIGHT
-            t.contains("slight left") -> ManeuverType.SLIGHT_LEFT
-            t.contains("slight right") -> ManeuverType.SLIGHT_RIGHT
-            t.contains("keep left") -> ManeuverType.KEEP_LEFT
-            t.contains("keep right") -> ManeuverType.KEEP_RIGHT
-            t.contains("merge") -> ManeuverType.MERGE
-            t.contains("turn left") || t.contains("left onto") -> ManeuverType.TURN_LEFT
-            t.contains("turn right") || t.contains("right onto") -> ManeuverType.TURN_RIGHT
-            t.contains("ramp") && t.contains("left") -> ManeuverType.RAMP_LEFT
-            t.contains("ramp") && t.contains("right") -> ManeuverType.RAMP_RIGHT
-            t.contains("continue") || t.contains("straight") || t.contains("head") -> ManeuverType.STRAIGHT
-            else -> ManeuverType.UNKNOWN
-        }
-    }
-
-    private fun exitNumber(instruction: String): Int? =
-        Regex("""(\d+)(?:st|nd|rd|th)?\s+exit""", RegexOption.IGNORE_CASE)
-            .find(instruction)?.groupValues?.getOrNull(1)?.toIntOrNull()
 }

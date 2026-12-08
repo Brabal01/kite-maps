@@ -75,20 +75,17 @@ final class AppleDirectionsHost: NSObject, AppleDirectionsBridge {
     }
 
     private static func convert(_ route: MKRoute) -> AppleDirectionsRoute? {
-        let pointCount = route.polyline.pointCount
-        guard pointCount >= 2 else { return nil }
-        let points = route.polyline.points()
-        var coords: [LatLng] = []
-        coords.reserveCapacity(pointCount)
-        for i in 0..<pointCount {
-            let coordinate = points[i].coordinate
-            guard CLLocationCoordinate2DIsValid(coordinate) else { continue }
-            coords.append(LatLng(lat: coordinate.latitude, lng: coordinate.longitude))
-        }
+        let coords = coordinates(route.polyline)
         guard coords.count >= 2 else { return nil }
 
+        // MKRoute.Step has its own polyline. Passing it through lets the shared model place each
+        // maneuver from real Apple geometry instead of accumulating provider step distances.
         let steps = route.steps.map {
-            AppleDirectionsStep(instruction: $0.instructions, distanceMeters: $0.distance)
+            AppleDirectionsStep(
+                instruction: $0.instructions,
+                distanceMeters: $0.distance,
+                polyline: coordinates($0.polyline)
+            )
         }
         return AppleDirectionsRoute(
             name: route.name,
@@ -97,5 +94,19 @@ final class AppleDirectionsHost: NSObject, AppleDirectionsBridge {
             polyline: coords,
             steps: steps
         )
+    }
+
+    private static func coordinates(_ line: MKPolyline) -> [LatLng] {
+        let pointCount = line.pointCount
+        guard pointCount >= 1 else { return [] }
+        let points = line.points()
+        var coords: [LatLng] = []
+        coords.reserveCapacity(pointCount)
+        for i in 0..<pointCount {
+            let coordinate = points[i].coordinate
+            guard CLLocationCoordinate2DIsValid(coordinate) else { continue }
+            coords.append(LatLng(lat: coordinate.latitude, lng: coordinate.longitude))
+        }
+        return coords
     }
 }

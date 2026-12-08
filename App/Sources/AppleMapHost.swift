@@ -183,6 +183,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var overlayReassert: DispatchWorkItem?
     /** One controlled owned-overlay rebuild for a real configuration change, never for a GPS tick. */
     private var needsOverlayRebuild = false
+    /** Fast path for unchanged dense MHD snapshots: skip re-scanning the whole .aboveLabels level. */
+    private var lastVerifiedOverlayOrderKey: String?
+    private var overlayOrderDirty = true
     /** A destroyed host must ignore every queued snapshot/camera mutation. */
     private var isDestroyed = false
     /** Monotonic snapshot ticket: a late value cannot overwrite a newer configuration or route. */
@@ -512,6 +515,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         // The last desired overlay already placed in .aboveLabels. A new/replaced object can be
         // inserted directly above it; otherwise it has no valid anchor yet and goes on top.
         var previousDesired: AuroraPolyline?
+        var overlayMembershipChanged = false
 
         for item in normalized {
             present.insert(item.id)
@@ -525,6 +529,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 continue
             }
 
+            overlayMembershipChanged = true
             if let old = renderedPolylines[item.id] {
                 if isOverlayAttached(old) { mapView.removeOverlay(old) }
                 renderedPolylines.removeValue(forKey: item.id)
@@ -567,11 +572,17 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
         let stale = renderedPolylines.keys.filter { !present.contains($0) }
         for id in stale {
+            overlayMembershipChanged = true
             if let poly = renderedPolylines[id], isOverlayAttached(poly) { mapView.removeOverlay(poly) }
             renderedPolylines.removeValue(forKey: id)
             renderedPolylineStyle.removeValue(forKey: id)
         }
+        if overlayMembershipChanged { overlayOrderDirty = true }
+        let orderKey = normalized.map { $0.id }.joined(separator: "|")
+        if !overlayOrderDirty && orderKey == lastVerifiedOverlayOrderKey { return }
         enforceOverlayOrder(normalized.compactMap { renderedPolylines[$0.id] })
+        lastVerifiedOverlayOrderKey = orderKey
+        overlayOrderDirty = false
     }
 
     /** Owned polylines all live in `.aboveLabels`; membership must be checked in that level. */
@@ -617,6 +628,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         renderedPolylines.removeAll()
         renderedPolylineStyle.removeAll()
+        lastVerifiedOverlayOrderKey = nil
+        overlayOrderDirty = true
     }
 
     /** Remove only annotations created by this host; MapKit-owned annotations stay untouched. */

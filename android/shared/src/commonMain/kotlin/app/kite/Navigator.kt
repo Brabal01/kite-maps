@@ -407,6 +407,13 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** [estimated]: a position worked out along the route while GPS is gone, not a real fix. */
     fun handle(loc: Fix, estimated: Boolean = false) {
         if (arrived) return
+        val course = heading(loc)
+        val p = update(loc, course)
+        // One wild GPS sample is diagnostic only. It must not move the watchdog, speed/braking,
+        // stopped-near-end timer, arrival, reroute state or any confirmed navigation transition.
+        routeFixAccepted = NavFixPolicy.accepts(p.outlier)
+        progress = p
+        if (!routeFixAccepted) return
         if (!estimated) {
             realFixMs = elapsedRealtime()
             estimateFrom = null
@@ -420,42 +427,30 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             lastRealFixAt = loc.elapsedMs
         }
         if (!demoAlerts) speedMps = max(0.0, loc.speed)
-        val course = heading(loc)
-        val p = update(loc, course)
-        routeFixAccepted = !p.outlier
-        if (!p.outlier) {
-            lastFix = loc
-            if (!estimated) {
-                noteFix(loc)
-                // A fresh accepted fix is here now, even if the one-second watchdog has not run.
-                if (gpsLost) gpsLost = false
-            }
+        lastFix = loc
+        if (!estimated) {
+            noteFix(loc)
+            // A fresh accepted fix is here now, even if the one-second watchdog has not run.
+            if (gpsLost) gpsLost = false
         }
-        progress = p
         val toPin = loc.coord.distanceTo(destination.location)
-        // Near the pin only counts near the end of the route too: a route can pass right by the
-        // place (or by it on the way to a stop) before looping round to its way in.
-        // And only once every stop is done: a round trip starts right by its own destination.
-        val nearPin = p.remainingMeters < 400 && stops.isEmpty()
-        // A car idles below 1 m/s; a walker at 0.8 m/s is still walking. Walking only arms a stop
-        // at its own threshold, and cannot be declared arrived from a crosswalk short of the pin.
-        if (loc.speedKnown && loc.speed <= NavMotion.parkedSpeed(route.mode) &&
-            (p.remainingMeters < 150 || toPin < 150)
-        ) {
-            if (stoppedNearEnd == null) stoppedNearEnd = loc.timeMillis
-        } else stoppedNearEnd = null
-        val offRoad = p.offsetMeters > 20 || p.remainingMeters < 40 || (toPin < 60 && nearPin)
-        // Parked by the pin with the route still going round (a way in the map doesn't have): three minutes.
-        // On foot, only a genuinely stopped walker within a few steps of the pin is arrived; a
-        // crosswalk pause farther back never ends the leg.
-        val parked = stoppedNearEnd?.let { sinceMillis ->
-            val seconds = (loc.timeMillis - sinceMillis) / 1000.0
-            when (route.mode) {
-                TravelMode.WALK -> toPin < 20 && seconds > 20
-                else -> seconds > (if (p.remainingMeters >= 150 && !nearPin) 180 else if (offRoad) 20 else 90)
-            }
-        } ?: false
-        if (p.arrived || parked || (route.mode == TravelMode.DRIVE && toPin < 40 && nearPin)) {
+        // The shared pure decision is exercised by the B.2.1 DRIVE/WALK/MHD tests. Estimated
+        // positions may move the arrow and speak, but never confirm arrival or resolve a deviation.
+        val trusted = !estimated
+        val arrival = if (trusted) ArrivalPolicy.decide(
+            ArrivalPolicy.Input(
+                mode = route.mode,
+                progress = p,
+                toPinMeters = toPin,
+                stopsEmpty = stops.isEmpty(),
+                speedKnown = loc.speedKnown,
+                speedMps = loc.speed,
+                nowMillis = loc.timeMillis,
+                stoppedNearEndSince = stoppedNearEnd,
+            ),
+        ) else null
+        if (arrival != null) stoppedNearEnd = arrival.stoppedNearEndSince
+        if (arrival?.arrived == true) {
             arrived = true
             fasterOffer = null
             fasterRoute = null
@@ -468,13 +463,14 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             }
             return
         }
-        if (p.offsetMeters < 40) {
+        if (trusted && ReturnToRoutePolicy.confirmed(route.mode, p, loc.accuracy)) {
             joinedRoute = true
             // Back on the active route: the old deviation is resolved, so a later genuine
             // departure may be dispatched immediately instead of inheriting this cooldown.
             reroutePolicy.resolved()
         }
-        if (!quiet && p.offRoute && !estimated && !rerouting && !adoptingRoute && (toPin > 150 || !nearPin) &&
+        val nearPin = arrival?.nearPin ?: (p.remainingMeters < 400 && stops.isEmpty())
+        if (trusted && !quiet && p.offRoute && !rerouting && !adoptingRoute && (toPin > 150 || !nearPin) &&
             (joinedRoute || p.offsetMeters > 400) && reroutePolicy.canRequest(now(), inFlight = rerouting)
         ) {
             reroute(loc)
@@ -497,7 +493,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         checkRisk(p)
         checkAircraft(loc)
         checkZones(p)
-        checkStops(p)
+        if (trusted) checkStops(p)
         if (route.mode == TravelMode.DRIVE && AppSettings.speedingAlert &&
             speeding.update(if (loc.speedKnown) loc.speed * 3.6 else null, speedLimitKmh, loc.timeMillis / 1000.0)) {
             speak("You're over the speed limit.", alert = true)
@@ -1240,24 +1236,38 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val course = if (route.mode == TravelMode.DRIVE) heading(loc) else null
         val mode = route.mode
         val to = destination.location
+        // Capture the real input this answer was computed for. A later waypoint edit, faster-route
+        // adoption or ended trip makes the late answer stale even if no newer reroute was started.
+        val startGeneration = routeGeneration
+        val stopsSnapshot = stops.toList()
         rerouteRequest++
         val req = rerouteRequest
+        val token = RerouteToken(req, startGeneration, stopsSnapshot)
         val avoid = if (mode == TravelMode.DRIVE) this.avoid else emptyList()
         scope.launch {
             var r = runCatching {
-                Directions.routes(from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle, stops.map { it.location }, course,
-                    router = AppSettings.routeProvider)
+                Directions.routes(from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    stopsSnapshot.map { it.location }, course, router = AppSettings.routeProvider)
             }.getOrNull()
             // The new way goes back along a road tapped away on the plan: the way round it instead,
-            // when there is one (otherwise the usual route, rather than none at all).
+            // when there is one (otherwise the usual route, rather than none at all). Each fallback
+            // call re-checks the same snapshot; a changed route/stops invalidates it mid-flight.
             val first = r?.routes?.firstOrNull()
-            if (avoid.isNotEmpty() && first != null && Directions.touches(first.polyline, avoid) && req == rerouteRequest) {
-                runCatching { Directions.avoiding(from, to, stops.map { it.location }, avoid) }.getOrNull()?.let { r = r?.copy(routes = listOf(it)) }
+            val stillCurrent = req == rerouteRequest &&
+                token.isCurrent(req, routeGeneration, stops, stopped, arrived)
+            if (avoid.isNotEmpty() && first != null && stillCurrent && Directions.touches(first.polyline, avoid)) {
+                runCatching {
+                    Directions.avoiding(from, to, stopsSnapshot.map { it.location }, avoid)
+                }.getOrNull()?.let { r = r?.copy(routes = listOf(it)) }
             }
-            if (stopped || req != rerouteRequest) return@launch
+            if (req != rerouteRequest) return@launch
+            // Once this request is the newest, it alone may clear the in-flight flag. A stale answer
+            // must not clear a newer reroute, and an ended/changed one must not leave it stuck.
+            if (!token.isCurrent(req, routeGeneration, stops, stopped, arrived)) {
+                rerouting = false
+                return@launch
+            }
             rerouting = false
-            // Parked at the destination while the new route was loading: the trip is over, keep it that way.
-            if (arrived) return@launch
             val fresh = r?.routes?.firstOrNull()
             if (fresh == null) {
                 // Keep the active route, progress and voice untouched; the next fix may try again.
