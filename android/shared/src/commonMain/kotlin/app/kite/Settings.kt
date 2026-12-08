@@ -67,6 +67,10 @@ object AppSettings {
     /** Stops and live vehicles are separate switches; neither downloads while off. */
     var transitStops by bool("transitStops")
     var transitVehicles by bool("transitVehicles")
+    /** All-off by default: an empty set means no mode filter, not "show nothing". */
+    var transitFilterModes: Set<TransitFilterMode> by Pref("transitFilterModes",
+        { p -> TransitFilterMode.ofKeys(p.getStringSet("transitFilterModes").orEmpty()) },
+        { e, v -> e.putStringSet("transitFilterModes", v.map { it.key }.toSet()) })
     /** In Czechia, Oběhy can supply stops, boards, whole trips and live vehicles; elsewhere Transitous. */
     var transitSource: TransitProvider by Pref("transitSource",
         { p -> TransitProvider.entries.firstOrNull { it.key == p.getString("transitSource") } ?: TransitProvider.TRANSITOUS },

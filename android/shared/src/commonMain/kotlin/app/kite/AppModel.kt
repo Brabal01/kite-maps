@@ -180,6 +180,8 @@ class AppModel {
     /** A route fit is allowed only for a deliberate planning action, not every late mode answer. */
     private var plannerFitAllowed = true
     var showLayers by mutableStateOf(false)
+    /** The top transit-mode strip stays available while Lines is on until the user closes it. */
+    var transitFilterOpen by mutableStateOf(true)
     var tab by mutableStateOf(AppTab.MAP)
     /** Live Waze reports in view, for the "Live from Waze" chip; null until Waze answers. */
     var wazeLiveCount by mutableStateOf<Int?>(null)
@@ -2278,6 +2280,26 @@ class AppModel {
      * The map button off a route. North up with the map turned by hand: face north first, like the
      * compass it replaces. Otherwise on to the next of 3D, 2D and north up.
      */
+    /** Explicit display-mode choice from the Layers grid; never confuses a travel mode with a basemap. */
+    fun setBrowseLook(look: MapLook) {
+        if (look == browseLook) return
+        if (recenterIntent.waiting) cancelPendingRecenter()
+        if (look == MapLook.NORTH) {
+            browseLook = look
+            browseFollowing = false
+            resetCamera()
+            return
+        }
+        browseLook = look
+        val loc = location.last
+        if (loc == null) {
+            if (location.denied) LocationService.openSettings() else location.start()
+            return
+        }
+        browseFollowing = true
+        followBrowse(loc, entering = true)
+    }
+
     fun cycleBrowseLook() {
         if (recenterIntent.waiting) cancelPendingRecenter()
         if (browseLook == MapLook.NORTH && mapHeading != 0.0) {

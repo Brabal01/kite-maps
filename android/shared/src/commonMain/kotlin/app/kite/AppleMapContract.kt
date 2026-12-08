@@ -195,34 +195,67 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // 0. Shared transit geometry under everything else. It is the same provider feed MapLibre
     // draws, not a separately fetched Apple layer; no line joins two branches into one connector.
     if (s.transitLines && cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)) {
-        model.kiteMap?.transitLineItems().orEmpty().forEachIndexed { i, line ->
-            if (line.points.size >= 2) polylines += MapPolylineItem(
-                id = "transit-line-$i",
-                coords = line.points,
-                colorHex = TransitStyle.baseColor(line.color, line.vehicle),
-                width = 2.2,
-                dashed = false,
-                isAlternative = false,
-                routeIndex = -1,
-                revision = Geo.revision(line.points),
-                alpha = 0.78,
-            )
+        val lines = model.kiteMap?.transitLineItems().orEmpty()
+        // Each provider part is its own overlay with a provider/line/part key. An index would reuse
+        // a different line's geometry when the viewport reorders the list.
+        for (line in lines) {
+            for ((partIndex, part) in TransitLayers.parts(line).withIndex()) {
+                polylines += MapPolylineItem(
+                    id = TransitLayers.partKey(line, partIndex, part),
+                    coords = part,
+                    colorHex = TransitStyle.baseColor(line.color, line.vehicle),
+                    width = 2.2,
+                    dashed = false,
+                    isAlternative = false,
+                    routeIndex = -1,
+                    revision = Geo.revision(part),
+                    alpha = 0.78,
+                )
+            }
         }
         // Line names only once the view is close enough; one label per line name, capped.
         if (cameraZoom >= 13.5) {
             val labels = mutableSetOf<String>()
-            model.kiteMap?.transitLineItems().orEmpty().forEachIndexed { i, line ->
-                val name = line.names.firstOrNull()?.takeIf { it.isNotBlank() }?.take(24) ?: return@forEachIndexed
-                if (line.points.size < 2 || !labels.add(name) || labels.size > 40) return@forEachIndexed
-                val mid = line.points[line.points.size / 2]
+            for (line in lines) {
+                val name = line.names.firstOrNull()?.takeIf { it.isNotBlank() }?.take(24) ?: continue
+                val part = TransitLayers.parts(line).firstOrNull() ?: continue
+                if (!labels.add(name) || labels.size > 40) continue
+                val mid = part[part.size / 2]
                 pins += MapPinItem(
-                    id = "transit-line-label:$i:$name",
+                    id = "transit-line-label:${TransitLayers.lineKey(line)}:$name",
                     lat = mid.lat, lng = mid.lng,
                     title = name, subtitle = "",
                     kind = "transit-line-label",
                     colorHex = TransitStyle.baseColor(line.color, line.vehicle),
                     selected = false,
                 )
+            }
+        }
+        // Exact line-owned stops are part of Lines when the standalone Stops switch is off.
+        if (!s.transitStops) {
+            val stops = if (s.transitFilterModes.isEmpty()) emptyList() else
+                model.kiteMap?.lineOwnedStopItems().orEmpty().filter { inside(viewport, it.location) }
+            var lineStopLabels = 0
+            for (stop in stops) {
+                pins += MapPinItem(
+                    id = stop.pinId,
+                    lat = stop.location.lat, lng = stop.location.lng,
+                    title = stop.name, subtitle = stop.provider.label,
+                    kind = "transit-stop",
+                    colorHex = 0x0F766EL,
+                    selected = false,
+                )
+                if (cameraZoom >= 15.5 && lineStopLabels < 60) {
+                    lineStopLabels++
+                    pins += MapPinItem(
+                        id = "transit-stop-label:${stop.provider.key}:${stop.id}",
+                        lat = stop.location.lat, lng = stop.location.lng,
+                        title = stop.name, subtitle = "",
+                        kind = "transit-stop-label",
+                        colorHex = 0x0F766EL,
+                        selected = false,
+                    )
+                }
             }
         }
     }

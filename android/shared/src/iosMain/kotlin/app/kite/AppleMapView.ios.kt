@@ -181,6 +181,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                     km.loadCameras(h)
                     km.loadWazeCameras(h)
                     km.loadRail(h)
+                    km.loadTransitLineStops(h)
                     km.loadTransitStops(h)
                     km.loadTransitVehicles(h)
                     if (model.nav == null) km.loadWaze(h)
@@ -441,6 +442,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.kiteMap?.signalVersion
             model.kiteMap?.transitLinesVersion
             model.kiteMap?.transitStopsVersion
+            model.kiteMap?.transitLineStopsVersion
             model.kiteMap?.transitVehicleVersion
             model.measure
             model.measureFirst
@@ -453,6 +455,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             s.transitLines
             s.transitStops
             s.transitVehicles
+            s.transitFilterModes
             s.transitSource
             s.home
             s.work
@@ -478,12 +481,14 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     LaunchedEffect(
         controller, layers.speedCameras, layers.plateCameras, layers.wazeOn, layers.wazeOnMap,
         layers.transitLines, layers.transitStops, layers.transitVehicles, layers.transitSource,
+        layers.transitFilterModes,
     ) {
         val h = handleBox[0] ?: return@LaunchedEffect
         model.kiteMap?.let { km ->
             km.loadCameras(h)
             km.loadWazeCameras(h)
             km.loadRail(h)
+            km.loadTransitLineStops(h)
             km.loadTransitStops(h)
             km.loadTransitVehicles(h)
             km.loadWaze(h)

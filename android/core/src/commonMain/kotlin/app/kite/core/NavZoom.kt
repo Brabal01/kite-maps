@@ -104,6 +104,19 @@ enum class MapZoom(val title: String, val scale: Double) {
     }
 }
 
+/**
+ * The basemap grid is a single-choice control; terrain and 3D are independent display toggles.
+ * [satellite] is the existing persisted setting, so no preference is migrated or duplicated.
+ */
+enum class BasemapChoice(val label: String, val satellite: Boolean) {
+    DEFAULT("Default", false),
+    SATELLITE("Satellite", true);
+
+    companion object {
+        fun of(satellite: Boolean): BasemapChoice = if (satellite) SATELLITE else DEFAULT
+    }
+}
+
 /** Which way the map looks: tilted toward the road ahead, flat facing ahead, or flat with north up. */
 enum class MapLook(val title: String, val detail: String) {
     TILTED("3D view", "Tilted toward the road ahead"),

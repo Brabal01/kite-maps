@@ -789,6 +789,7 @@ private fun WazeSettings() {
 
 @Composable
 fun LayersSheet(
+    model: AppModel,
     liveCount: Int? = null,
     zoom: Double? = null,
     transitNote: String? = null,
@@ -796,83 +797,255 @@ fun LayersSheet(
 ) {
     val s = AppSettings
     val dark = LocalDark.current
+    var transitExpanded by rememberSaveable { mutableStateOf(s.transitLines) }
+    val selectedModes = s.transitFilterModes
+    val liveStatus = when {
+        !s.transitVehicles -> "Off"
+        s.transitSource != TransitProvider.OBEHY -> "Needs Oběhy"
+        zoom != null && zoom < 10 -> "Zoom in"
+        transitNote != null -> transitNote
+        else -> "On"
+    }
+    val lineStatus = when {
+        !s.transitLines -> "Off"
+        zoom != null && zoom < 10 -> "Zoom in"
+        selectedModes.isEmpty() -> "All modes"
+        else -> selectedModes.size.toString() + " modes"
+    }
     ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark), dragHandle = null) {
-        Column(Modifier.padding(20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Layers", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("Map layers", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
+                    Text("Basemap, map display and live data", fontSize = KType.caption, color = secondaryText)
+                }
                 CircleIconButton(Icons.Filled.Close, onClick = close)
             }
             if (appleMapsAvailable) {
                 Text("Map renderer", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
                 Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { s.mapEngine = it }
             }
-            Text("Map type", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                LayerTile("Default", !s.satellite, { Icon(Icons.Outlined.Map, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) { s.satellite = false }
-                LayerTile("Satellite", s.satellite, { Icon(Icons.Filled.Public, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) { s.satellite = true }
-            }
-            Text("Map details", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
-            val tiles = mutableListOf<@Composable () -> Unit>()
-            @Composable fun ic(v: ImageVector) = Icon(v, null, tint = primaryText, modifier = Modifier.size(28.dp))
-            tiles += { LayerTile("Traffic", s.traffic, { ic(Icons.Filled.Traffic) }) { s.traffic = !s.traffic } }
-            tiles += { LayerTile("Transit lines", s.transitLines, { ic(Icons.Filled.Tram) }) { s.transitLines = !s.transitLines } }
-            tiles += { LayerTile("Transit stops", s.transitStops, { ic(Icons.Filled.Place) }) { s.transitStops = !s.transitStops } }
-            tiles += { LayerTile("Live vehicles", s.transitVehicles, { ic(Icons.Filled.DirectionsBus) }) { s.transitVehicles = !s.transitVehicles } }
-            tiles += { LayerTile("Terrain", s.terrain, { ic(Icons.Filled.Terrain) }) { s.terrain = !s.terrain } }
-            tiles += { LayerTile("Speed cameras", s.speedCameras, { CameraBadge(RoadCamera.Kind.SPEED, 34.dp) }) { s.speedCameras = !s.speedCameras } }
-            tiles += { LayerTile("Plate cameras", s.plateCameras, { CameraBadge(RoadCamera.Kind.PLATE, 34.dp) }) { s.plateCameras = !s.plateCameras } }
-            tiles += { LayerTile("Surveillance", s.surveillanceCameras, { ic(Icons.Filled.Videocam) }) { s.surveillanceCameras = !s.surveillanceCameras } }
-            tiles += {
-                LayerTile("Live cameras", s.liveCams && (s.liveRoadCams || s.showsWebcams), { ic(Icons.Filled.Videocam) }) {
-                    // On turns road cameras and webcams both back on, even if one was switched off in Settings.
-                    if (s.liveCams && (s.liveRoadCams || s.showsWebcams)) s.liveCams = false
-                    else { s.liveCams = true; s.liveRoadCams = true; s.liveWebcams = true }
+            Text("Basemap", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
+            val base = BasemapChoice.of(s.satellite)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.weight(1f)) {
+                    LayerTile(BasemapChoice.DEFAULT.label, base == BasemapChoice.DEFAULT,
+                        { Icon(Icons.Outlined.Map, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) {
+                        s.satellite = BasemapChoice.DEFAULT.satellite
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    LayerTile(BasemapChoice.SATELLITE.label, base == BasemapChoice.SATELLITE,
+                        { Icon(Icons.Filled.Public, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) {
+                        s.satellite = BasemapChoice.SATELLITE.satellite
+                    }
                 }
             }
-            // The Waze source switch is independent of Kite's Google integrations; the user opted in.
-            tiles += {
-                LayerTile("Road alerts", s.wazeOn && s.wazeOnMap, { WazeBadge(if (WazeAlert.Kind.POLICE in Waze.shares) WazeAlert.Kind.POLICE else WazeAlert.Kind.CLOSURE, 34.dp) }) {
-                    if (s.waze && s.wazeOnMap) s.wazeOnMap = false else { s.waze = true; s.wazeOnMap = true }
+            Text("Display", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.weight(1f)) {
+                    LayerTile("3D view", model.browseLook == MapLook.TILTED,
+                        { Icon(Icons.Filled.Layers, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) {
+                        model.setBrowseLook(if (model.browseLook == MapLook.TILTED) MapLook.FLAT else MapLook.TILTED)
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    LayerTile("Terrain", s.terrain, { Icon(Icons.Filled.Terrain, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) {
+                        s.terrain = !s.terrain
+                    }
                 }
             }
-            if (WazeAlert.Kind.POLICE in Waze.shares) tiles += {
-                LayerTile("Police heat map", s.wazeOn && s.wazeHeatmap, { ic(Icons.Filled.LocalFireDepartment) }) {
-                    if (s.waze && s.wazeHeatmap) s.wazeHeatmap = false else { s.waze = true; s.wazeHeatmap = true }
+            Text("Data layers", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
+            DataLayerRow("Traffic", when {
+                !s.traffic -> "Off"
+                s.noGoogle -> "Open data only"
+                else -> "On"
+            }, Icons.Filled.Traffic, 0xF59E0B, s.traffic) { s.traffic = it }
+            DataLayerRow("Speed cameras", when {
+                !s.speedCameras -> "Off"
+                zoom != null && zoom < 12 -> "Zoom in"
+                else -> "On"
+            }, Icons.Filled.PhotoCamera, 0xDC2626, s.speedCameras) { s.speedCameras = it }
+            DataLayerRow("Plate cameras", when {
+                !s.plateCameras -> "Off"
+                zoom != null && zoom < 12 -> "Zoom in"
+                else -> "On"
+            }, Icons.Filled.PhotoCamera, 0x7B1FA2, s.plateCameras) { s.plateCameras = it }
+            DataLayerRow("Surveillance", when {
+                !s.surveillanceCameras -> "Off"
+                zoom != null && zoom < 12 -> "Zoom in"
+                else -> "On"
+            }, Icons.Filled.Videocam, 0x0284C7, s.surveillanceCameras) { s.surveillanceCameras = it }
+            DataLayerRow("Live cameras", when {
+                !s.liveCams -> "Off"
+                zoom != null && zoom < 13 -> "Zoom in"
+                else -> "On"
+            }, Icons.Filled.Videocam, 0x0369A1, s.liveCams && (s.liveRoadCams || s.showsWebcams)) {
+                if (it) { s.liveCams = true; s.liveRoadCams = true; s.liveWebcams = true }
+                else s.liveCams = false
+            }
+            DataLayerRow("Road alerts", if (s.wazeOn && s.wazeOnMap) "On" else "Off",
+                Icons.Filled.Warning, 0x7C3AED, s.wazeOn && s.wazeOnMap) {
+                if (it) { s.waze = true; s.wazeOnMap = true } else s.wazeOnMap = false
+            }
+            if (WazeAlert.Kind.POLICE in Waze.shares) {
+                DataLayerRow("Police heat map", if (s.wazeOn && s.wazeHeatmap) "On" else "Off",
+                    Icons.Filled.LocalFireDepartment, 0xEA580C, s.wazeOn && s.wazeHeatmap) {
+                    if (it) { s.waze = true; s.wazeHeatmap = true } else s.wazeHeatmap = false
                 }
             }
-            tiles.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth()) { row.forEach { t -> Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) { t() } }; repeat(3 - row.size) { Spacer(Modifier.weight(1f)) } }
+
+            // One MHD row, expandable to the three independent provider layers.
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Vela.chip(dark))
+                    .tap {
+                        transitExpanded = !transitExpanded
+                        if (transitExpanded && s.transitLines) model.transitFilterOpen = true
+                    }
+                    .semantics {
+                        contentDescription = if (transitExpanded) "Collapse MHD / Transit layers" else "Expand MHD / Transit layers"
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                LayerIcon(Icons.Filled.Tram, 0x12B5A5)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("MHD / Transit", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                    Text(
+                        listOf("Lines " + if (s.transitLines) "on" else "off",
+                            "Live " + if (s.transitVehicles) "on" else "off",
+                            "Stops " + if (s.transitStops) "on" else "off").joinToString(" · "),
+                        fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    if (transitExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    if (transitExpanded) "Collapse transit layers" else "Expand transit layers",
+                    tint = secondaryText, modifier = Modifier.size(24.dp),
+                )
             }
-            if (zoom != null && zoom < 12 && (s.speedCameras || s.plateCameras)) {
-                Text("Zoom in to see speed and plate cameras", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
-            } else if (zoom != null && zoom < 10 && s.wazeOn && s.wazeOnMap) {
-                Text("Zoom in to see road alerts", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+            if (transitExpanded) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TransitToggleCard("Lines", lineStatus, Icons.Filled.Tram, 0x12B5A5, s.transitLines, Modifier.weight(1f)) {
+                        s.transitLines = it
+                        if (it) model.transitFilterOpen = true
+                    }
+                    TransitToggleCard("Live positions", liveStatus, Icons.Filled.DirectionsBus, 0x0284C7, s.transitVehicles, Modifier.weight(1f)) {
+                        s.transitVehicles = it
+                    }
+                    TransitToggleCard("Stops", when {
+                        !s.transitStops && s.transitLines && selectedModes.isNotEmpty() && zoom != null && zoom < 14 ->
+                            "Lines need zoom 14"
+                        !s.transitStops -> "Off"
+                        zoom != null && zoom < 14 -> "Zoom in"
+                        else -> "On"
+                    }, Icons.Filled.Place, 0x0F766E, s.transitStops, Modifier.weight(1f)) {
+                        s.transitStops = it
+                    }
+                }
+                if (s.transitVehicles && s.transitSource != TransitProvider.OBEHY) {
+                    Text("Live vehicles need Oběhy in Settings → Public transport; Transitous publishes no live positions.",
+                        fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+                }
+                if (s.transitLines && selectedModes.isNotEmpty()) {
+                    Text("Mode filter: ${selectedModes.sortedBy { it.ordinal }.joinToString(" + ") { it.label }}. Stops for these lines appear from city zoom even when Stops is off.",
+                        fontSize = KType.caption2, color = secondaryText)
+                }
+                if (s.transitLines && !s.transitStops && selectedModes.isNotEmpty() && zoom != null && zoom < 14) {
+                    Text("Zoom to 14 for stops belonging to the selected lines.",
+                        fontSize = KType.caption2, color = secondaryText)
+                }
             }
+
             if (zoom != null && zoom < 10 && (s.transitLines || s.transitVehicles)) {
                 Text("Zoom in to see transit lines and live vehicles", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
             } else if (zoom != null && zoom < 14 && s.transitStops) {
                 Text("Zoom in to see transit stops", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
             }
-            if (s.transitVehicles && s.transitSource != TransitProvider.OBEHY) {
-                Text("Live vehicles need Oběhy in Settings → Public transport; Transitous publishes no live positions.",
-                    fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
-            } else if (s.transitVehicles && transitNote != null) {
-                Text(transitNote, fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = secondaryText)
-            }
-            if (s.transitLines) {
-                Text("Transit lines show the geometry Transitous returns (rail, tram and bus where mapped), not a promise of every line.",
-                    fontSize = KType.caption2, color = secondaryText)
-            }
-            // How many live Waze reports are on the map now (it used to be a label on the map itself).
             if (liveCount != null && s.wazeOn && (s.wazeOnMap || s.wazeHeatmap)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF22C55E)))
-                    Text("Live from Waze · $liveCount report${if (liveCount == 1) "" else "s"} on the map", fontSize = KType.subheadline,
-                        fontWeight = FontWeight.SemiBold, color = secondaryText)
+                    Text("Live from Waze · $liveCount report${if (liveCount == 1) "" else "s"} on the map",
+                        fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Text("Map data © OpenStreetMap contributors · Transit data © Transitous / Oběhy",
+                fontSize = KType.caption2, color = secondaryText)
+            Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+@Composable
+private fun LayerIcon(icon: ImageVector, color: Long, size: Int = 38) {
+    val tint = Color(0xFF000000 or color)
+    Box(
+        Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size((size * 0.55f).dp))
+    }
+}
+
+@Composable
+private fun DataLayerRow(
+    title: String,
+    status: String,
+    icon: ImageVector,
+    color: Long,
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val dark = LocalDark.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Vela.chip(dark))
+            .tap { onToggle(!checked) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        LayerIcon(icon, color)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
+            Text(status, fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Switch(checked = checked, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = title })
+    }
+}
+
+@Composable
+private fun TransitToggleCard(
+    title: String,
+    status: String,
+    icon: ImageVector,
+    color: Long,
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    onToggle: (Boolean) -> Unit,
+) {
+    val dark = LocalDark.current
+    val tint = Color(0xFF000000 or color)
+    Column(
+        modifier.heightIn(min = 108.dp).clip(RoundedCornerShape(16.dp)).background(Vela.chip(dark))
+            .border(if (checked) 2.dp else 1.dp, if (checked) tint else Aurora.border(dark), RoundedCornerShape(16.dp))
+            .tap { onToggle(!checked) }
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            LayerIcon(icon, color, 32)
+            Switch(checked = checked, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = title })
+        }
+        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(status, fontSize = KType.caption2, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

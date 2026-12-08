@@ -106,7 +106,7 @@ data class TransitLeg(
                 }
                 return when (mode) {
                     "WALK", "BIKE", "CAR", "RENTAL" -> WALK
-                    "BUS", "COACH", "ODM", "FLEX" -> BUS
+                    "BUS", "COACH", "LONG_DISTANCE_BUS", "ODM", "FLEX" -> BUS
                     "TROLLEYBUS", "TROLLEY_BUS" -> TROLLEYBUS
                     "SUBWAY", "METRO" -> METRO
                     "TRAM", "CABLE_CAR", "FUNICULAR", "AERIAL_LIFT" -> TRAM
@@ -315,6 +315,17 @@ object Transitous {
         val metro: Boolean,
         val names: List<String>,
         val vehicle: TransitLeg.Vehicle = if (metro) TransitLeg.Vehicle.TRAM else TransitLeg.Vehicle.TRAIN,
+        /** Every provider mode on this shared geometry, including coach when it is really tagged so. */
+        val modes: Set<TransitFilterMode> = emptySet(),
+        /** ROUTED, TIMETABLE or NONE: decides whether sparse jumps are a shape or a connector. */
+        val pathSource: String = "",
+        /** Provider route instance used by route-details for exact line-owned stops. */
+        val routeIdx: Long? = null,
+        val routeId: String? = null,
+        /** Stable provider/line/part identity, never the viewport index. */
+        val key: String = "",
+        /** Already split drawable parts; empty means derive them from [points]. */
+        val parts: List<List<LatLng>> = emptyList(),
     )
 
     /** How the last [lines] request went, for the build's log. */
@@ -332,8 +343,9 @@ object Transitous {
     }
 
     private val localModes = setOf(
-        "BUS", "TRAM", "TROLLEYBUS", "SUBWAY", "METRO",
+        "BUS", "TRAM", "TROLLEYBUS", "TROLLEY_BUS", "SUBWAY", "METRO",
         "REGIONAL_RAIL", "NIGHT_RAIL", "LONG_DISTANCE", "HIGHSPEED_RAIL",
+        "COACH", "LONG_DISTANCE_BUS", "SUBURBAN", "FERRY",
     )
 
     /** A shared polyline takes the most specific line's colour, not whichever bus came first. */
@@ -342,6 +354,39 @@ object Transitous {
         "TRAM", "TROLLEYBUS" -> 1
         "REGIONAL_RAIL", "NIGHT_RAIL", "LONG_DISTANCE", "HIGHSPEED_RAIL" -> 2
         else -> 3
+    }
+
+    private data class CachedRouteStops(val atMillis: Long, val stops: List<TransitStopPlace>)
+    private val routeStopCache = mutableMapOf<Long, CachedRouteStops>()
+
+    /** Exact stop sequence of one experimental map route, used for line-owned stops. */
+    suspend fun routeStops(routeIdx: Long): List<TransitStopPlace>? {
+        val now = nowMillis()
+        routeStopCache[routeIdx]?.let { if (now - it.atMillis in 0..600_000L) return it.stops }
+        val r = Http.getOrNull("$base/api/experimental/map/route-details?routeIdx=$routeIdx", headers, client) ?: return null
+        if (r.code != 200) return null
+        val stops = parseRouteStops(r.body) ?: return null
+        if (routeStopCache.size > 48) routeStopCache.clear()
+        routeStopCache[routeIdx] = CachedRouteStops(now, stops)
+        return stops
+    }
+
+    fun parseRouteStops(data: ByteArray): List<TransitStopPlace>? {
+        val root = Json.obj(data) ?: return null
+        val list = root["stops"].asMaps() ?: return null
+        return TransitLayers.dedupeStops(list.mapNotNull { s ->
+            val id = s["stopId"] as? String ?: return@mapNotNull null
+            val lat = s["lat"].num() ?: return@mapNotNull null
+            val lon = s["lon"].num() ?: return@mapNotNull null
+            val name = s["name"] as? String ?: return@mapNotNull null
+            TransitStopPlace(
+                provider = TransitProvider.TRANSITOUS,
+                id = id,
+                parentId = (s["parentId"] as? String) ?: id,
+                name = name,
+                location = LatLng(lat, lon),
+            )
+        })
     }
 
     fun parseLines(data: ByteArray): List<Line> {
@@ -361,12 +406,32 @@ object Transitous {
             val color = rs.firstNotNullOfOrNull { hex(it["transitRoutes"].asMaps()?.firstOrNull()?.get("color")) }
             val metro = rs.any { TransitLeg.Vehicle.of(it["mode"] as? String ?: "") in setOf(TransitLeg.Vehicle.METRO, TransitLeg.Vehicle.TRAM) }
             val names = rs.mapNotNull { it["transitRoutes"].asMaps()?.firstOrNull()?.get("shortName") as? String }
+            val modes = rs.flatMap { r -> listOfNotNull(TransitFilterMode.fromRaw(r["mode"] as? String)) }.toSet()
+            // If any shared trip is timetable-only, split conservatively: a routed label on a
+            // sibling trip must not turn its sparse jumps into long straight connectors.
+            val pathSource = when {
+                rs.any { it["pathSource"] as? String == "TIMETABLE" } -> "TIMETABLE"
+                rs.any { it["pathSource"] as? String == "ROUTED" } -> "ROUTED"
+                else -> ""
+            }
+            val primary = rs.minByOrNull { routePriority(it["mode"] as? String ?: "") } ?: continue
+            val routeIdx = primary["routeIdx"].long()
+            val routeId = primary["transitRoutes"].asMaps()?.firstOrNull()?.get("id") as? String
             val precision = (enc["precision"].int() ?: 6).coerceIn(5, 7)
             val line = Geo.decodePolyline(pts, 10.0.pow(precision))
             if (line.size < 2) continue
             // A sparse long-distance rail segment can hide its own geometry; local lines stay legible.
-            if (vehicle == TransitLeg.Vehicle.TRAIN && Geo.length(line) / (line.size - 1) > 700) continue
-            out.add(Line(line, color ?: TransitStyle.fallbackColor(vehicle), metro, names.distinct().sorted(), vehicle))
+            if (vehicle == TransitLeg.Vehicle.TRAIN && Geo.length(line) / (line.size - 1) > 700 &&
+                pathSource != "ROUTED"
+            ) continue
+            val key = "transitous:${routeId ?: names.firstOrNull() ?: "route"}:${routeIdx ?: 0}:${Geo.revision(line)}"
+            val shape = Line(
+                line, color ?: TransitStyle.fallbackColor(vehicle), metro, names.distinct().sorted(), vehicle,
+                modes = modes, pathSource = pathSource, routeIdx = routeIdx, routeId = routeId, key = key,
+            )
+            // A provider line can survive with no drawable part (a huge timetable gap); both
+            // renderers draw only valid parts and never connect them.
+            out.add(shape.copy(parts = TransitLayers.splitParts(shape)))
         }
         return out
     }

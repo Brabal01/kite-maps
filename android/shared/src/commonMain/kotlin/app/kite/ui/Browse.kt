@@ -71,6 +71,8 @@ fun BrowseOverlay(model: AppModel) {
     val focus = LocalFocusManager.current
     val hasSheet = model.selected != null || model.results.isNotEmpty()
     val idle = !hasSheet && !focused
+    // Turning Lines back on is an explicit request for the transit filter strip.
+    LaunchedEffect(s.transitLines) { if (s.transitLines) model.transitFilterOpen = true }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val full = maxHeight
@@ -241,6 +243,9 @@ fun BrowseOverlay(model: AppModel) {
                 onFocus = { model.searchFocused = it },
                 unfocus = { focus.clearFocus(); model.searchFocused = false },
             )
+            if (s.transitLines && model.transitFilterOpen && !focused) {
+                TransitModeFilterBar(model)
+            }
             if (hasSheet && !focused) {
                 QuickCategoryChipRow(model)
             }
@@ -321,6 +326,84 @@ private fun HomeTransportModeRow(
         pill(selectedMode == TravelMode.BIKE, Icons.AutoMirrored.Filled.DirectionsBike, "Cycle") { onSelectMode(TravelMode.BIKE) }
         pill(selectedMode == TravelMode.WALK, Icons.AutoMirrored.Filled.DirectionsWalk, "Walk") { onSelectMode(TravelMode.WALK) }
     }
+}
+
+/**
+ * The top transit-mode filter strip. No chip selected means "no filter"; tapping one adds its
+ * mode, tapping it again removes it. Closing the strip leaves the selection intact.
+ */
+@Composable
+private fun TransitModeFilterBar(model: AppModel) {
+    val s = AppSettings
+    val dark = LocalDark.current
+    val selected = s.transitFilterModes
+    val tint = Aurora.accent(dark)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (selected.isEmpty()) "Transit filter · all modes"
+                else "Transit filter · " + selected.sortedBy { it.ordinal }.joinToString(" + ") { it.label },
+                fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = primaryText,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (selected.isNotEmpty()) {
+                Text(
+                    "Clear filters",
+                    fontSize = KType.caption, fontWeight = FontWeight.Bold, color = tint,
+                    modifier = Modifier.clip(CircleShape).tap { s.transitFilterModes = emptySet() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .semantics { contentDescription = "Clear transit mode filters" },
+                )
+            }
+            Box(
+                Modifier.size(30.dp).clip(CircleShape).tap { model.transitFilterOpen = false }
+                    .semantics { contentDescription = "Close transit filter" },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Filled.Close, null, tint = secondaryText, modifier = Modifier.size(17.dp)) }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            TransitFilterMode.entries.forEach { mode ->
+                val active = mode in selected
+                val modeTint = when (mode) {
+                    TransitFilterMode.TRAM -> Color(0xFFC2410C)
+                    TransitFilterMode.BUS -> Color(0xFF1F6FEB)
+                    TransitFilterMode.TROLLEYBUS -> Color(0xFF7C3AED)
+                    TransitFilterMode.METRO -> Color(0xFF0F766E)
+                    TransitFilterMode.TRAIN -> Color(0xFF475569)
+                    TransitFilterMode.COACH -> Color(0xFF0369A1)
+                    TransitFilterMode.FERRY -> Color(0xFF0369A1)
+                }
+                Row(
+                    Modifier.clip(CircleShape)
+                        .background(if (active) modeTint.copy(alpha = if (dark) 0.34f else 0.16f) else Vela.chip(dark))
+                        .border(1.dp, if (active) modeTint else Aurora.border(dark), CircleShape)
+                        .tap {
+                            s.transitFilterModes = if (active) selected - mode else selected + mode
+                        }
+                        .semantics {
+                            contentDescription = mode.label + if (active) ", selected" else ", not selected"
+                        }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(transitFilterIcon(mode), null, tint = if (active) modeTint else secondaryText, modifier = Modifier.size(16.dp))
+                    Text(mode.label, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) primaryText else secondaryText, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+private fun transitFilterIcon(mode: TransitFilterMode): ImageVector = when (mode) {
+    TransitFilterMode.TRAM -> Icons.Filled.Tram
+    TransitFilterMode.BUS -> Icons.Filled.DirectionsBus
+    TransitFilterMode.TROLLEYBUS -> Icons.Filled.DirectionsBus
+    TransitFilterMode.METRO -> Icons.Filled.Subway
+    TransitFilterMode.TRAIN -> Icons.Filled.Train
+    TransitFilterMode.COACH -> Icons.Filled.DirectionsBus
+    TransitFilterMode.FERRY -> Icons.Filled.DirectionsBoat
 }
 
 /** Category filter pill row below search bar when viewing results or place detail (R05/R06). */

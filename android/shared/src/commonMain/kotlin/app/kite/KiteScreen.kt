@@ -117,7 +117,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
         snapshotFlow {
             listOf(model.mapTick, model.results, model.selected?.id, model.directions, model.nav, model.openNowOnly, model.rating4Only,
                 s.traffic, s.satellite, s.terrain, s.transitLines, s.transitStops, s.transitVehicles, s.transitSource,
-                s.speedCameras, s.plateCameras, s.wazeOnMap, s.wazeHeatmap,
+                s.speedCameras, s.plateCameras, s.wazeOnMap, s.wazeHeatmap, s.transitFilterModes,
                 s.home, s.work, s.parking, s.saved, LocationService.authorized, model.tab,
                 s.welcomed, s.noGoogle, s.surveillanceCameras,
                 s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports, model.measure,
@@ -125,7 +125,8 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 model.nav?.routeSignals, model.transitLine, model.transitLine?.selectedStopId,
                 model.transitJourney, model.transitRideStatus, model.transitLiveVehicle, model.kiteMap?.signalVersion,
                 LocationService.heading, model.searchActive, model.searchFocused, model.searching,
-                model.kiteMap?.transitLinesVersion, model.kiteMap?.transitStopsVersion, model.kiteMap?.transitVehicleVersion)
+                model.kiteMap?.transitLinesVersion, model.kiteMap?.transitStopsVersion,
+                model.kiteMap?.transitLineStopsVersion, model.kiteMap?.transitVehicleVersion)
         }.collect { kiteMap.render() }
     }
     // Kept on while driving; once arrived the phone goes in a pocket, so the screen may sleep.
@@ -218,6 +219,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
             text = { Text(details.ifEmpty { "Details not mapped in OpenStreetMap." }) })
     }
     if (model.showLayers) LayersSheet(
+        model,
         model.wazeLiveCount,
         model.map?.cameraPosition?.zoom,
         transitNote = model.kiteMap?.transitVehicleNote,
