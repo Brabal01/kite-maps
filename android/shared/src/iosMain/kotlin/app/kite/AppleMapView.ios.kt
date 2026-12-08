@@ -174,6 +174,9 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 model.kiteMap?.let { km ->
                     km.loadCameras(h)
                     km.loadWazeCameras(h)
+                    km.loadRail(h)
+                    km.loadTransitStops(h)
+                    km.loadTransitVehicles(h)
                     if (model.nav == null) km.loadWaze(h)
                 }
                 // Re-project the shared pin snapshot for this viewport even when the cell cache
@@ -253,6 +256,16 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                         val stop = model.transitLine?.shownTrip?.rides?.flatMap { it.stopTimes }
                             ?.firstOrNull { (it.id ?: "${it.name}:${it.sequence}") == id }
                         if (stop != null) { haptic(); model.selectTransitStop(stop) }
+                    }
+                    pinId.startsWith("transit-place:") -> {
+                        model.kiteMap?.transitStopByPin(pinId)?.let { stop ->
+                            haptic(); model.openTransitStopPlace(stop)
+                        }
+                    }
+                    pinId.startsWith("transit-vehicle:") -> {
+                        model.kiteMap?.transitVehicleByPin(pinId)?.let { vehicle ->
+                            haptic(); model.notice = model.kiteMap?.transitVehicleNotice(vehicle)
+                        }
                     }
                 }
             }
@@ -390,6 +403,9 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.kiteMap?.cameraVersion
             model.kiteMap?.wazeVersion
             model.kiteMap?.signalVersion
+            model.kiteMap?.transitLinesVersion
+            model.kiteMap?.transitStopsVersion
+            model.kiteMap?.transitVehicleVersion
             model.measure
             model.measureFirst
             s.traffic
@@ -398,6 +414,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             s.wazeOnMap
             s.speedCameras
             s.plateCameras
+            s.transitLines
+            s.transitStops
+            s.transitVehicles
+            s.transitSource
             s.home
             s.work
             s.parking
@@ -417,11 +437,17 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
     // Turning a layer on while the map is still: fetch for the current viewport without waiting for a pan.
     val layers = AppSettings
-    LaunchedEffect(controller, layers.speedCameras, layers.plateCameras, layers.wazeOn, layers.wazeOnMap) {
+    LaunchedEffect(
+        controller, layers.speedCameras, layers.plateCameras, layers.wazeOn, layers.wazeOnMap,
+        layers.transitLines, layers.transitStops, layers.transitVehicles, layers.transitSource,
+    ) {
         val h = handleBox[0] ?: return@LaunchedEffect
         model.kiteMap?.let { km ->
             km.loadCameras(h)
             km.loadWazeCameras(h)
+            km.loadRail(h)
+            km.loadTransitStops(h)
+            km.loadTransitVehicles(h)
             km.loadWaze(h)
         }
     }

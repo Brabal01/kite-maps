@@ -142,6 +142,44 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // for the maneuver highlight; a dark/light gradient made the line look cyan in the field test.
     val routeColor = MapLineStyle.ACTIVE_COLOR
     val altColor = if (dark) 0x64748BL else 0x8B97ADL
+    val cameraZoom = model.map?.cameraPosition?.zoom ?: 0.0
+    val viewport = model.map?.visibleBounds
+    val center = model.map?.cameraPosition?.target
+
+    // 0. Shared transit geometry under everything else. It is the same provider feed MapLibre
+    // draws, not a separately fetched Apple layer; no line joins two branches into one connector.
+    if (s.transitLines && cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)) {
+        model.kiteMap?.transitLineItems().orEmpty().forEachIndexed { i, line ->
+            if (line.points.size >= 2) polylines += MapPolylineItem(
+                id = "transit-line-$i",
+                coords = line.points,
+                colorHex = TransitStyle.baseColor(line.color, line.vehicle),
+                width = 2.2,
+                dashed = false,
+                isAlternative = false,
+                routeIndex = -1,
+                revision = Geo.revision(line.points),
+                alpha = 0.78,
+            )
+        }
+        // Line names only once the view is close enough; one label per line name, capped.
+        if (cameraZoom >= 13.5) {
+            val labels = mutableSetOf<String>()
+            model.kiteMap?.transitLineItems().orEmpty().forEachIndexed { i, line ->
+                val name = line.names.firstOrNull()?.takeIf { it.isNotBlank() }?.take(24) ?: return@forEachIndexed
+                if (line.points.size < 2 || !labels.add(name) || labels.size > 40) return@forEachIndexed
+                val mid = line.points[line.points.size / 2]
+                pins += MapPinItem(
+                    id = "transit-line-label:$i:$name",
+                    lat = mid.lat, lng = mid.lng,
+                    title = name, subtitle = "",
+                    kind = "transit-line-label",
+                    colorHex = TransitStyle.baseColor(line.color, line.vehicle),
+                    selected = false,
+                )
+            }
+        }
+    }
 
     // 1. Routes (full transit line detail, active navigation, route preview alternatives, or transit trip legs).
     val lineTrip = if (nav == null) model.transitLine?.shownTrip else null
@@ -332,6 +370,56 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             }
     }
 
+    // 1c. Provider stops at a city zoom: one pin per parent, with the child/provider ids in the
+    // pin identity so a tap opens the same stop's board.
+    if (s.transitStops && cameraZoom >= 14.0 && (nav == null || model.transitJourney != null)) {
+        var stopLabels = 0
+        model.kiteMap?.transitStopItems().orEmpty().filter { inside(viewport, it.location) }.forEach { stop ->
+            pins += MapPinItem(
+                id = stop.pinId,
+                lat = stop.location.lat,
+                lng = stop.location.lng,
+                title = stop.name,
+                subtitle = listOfNotNull(stop.provider.label, stop.modes.joinToString(", ").takeIf { it.isNotEmpty() }).joinToString(" · "),
+                kind = "transit-stop",
+                colorHex = 0x0F766EL,
+                selected = false,
+            )
+            if (cameraZoom >= 15.5 && stopLabels < 60) {
+                stopLabels++
+                pins += MapPinItem(
+                    id = "transit-stop-label:${stop.provider.key}:${stop.id}",
+                    lat = stop.location.lat, lng = stop.location.lng,
+                    title = stop.name, subtitle = "",
+                    kind = "transit-stop-label",
+                    colorHex = 0x0F766EL,
+                    selected = false,
+                )
+            }
+        }
+    }
+
+    // 1d. Live transit vehicles. Fresh and stale are visibly different; a stale row is never
+    // labelled live. Transitous does not publish live positions, so this only has Oběhy rows.
+    if (s.transitVehicles && cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)) {
+        model.kiteMap?.transitVehicleItems().orEmpty().filter { inside(viewport, it.location) }.take(300).forEach { v ->
+            pins += MapPinItem(
+                id = "transit-vehicle:${v.provider.key}:${v.id}",
+                lat = v.location.lat,
+                lng = v.location.lng,
+                title = (v.line.ifEmpty { v.mode }) + (v.headsign?.let { " → $it" } ?: ""),
+                subtitle = listOfNotNull(
+                    v.provider.label,
+                    if (v.fresh) "live" else "stale",
+                    v.state.takeIf { it.isNotEmpty() },
+                ).joinToString(" · "),
+                kind = "transit-vehicle-${v.mode.lowercase().ifEmpty { "other" }}",
+                colorHex = if (v.stale) 0x94A3B8L else TransitStyle.baseColor(v.color, TransitLeg.Vehicle.of(v.mode)),
+                selected = false,
+            )
+        }
+    }
+
     // 2. Selected / destination pin + stops + origin pin.
     val target = nav?.destination ?: dir?.destination ?: model.selected
     val stops = nav?.stops ?: dir?.stops ?: emptyList()
@@ -419,9 +507,6 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // 5. Speed and plate cameras from the same shared OSM/Waze store the MapLibre renderer uses.
     // Viewport filtering happens before the cap, so an unrelated old object cannot push a camera
     // that is actually on screen out of the list.
-    val cameraZoom = model.map?.cameraPosition?.zoom ?: 0.0
-    val viewport = model.map?.visibleBounds
-    val center = model.map?.cameraPosition?.target
     if (cameraZoom >= 12 && (s.speedCameras || s.plateCameras)) {
         model.kiteMap?.cameraItems().orEmpty()
             .filter { if (it.kind == RoadCamera.Kind.SPEED) s.speedCameras else s.plateCameras }

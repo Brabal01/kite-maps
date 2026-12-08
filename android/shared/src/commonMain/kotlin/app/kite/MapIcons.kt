@@ -135,6 +135,7 @@ object MapIcons {
         style.addImage("turn-head", turnHead())
         style.addImage("route-chevron", routeChevron())
         style.addImage("pin-stop", dot(Icons.Filled.RadioButtonChecked, c(0x5F6368)))
+        style.addImage("transit-stop", dot(Icons.Filled.Tram, c(0x0F766E)))
         style.addImage("mine-home", dot(Icons.Filled.Home, c(0x1A73E8)))
         style.addImage("mine-work", dot(Icons.Filled.Work, c(0x8D6E63)))
         style.addImage("mine-parking", dot(Icons.Filled.LocalParking, c(0x1967D2)))

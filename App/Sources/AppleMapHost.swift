@@ -1026,6 +1026,17 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             return v
         }
 
+        if ann.kind == "transit-line-label" || ann.kind == "transit-stop-label" {
+            let id = "aurora.transit-label"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            v.annotation = ann
+            v.canShowCallout = false
+            v.image = makeTransitLineLabelImage(text: String((ann.title ?? "").prefix(24)))
+            v.displayPriority = .defaultLow
+            v.zPriority = .defaultUnselected
+            return v
+        }
+
         if ann.kind == "transit-stop" {
             let id = "aurora.transit-stop"
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
@@ -1063,6 +1074,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             // Keep the native callout selected: its title and source stay readable without a log.
             return
         }
+        if ann.kind == "transit-line-label" || ann.kind == "transit-stop-label" {
+            mapView.deselectAnnotation(ann, animated: false)
+            return
+        }
         mapView.deselectAnnotation(ann, animated: false)
         if ann.pinId == "__user__" || ann.pinId == "__puck__" || ann.pinId == "origin" { return }
         callbacks.onPinTapped(pinId: ann.pinId)
@@ -1090,6 +1105,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         case "measure-b": return "b.circle.fill"
         case "preview": return "location.north.circle.fill"
         case "transit-stop": return "tram.fill"
+        case "transit-vehicle": return "bus.fill"
+        case "transit-vehicle-tram": return "tram.fill"
+        case "transit-vehicle-rail", "transit-vehicle-train", "transit-vehicle-regional_rail": return "train.side.front.car"
+        case "transit-vehicle-metro", "transit-vehicle-subway": return "tram.fill.tunnel"
         default: return "mappin"
         }
     }
@@ -1214,6 +1233,22 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             UIColor(red: 0.89, green: 0.91, blue: 0.94, alpha: 1.0).setFill()
             cg.fillEllipse(in: CGRect(x: 8, y: 5, width: 6, height: 6))
             cg.fillEllipse(in: CGRect(x: 8, y: 12, width: 6, height: 6))
+        }
+    }
+
+    /** A small pill with a line name; never a marker, so it reads as a label on the network. */
+    private func makeTransitLineLabelImage(text: String) -> UIImage? {
+        if text.isEmpty { return nil }
+        let font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+        let textSize = (text as NSString).size(withAttributes: attrs)
+        let rect = CGRect(x: 0, y: 0, width: max(24, textSize.width + 12), height: textSize.height + 6)
+        let renderer = UIGraphicsImageRenderer(size: rect.size)
+        return renderer.image { _ in
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: 5)
+            UIColor(white: 0.03, alpha: 0.72).setFill()
+            path.fill()
+            (text as NSString).draw(at: CGPoint(x: 6, y: 3), withAttributes: attrs)
         }
     }
 

@@ -7,6 +7,19 @@ import kotlin.math.PI
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+/** A stop place from either provider. [id] is the provider's stop id, [parentId] its stable parent. */
+data class TransitStopPlace(
+    val provider: TransitProvider,
+    val id: String,
+    val parentId: String,
+    val name: String,
+    val location: LatLng,
+    val modes: List<String> = emptyList(),
+    val domain: String? = null,
+) {
+    val pinId: String get() = "transit-place:${provider.key}:$id"
+}
+
 /** One dated call along a transit leg. Times are epoch millis; scheduled and realtime stay separate. */
 data class TransitStop(
     val id: String?,
@@ -61,6 +74,10 @@ data class TransitLeg(
     var stopTimes: List<TransitStop> = emptyList(),
     /** "provider" shape, "stops" polyline, or the old honest "straight" fallback. */
     var shapeKind: String = "none",
+    /** Which source supplied this leg's trip id and times. */
+    var provider: TransitProvider = TransitProvider.TRANSITOUS,
+    /** Service date for the provider trip id (Oběhy requires it). */
+    var serviceDate: String? = null,
 ) {
     val vehicle: Vehicle get() = Vehicle.of(mode, routeType)
 
@@ -109,6 +126,12 @@ data class TransitTrip(
     val transfers: Int,
     val legs: List<TransitLeg>,
     val id: String = newId(),
+    /** True only when the provider returned the whole service, not just the selected section. */
+    val fullService: Boolean = false,
+    val provider: TransitProvider = TransitProvider.TRANSITOUS,
+    val serviceDate: String? = null,
+    /** Human note when the service is cancelled, short or lacks geometry; shown next to the trip. */
+    val note: String? = null,
 ) {
     val rides: List<TransitLeg> get() = legs.filter { !it.isWalk }
     val walkSeconds: Double get() = legs.filter { it.isWalk }.sumOf { it.durationSeconds }
@@ -167,7 +190,7 @@ object Transitous {
             root["itineraries"].asMaps()?.firstOrNull() != null -> root["itineraries"].asMaps()?.firstOrNull()
             else -> null
         } ?: return null
-        return itinerary(itinerary)
+        return itinerary(itinerary)?.copy(fullService = true, provider = TransitProvider.TRANSITOUS)
     }
 
     data class Departure(
@@ -182,11 +205,18 @@ object Transitous {
         val realtime: Boolean = false,
         val cancelled: Boolean = false,
         val platform: String? = null,
+        val provider: TransitProvider = TransitProvider.TRANSITOUS,
+        val serviceDate: String? = null,
     ) {
         val vehicle get() = TransitLeg.Vehicle.of(mode, routeType)
     }
 
-    data class Board(val stop: String, val departures: List<Departure>, val stopId: String? = null)
+    data class Board(
+        val stop: String,
+        val departures: List<Departure>,
+        val stopId: String? = null,
+        val provider: TransitProvider = TransitProvider.TRANSITOUS,
+    )
 
     /** The departure board for the stop nearest [point] (its parent station, so every platform is on one board). */
     suspend fun departures(point: LatLng, radius: Double = 150.0): Board? {
@@ -210,6 +240,32 @@ object Transitous {
         if (all.isEmpty()) return null
         val seen = HashSet<String>()
         return Board(first.name, all.sortedBy { it.time }.filter { seen.add("${it.line}|${it.headsign}|${it.time}") }, first.parent ?: first.id)
+    }
+
+    /** Stops in a viewport, with the provider stop/parent identity kept for a tap. */
+    suspend fun stops(south: Double, west: Double, north: Double, east: Double, limit: Int = 250): List<TransitStopPlace>? {
+        val r = Http.getOrNull("$base/api/v1/map/stops?min=${south.plain()},${west.plain()}&max=${north.plain()},${east.plain()}", headers, client) ?: return null
+        if (r.code != 200) return null
+        return parseStops(r.body).take(limit)
+    }
+
+    fun parseStops(data: ByteArray): List<TransitStopPlace> {
+        val list = Json.parse(data).asMaps() ?: return emptyList()
+        return list.mapNotNull { s ->
+            val id = (s["stopId"] as? String) ?: return@mapNotNull null
+            val lat = s["lat"].num() ?: return@mapNotNull null
+            val lon = s["lon"].num() ?: return@mapNotNull null
+            val name = s["name"] as? String ?: return@mapNotNull null
+            TransitStopPlace(
+                provider = TransitProvider.TRANSITOUS,
+                id = id,
+                parentId = (s["parentId"] as? String) ?: id,
+                name = name,
+                location = LatLng(lat, lon),
+                modes = (s["modes"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+                domain = s["vertexType"] as? String,
+            )
+        }
     }
 
     fun parseStopTimes(data: ByteArray, stopName: String = "", boardStopId: String? = null): List<Departure> {
@@ -248,8 +304,18 @@ object Transitous {
         }
     }
 
-    /** A stretch of metro or rail track with its lines' color, for the transit map layer. */
-    data class Line(val points: List<LatLng>, val color: Long, val metro: Boolean, val names: List<String>)
+    /**
+     * A stretch of a local transit line with its provider color. The experimental route feed
+     * carries rail, tram and bus geometry where the provider has it; [vehicle] keeps that scope
+     * explicit instead of presenting every mode as a metro line.
+     */
+    data class Line(
+        val points: List<LatLng>,
+        val color: Long,
+        val metro: Boolean,
+        val names: List<String>,
+        val vehicle: TransitLeg.Vehicle = if (metro) TransitLeg.Vehicle.TRAM else TransitLeg.Vehicle.TRAIN,
+    )
 
     /** How the last [lines] request went, for the build's log. */
     @Volatile var linesNote = ""
@@ -265,6 +331,19 @@ object Transitous {
         return parseLines(r.body)
     }
 
+    private val localModes = setOf(
+        "BUS", "TRAM", "TROLLEYBUS", "SUBWAY", "METRO",
+        "REGIONAL_RAIL", "NIGHT_RAIL", "LONG_DISTANCE", "HIGHSPEED_RAIL",
+    )
+
+    /** A shared polyline takes the most specific line's colour, not whichever bus came first. */
+    private fun routePriority(mode: String): Int = when (mode.uppercase()) {
+        "SUBWAY", "METRO" -> 0
+        "TRAM", "TROLLEYBUS" -> 1
+        "REGIONAL_RAIL", "NIGHT_RAIL", "LONG_DISTANCE", "HIGHSPEED_RAIL" -> 2
+        else -> 3
+    }
+
     fun parseLines(data: ByteArray): List<Line> {
         val root = Json.obj(data) ?: return emptyList()
         val routes = root["routes"].asMaps() ?: return emptyList()
@@ -272,18 +351,22 @@ object Transitous {
         val out = mutableListOf<Line>()
         for (p in polys) {
             val rs = (p["routeIndexes"].asList() ?: emptyList()).mapNotNull { it.int()?.let { i -> routes.getOrNull(i) } }
-            val rail = rs.filter { TransitLeg.Vehicle.of(it["mode"] as? String ?: "") in setOf(TransitLeg.Vehicle.METRO, TransitLeg.Vehicle.TRAM, TransitLeg.Vehicle.TRAIN) }
-            if (rail.isEmpty()) continue
+                .filter { (it["mode"] as? String)?.uppercase() in localModes }
+                .sortedBy { routePriority(it["mode"] as? String ?: "") }
+            if (rs.isEmpty()) continue
             val enc = p["polyline"].asMap() ?: continue
             val pts = enc["points"] as? String ?: continue
-            val color = rail.firstNotNullOfOrNull { hex(it["transitRoutes"].asMaps()?.firstOrNull()?.get("color")) }
-            val metro = rail.any { TransitLeg.Vehicle.of(it["mode"] as? String ?: "") != TransitLeg.Vehicle.TRAIN }
-            val names = rail.mapNotNull { it["transitRoutes"].asMaps()?.firstOrNull()?.get("shortName") as? String }
+            val vehicle = rs.map { TransitLeg.Vehicle.of(it["mode"] as? String ?: "") }
+                .firstOrNull { it != TransitLeg.Vehicle.OTHER } ?: continue
+            val color = rs.firstNotNullOfOrNull { hex(it["transitRoutes"].asMaps()?.firstOrNull()?.get("color")) }
+            val metro = rs.any { TransitLeg.Vehicle.of(it["mode"] as? String ?: "") in setOf(TransitLeg.Vehicle.METRO, TransitLeg.Vehicle.TRAM) }
+            val names = rs.mapNotNull { it["transitRoutes"].asMaps()?.firstOrNull()?.get("shortName") as? String }
             val precision = (enc["precision"].int() ?: 6).coerceIn(5, 7)
             val line = Geo.decodePolyline(pts, 10.0.pow(precision))
             if (line.size < 2) continue
-            if (!metro && Geo.length(line) / (line.size - 1) > 700) continue
-            out.add(Line(line, color ?: if (metro) 0x5F6368 else 0x8E8E93, metro, names.distinct().sorted()))
+            // A sparse long-distance rail segment can hide its own geometry; local lines stay legible.
+            if (vehicle == TransitLeg.Vehicle.TRAIN && Geo.length(line) / (line.size - 1) > 700) continue
+            out.add(Line(line, color ?: TransitStyle.fallbackColor(vehicle), metro, names.distinct().sorted(), vehicle))
         }
         return out
     }

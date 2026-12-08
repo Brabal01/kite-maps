@@ -875,7 +875,16 @@ class AppModel {
         edit { it.copy(trips = null, tripsError = null, trip = 0) }
         scope.launch {
             try {
-                val trips = Transitous.plan(from, to, d.transitTime, d.arriveBy)
+                val planned = Transitous.plan(from, to, d.transitTime, d.arriveBy)
+                // Oběhy has no public A→B planner. Keep Transitous's plan and enrich only legs
+                // whose exact MOTIS tripId resolves; a line name is never used as identity.
+                val useObehy = settings.transitSource == TransitProvider.OBEHY &&
+                    (Geo.inCzechia(from) || Geo.inCzechia(to))
+                val trips = if (useObehy && planned.isNotEmpty()) {
+                    try { Obehy.enrich(planned) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { planned }
+                } else planned
                 if (directions?.destination?.id != destId || transitRequest != req) return@launch
                 edit { it.copy(trips = trips, tripsError = if (trips.isEmpty()) "No transit trips found here." else null) }
             } catch (e: CancellationException) {
@@ -897,14 +906,24 @@ class AppModel {
         if (id.isEmpty() || nav != null || transitJourney != null) return
         val safeFallback = fallback?.takeIf { t -> t.serviceKey == id || t.rides.any { it.tripId == id } }
         val exactBoarding = boarding ?: boardingOf(safeFallback, id)
+        val provider = exactBoarding?.provider ?: safeFallback?.provider ?: TransitProvider.TRANSITOUS
+        val serviceDate = exactBoarding?.serviceDate ?: safeFallback?.serviceDate
         transitLineJob?.cancel()
-        transitLine = TransitLineState(id, safeFallback, mine = safeFallback, boarding = exactBoarding, loading = true, previousCamera = map?.cameraPosition)
+        transitLine = TransitLineState(
+            id, safeFallback, mine = safeFallback, boarding = exactBoarding, loading = true,
+            previousCamera = map?.cameraPosition, provider = provider, serviceDate = serviceDate,
+        )
         transitLineJob = scope.launch {
-            val full = runCatching { Transitous.trip(id) }.getOrNull()
+            val full = if (provider == TransitProvider.OBEHY && serviceDate.isNullOrEmpty()) null else runCatching {
+                if (provider == TransitProvider.OBEHY) Obehy.trip(id, serviceDate!!)
+                else Transitous.trip(id)
+            }.getOrNull()
             if (transitLine?.tripId != id) return@launch
             transitLine = transitLine?.copy(
                 trip = full ?: safeFallback,
                 loading = false,
+                provider = full?.provider ?: provider,
+                serviceDate = full?.serviceDate ?: serviceDate,
                 error = when {
                     full != null -> null
                     safeFallback != null -> "Full line unavailable. Showing your section."
@@ -931,11 +950,23 @@ class AppModel {
             stopName = ride.fromName,
             depart = ride.depart,
             serviceAt = trip?.depart,
+            provider = ride.provider,
+            serviceDate = ride.serviceDate ?: trip?.serviceDate,
         )
     }
 
     fun selectTransitStop(stop: TransitStop) {
         val state = transitLine ?: return
+        // Opened from a departure board: stops before boarding are context, not a valid alight choice.
+        if (state.mine == null && state.boarding != null && state.fullService) {
+            val all = state.shownTrip?.rides?.flatMap { it.stopTimes }.orEmpty()
+            val boardIndex = all.indexOfFirst {
+                (state.boarding.stopId != null && it.id == state.boarding.stopId) ||
+                    it.name == state.boarding.stopName
+            }
+            val stopIndex = all.indexOfFirst { (stop.id != null && it.id == stop.id) || it.sequence == stop.sequence && it.name == stop.name }
+            if (boardIndex >= 0 && stopIndex in 0 until boardIndex) return
+        }
         transitLine = state.copy(selectedStopId = stop.id)
         val lat = stop.lat ?: return
         val lng = stop.lng ?: return
@@ -967,6 +998,7 @@ class AppModel {
         val id = stop.id?.takeUnless { it.startsWith("fallback:") } ?: return
         val lat = stop.lat ?: return
         val lng = stop.lng ?: return
+        val provider = transitLine?.provider ?: TransitProvider.TRANSITOUS
         closeTransitLine()
         pendingPlanJob?.cancel()
         pendingPlanJob = null
@@ -976,16 +1008,46 @@ class AppModel {
         browseFollowing = false
         browseLook = MapLook.NORTH
         selected = Place(
-            id = "transit:$id",
+            id = "${provider.key}:$id",
             name = stop.name,
             location = LatLng(lat, lng),
-            source = "transitous",
+            source = provider.key,
             category = "transit",
             address = stop.platform?.let { "Platform $it" },
         )
         detent = SheetDetent.HALF
         map?.let { m ->
             MapCam.animate(m, CameraPosition.Builder(m.cameraPosition).target(LatLng(lat, lng))
+                .zoom(maxOf(m.cameraPosition.zoom, 16.0)).tilt(0.0).bearing(0.0).build(), ms = 400)
+        }
+        mapTick++
+    }
+
+    /** A provider stop pin opens the same compact place sheet as a searched stop, with its board. */
+    fun openTransitStopPlace(stop: TransitStopPlace) {
+        if (nav != null || transitJourney != null) return
+        closeTransitLine(restoreCamera = false)
+        pendingPlanJob?.cancel()
+        pendingPlanJob = null
+        pendingPlanIntent = null
+        directions = null
+        showSteps = false
+        browseFollowing = false
+        browseLook = MapLook.NORTH
+        selected = Place(
+            id = "${stop.provider.key}:${stop.id}",
+            name = stop.name,
+            location = stop.location,
+            source = stop.provider.key,
+            category = "transit",
+            address = listOfNotNull(
+                stop.provider.label,
+                stop.modes.joinToString(", ").takeIf { it.isNotEmpty() },
+            ).joinToString(" · "),
+        )
+        detent = SheetDetent.HALF
+        map?.let { m ->
+            MapCam.animate(m, CameraPosition.Builder(m.cameraPosition).target(stop.location)
                 .zoom(maxOf(m.cameraPosition.zoom, 16.0)).tilt(0.0).bearing(0.0).build(), ms = 400)
         }
         mapTick++
@@ -1929,8 +1991,11 @@ data class TransitLineState(
     val boarding: TransitBoarding? = null,
     /** Camera to return to when the non-modal detail panel closes. */
     val previousCamera: CameraPosition? = null,
+    val provider: TransitProvider = TransitProvider.TRANSITOUS,
+    val serviceDate: String? = null,
 ) {
     val shownTrip: TransitTrip? get() = if (showFull) trip ?: mine else mine ?: trip
+    val fullService: Boolean get() = trip?.fullService == true
 }
 
 /** Street View asked for from a place: where, and what to call it. */

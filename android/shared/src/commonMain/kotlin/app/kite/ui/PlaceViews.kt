@@ -307,11 +307,20 @@ fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String)
 /** Next departures at a stop from Transitous, refreshed every 30 seconds while it's open. */
 @Composable
 fun DepartureBoard(model: AppModel, place: Place) {
-    var board by remember(place.id) { mutableStateOf<Transitous.Board?>(null) }
-    var loaded by remember(place.id) { mutableStateOf(false) }
-    LaunchedEffect(place.id) {
+    val provider = when {
+        place.source == TransitProvider.OBEHY.key -> TransitProvider.OBEHY
+        else -> AppSettings.transitProviderAt(place.location)
+    }
+    var board by remember(place.id, provider) { mutableStateOf<Transitous.Board?>(null) }
+    var loaded by remember(place.id, provider) { mutableStateOf(false) }
+    LaunchedEffect(place.id, provider) {
         while (true) {
-            val b = runCatching { Transitous.departures(place.location) }.getOrNull()
+            val b = runCatching {
+                if (provider == TransitProvider.OBEHY) {
+                    val direct = place.id.removePrefix("${TransitProvider.OBEHY.key}:").takeIf { it != place.id }
+                    if (direct != null) Obehy.departuresForStop(direct) else Obehy.departures(place.location)
+                } else Transitous.departures(place.location)
+            }.getOrNull()
             if (b != null || !loaded) board = b
             loaded = true
             delay(30_000)
@@ -322,6 +331,9 @@ fun DepartureBoard(model: AppModel, place: Place) {
         val b = board
         when {
             b != null -> {
+                if (b.departures.isEmpty()) {
+                    Text("No departures from ${b.provider.label} at this stop right now.", fontSize = KType.subheadline, color = secondaryText)
+                }
                 for (d in b.departures.take(8)) Row(Modifier.fillMaxWidth().tap {
                     model.openTransitLine(
                         d.tripId,
@@ -335,23 +347,37 @@ fun DepartureBoard(model: AppModel, place: Place) {
                             stopName = place.name,
                             depart = d.time,
                             serviceAt = d.time,
+                            provider = d.provider,
+                            serviceDate = d.serviceDate,
                         ),
                     )
                 }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     LineChip(TransitLeg(isWalk = false, mode = d.mode, line = d.line, color = d.color, textColor = d.textColor))
-                    Text(d.headsign, fontSize = KType.subheadline, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(
+                        listOfNotNull(d.headsign, d.platform?.let { "Platform $it" }).joinToString(" · "),
+                        fontSize = KType.subheadline, color = primaryText, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(countdown(d.time), fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold,
-                            color = if (d.delayMinutes != null) Vela.open else primaryText)
-                        d.delayMinutes?.takeIf { it != 0 }?.let { late ->
-                            Text(if (late > 0) "$late min late" else "${-late} min early", fontSize = KType.caption2,
-                                color = if (late > 0) Vela.closed else Vela.open)
+                        if (d.cancelled) {
+                            Text("Cancelled", fontSize = KType.caption2, fontWeight = FontWeight.SemiBold, color = Vela.closed)
+                        } else {
+                            Text(countdown(d.time), fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold,
+                                color = if (d.delayMinutes != null) Vela.open else primaryText)
+                            d.delayMinutes?.takeIf { it != 0 }?.let { late ->
+                                Text(if (late > 0) "$late min late" else "${-late} min early", fontSize = KType.caption2,
+                                    color = if (late > 0) Vela.closed else Vela.open)
+                            }
                         }
                     }
                 }
-                Text("Live times in green · from Transitous", fontSize = KType.caption, color = secondaryText)
+                Text(
+                    (if (b.departures.any { it.realtime }) "Live times in green" else "Timetable") +
+                        " · from ${b.provider.label}",
+                    fontSize = KType.caption, color = secondaryText,
+                )
             }
-            loaded -> Text("No departures found here.", fontSize = KType.subheadline, color = secondaryText)
+            loaded -> Text("No departures from ${provider.label} at this stop right now.", fontSize = KType.subheadline, color = secondaryText)
             else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Text("Loading departures…", color = secondaryText)

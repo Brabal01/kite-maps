@@ -144,7 +144,7 @@ private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: Transit
                     )
                     if (firstRide != null) LineChip(firstRide)
                 }
-                val sub = firstRide?.let { "at ${it.fromName}" } ?: d.destination.name
+                val sub = firstRide?.let { "at ${it.fromName} · ${trip.provider.label}" } ?: d.destination.name
                 Text(sub, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (waitMins != null) {
@@ -538,7 +538,7 @@ fun TripHeader(model: AppModel) {
                     d.transit -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(d.pickedTrip?.let { Fmt.duration(it.durationSeconds) } ?: "Transit", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold,
                             color = Aurora.mint(dark))
-                        Text("Public transport · Transitous", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = secondaryText)
+                        Text("Public transport · Transitous plan", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = secondaryText)
                     }
                     r != null -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(Fmt.duration(r.durationSeconds), fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(r, dark),
@@ -828,7 +828,8 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
                 Text("Steps", fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.padding(top = 6.dp))
                 TransitSteps(model, t)
             }
-            Text("Timetables from Transitous", fontSize = KType.caption, color = secondaryText, modifier = Modifier.padding(top = 4.dp))
+            val sources = state.trips.map { it.provider.label }.distinct().joinToString(" + ")
+            Text("Timetables from ${sources.ifEmpty { "Transitous" }}", fontSize = KType.caption, color = secondaryText, modifier = Modifier.padding(top = 4.dp))
         }
         trips == null -> Row(Modifier.padding(vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Text("Finding transit…", color = secondaryText)
@@ -860,6 +861,8 @@ fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean =
             Text("${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}", fontSize = KType.caption, color = secondaryText)
             if (trip.realtime) Text("Live", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Vela.open)
             else Text("Timetable", fontSize = KType.caption2, color = secondaryText)
+            Text("· ${trip.provider.label}", fontSize = KType.caption2, color = secondaryText)
+            trip.note?.let { Text("· $it", fontSize = KType.caption2, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         // Wraps onto more lines for trips with many changes, like Google Maps does.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -921,7 +924,10 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
     val boardIndex = if (state.boarding == null) -1 else allStops.indexOfFirst {
         (state.boarding.stopId != null && it.id == state.boarding.stopId) || it.name == state.boarding.stopName
     }
-    val stops = if (state.boarding != null && state.mine == null && boardIndex >= 0) allStops.drop(boardIndex + 1) else allStops
+    // A full service is shown from its first to its last call, even when opened from a board.
+    // Only a provider that really returned the selected section is trimmed to that section.
+    val stops = if (state.boarding != null && state.mine == null && !state.fullService && boardIndex >= 0)
+        allStops.drop(boardIndex + 1) else allStops
     BoxWithConstraints(Modifier.fillMaxSize()) {
         androidx.compose.ui.backhandler.BackHandler { model.closeTransitLine() }
         val density = LocalDensity.current
@@ -1039,7 +1045,12 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     }
                     model.transitStartError?.let { Text(it, fontSize = KType.caption, color = Vela.closed) }
                     state.error?.let { Text(it, fontSize = KType.caption, color = secondaryText) }
-                    if (state.mine != null && state.trip != null && state.mine?.serviceKey != state.trip?.serviceKey) {
+                    trip?.note?.let { Text(it, fontSize = KType.caption, color = if (trip.cancelled) Vela.closed else secondaryText) }
+                    if (!state.loading && state.trip != null && !state.fullService) {
+                        Text("The provider returned only the selected section; Kite does not label it as the whole service.",
+                            fontSize = KType.caption2, color = secondaryText)
+                    }
+                    if (state.mine != null && state.trip != null && state.mine?.serviceKey != state.trip?.serviceKey && state.fullService) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(true to "Whole service", false to "My section").forEach { (full, label) ->
                                 val active = state.showFull == full
@@ -1061,7 +1072,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     }
                     when (ride?.shapeKind) {
                         "stops" -> Text("Approximate stop-to-stop geometry · the provider has no shape for this trip.", fontSize = KType.caption2, color = secondaryText)
-                        "straight" -> Text("No map connector · only two endpoints are known, so no line is invented.", fontSize = KType.caption2, color = secondaryText)
+                        "straight", "none" -> Text("No map connector · the provider sent no usable shape, so no line is invented.", fontSize = KType.caption2, color = secondaryText)
                     }
                     if (stops.isNotEmpty()) {
                         LazyColumn(
@@ -1071,19 +1082,26 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                         ) {
                             items(stops, key = { "${it.id ?: it.name}:${it.sequence}" }) { stop ->
                                 val selected = stop.id != null && stop.id == state.selectedStopId
+                                val stopIndex = allStops.indexOf(stop)
+                                val beforeBoard = state.boarding != null && state.mine == null && boardIndex >= 0 && stopIndex < boardIndex
+                                val boardHere = state.boarding != null && state.mine == null && stopIndex == boardIndex
                                 Row(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                         .background(if (selected) Aurora.accent(dark).copy(alpha = 0.13f) else Color.Transparent)
-                                        .tap { model.selectTransitStop(stop) }
+                                        .tap { if (!beforeBoard) model.selectTransitStop(stop) }
                                         .padding(horizontal = 10.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (selected) Aurora.accent(dark) else Aurora.mint(dark)))
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (selected) Aurora.accent(dark) else if (beforeBoard) secondaryText.copy(alpha = 0.35f) else Aurora.mint(dark)))
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(stop.name, fontSize = KType.subheadline, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        val sub = listOfNotNull(stop.platform?.let { "Platform $it" }, stop.scheduled?.let { "Scheduled ${Fmt.time(it)}" }).joinToString(" · ")
+                                            color = if (beforeBoard) secondaryText else primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val sub = listOfNotNull(
+                                            if (boardHere) "Board here" else null,
+                                            stop.platform?.let { "Platform $it" },
+                                            stop.scheduled?.let { "Scheduled ${Fmt.time(it)}" },
+                                        ).joinToString(" · ")
                                         if (sub.isNotEmpty()) Text(sub, fontSize = KType.caption2, color = secondaryText, maxLines = 1)
                                     }
                                     stop.at?.let { at ->
@@ -1112,9 +1130,11 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                         }
                     }
                     val footer = when {
-                        !state.showFull && state.mine != null -> "Your trip section · timetable provider"
-                        state.trip != null && state.error == null -> "Transitous · full service from the provider"
-                        state.mine != null -> "Your trip section · full service unavailable"
+                        !state.showFull && state.mine != null -> "Your trip section · ${state.provider.label}"
+                        state.trip != null && state.error == null && state.fullService ->
+                            "${state.provider.label} · whole service from the provider"
+                        state.trip != null && state.error == null -> "${state.provider.label} · selected section only"
+                        state.mine != null -> "Your trip section · full service unavailable (${state.provider.label})"
                         else -> "Provider detail unavailable · only your section is shown"
                     }
                     Text(footer, fontSize = KType.caption2, color = secondaryText)

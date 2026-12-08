@@ -69,6 +69,9 @@ class KiteMap(private val model: AppModel) {
     private var lastRoadNameKey = ""
     private var styledDriving: Boolean? = null
     private var lastCameraKey = ""
+    private var lastTransitLineKey = ""
+    private var lastTransitStopKey = ""
+    private var lastTransitVehicleKey = ""
     private var lastSignalsKey = ""
     private var lastMeasureKey = ""
     private val cameras = mutableMapOf<Long, RoadCamera>()
@@ -92,6 +95,27 @@ class KiteMap(private val model: AppModel) {
     private val surveillanceCells = mutableSetOf<String>()
     private val surveillance = mutableMapOf<Long, SurveillanceCamera>()
     private var railFetch: Job? = null
+    private var railRetryAt = 0L
+    /** Shared transit geometry for MapLibre and the Apple overlay snapshot. */
+    var transitLines by mutableStateOf<List<Transitous.Line>>(emptyList()); private set
+    var transitLinesVersion by mutableIntStateOf(0); private set
+    private var transitStopFetch: Job? = null
+    private val transitStopGate = TransitResponseGate()
+    private var transitStopRetryAt = 0L
+    private var transitStopBox: Box? = null
+    private var transitStopAt = 0L
+    private var transitStopProvider: TransitProvider? = null
+    var transitStops by mutableStateOf<List<TransitStopPlace>>(emptyList()); private set
+    var transitStopsVersion by mutableIntStateOf(0); private set
+    /** VoiceOver/tap detail: the origin is always the provider named on the pin. */
+    var transitVehicleNote by mutableStateOf<String?>(null); private set
+    private var transitVehicleProblem: String? = null
+    var transitVehicles by mutableStateOf<List<TransitVehicle>>(emptyList()); private set
+    private var transitVehicleFetch: Job? = null
+    private val transitVehicleGate = TransitResponseGate()
+    private var transitVehicleRetryAt = 0L
+    private var transitVehicleTick: Job? = null
+    var transitVehicleVersion by mutableIntStateOf(0); private set
     private var wazeAlerts: List<WazeAlert> = emptyList()
     /** Screenshot runs only: made-up reports stay put instead of being replaced by live ones. */
     private var fakeWaze = false
@@ -193,12 +217,14 @@ class KiteMap(private val model: AppModel) {
         LocationService.last?.let { pushFix(it) }
         render()
         loadCameras(m); loadWazeCameras(m); loadWaze(m); loadLiveCams(m)
+        loadRail(m); loadTransitStops(m); loadTransitVehicles(m)
     }
 
     /** The camera stopped moving: fetch what the new view needs and redraw. */
     fun cameraIdle() {
         val m = map ?: return
-        loadCameras(m); loadWazeCameras(m); loadSurveillance(m); loadWaze(m); loadLiveCams(m); render(); loadRail(m); noteHeading(m)
+        loadCameras(m); loadWazeCameras(m); loadSurveillance(m); loadWaze(m); loadLiveCams(m)
+        render(); loadRail(m); loadTransitStops(m); loadTransitVehicles(m); noteHeading(m)
     }
 
     fun cameraMoved() { map?.let { noteHeading(it) } }
@@ -389,9 +415,52 @@ class KiteMap(private val model: AppModel) {
         }
 
         src("vela-rail")
+        // The context network stays under the selected trip/route; the active line remains on top.
+        fun insertBelowRoute(l: Layer) {
+            val before = style.layers.firstOrNull { it.id == "vela-route-alt-edge" }?.id
+            if (before != null) style.addLayerBelow(l, before) else insert(l)
+        }
         val railCase = line("vela-rail-case", "vela-rail", if (dark) c(0x000000, 0.9f) else c(0xFFFFFF, 0.9f), 5.5f)
         val rail = line("vela-rail", "vela-rail", Color.GRAY, 3.2f).withProperties(lineColor(toColor(get("color"))))
-        for (l in listOf(railCase, rail)) { l.minZoom = 10f; l.setProperties(visibility(Property.NONE)); insert(l) }
+        for (l in listOf(railCase, rail)) { l.minZoom = 10f; l.setProperties(visibility(Property.NONE)); insertBelowRoute(l) }
+        val railLabels = SymbolLayer("vela-rail-labels", "vela-rail").withProperties(
+            symbolPlacement(Property.SYMBOL_PLACEMENT_LINE_CENTER), textField(get("label")),
+            textFont(arrayOf("Noto Sans Bold")), textSize(interpolate(linear(), zoom(), stop(13.5, 10f), stop(16, 12f))),
+            textColor(c(0xFFFFFF)), textHaloColor(c(0x0F172A)), textHaloWidth(1.5f),
+            textOptional(true), textAllowOverlap(true), textIgnorePlacement(true),
+        ).apply {
+            minZoom = 13.5f
+            setProperties(visibility(Property.NONE))
+        }
+        insertBelowRoute(railLabels)
+
+        src("vela-transit-stops")
+        style.addLayer(SymbolLayer("vela-transit-stops", "vela-transit-stops").withProperties(
+            iconImage("transit-stop"), iconAllowOverlap(true), iconSize(interpolate(linear(), zoom(), stop(14, 0.7f), stop(17, 1.0f))),
+            textField(get("label")), textFont(arrayOf("Noto Sans Bold")), textSize(11f),
+            textAnchor(Property.TEXT_ANCHOR_TOP), textOffset(arrayOf(0f, 0.8f)), textOptional(true),
+            textColor(c(0xFFFFFF)), textHaloColor(c(0x0F172A)), textHaloWidth(1.5f),
+            textAllowOverlap(true), textIgnorePlacement(true),
+        ).apply { minZoom = 14f })
+        src("vela-transit-vehicles")
+        style.addLayer(CircleLayer("vela-transit-vehicles", "vela-transit-vehicles").withProperties(
+            circleRadius(interpolate(linear(), zoom(), stop(10, 3.5f), stop(14, 5f), stop(17, 7f))),
+            circleColor(c(0x0284C7)),
+            circleOpacity(0.92f),
+            circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(1.5f),
+        ).apply {
+            minZoom = 10f
+            setFilter(eq(get("stale"), literal(0)))
+        })
+        style.addLayer(CircleLayer("vela-transit-vehicles-stale", "vela-transit-vehicles").withProperties(
+            circleRadius(interpolate(linear(), zoom(), stop(10, 3.5f), stop(14, 5f), stop(17, 7f))),
+            circleColor(c(0x94A3B8)),
+            circleOpacity(0.55f),
+            circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(1.2f),
+        ).apply {
+            minZoom = 10f
+            setFilter(eq(get("stale"), literal(1)))
+        })
 
         src("vela-signals")
         // Rail symbols sit below road signals, so a level crossing never covers a traffic light.
@@ -598,7 +667,11 @@ class KiteMap(private val model: AppModel) {
         surveillanceWasOn = s.surveillanceCameras
         visible(style, "vela-sat", s.satellite)
         visible(style, "vela-terrain", s.terrain && !s.satellite)
-        for (id in listOf("vela-rail", "vela-rail-case")) visible(style, id, s.transitLines && !navigating)
+        val transitContext = !navigating || model.transitJourney != null
+        for (id in listOf("vela-rail", "vela-rail-case", "vela-rail-labels")) visible(style, id, s.transitLines && transitContext)
+        visible(style, "vela-transit-stops", s.transitStops && transitContext)
+        visible(style, "vela-transit-vehicles", s.transitVehicles && transitContext)
+        visible(style, "vela-transit-vehicles-stale", s.transitVehicles && transitContext)
         if (styledDriving != driving) {
             MapStyler.drive(style, driving)
             styledDriving = driving
@@ -611,13 +684,18 @@ class KiteMap(private val model: AppModel) {
         renderPuck(style)
         renderCameras(style)
         renderLiveCams(m, style)
+        renderTransitLines(style)
+        renderTransitStops(style)
+        renderTransitVehicles(style)
         renderSignals(style)
         renderMeasure(style)
         renderRoadName(style)
         renderWaze(style)
         updateHeat()
         renderMine(style)
-        if (s.transitLines) loadRail(m)
+        loadRail(m)
+        loadTransitStops(m)
+        loadTransitVehicles(m)
     }
 
     /**
@@ -765,6 +843,52 @@ class KiteMap(private val model: AppModel) {
         ) else listOf(point(first!!, mapOf("end" to "a"))))
     }
 
+    private fun renderTransitLines(style: Style) {
+        val key = "${model.settings.transitLines}:${transitLinesVersion}:${transitLines.size}"
+        if (key == lastTransitLineKey) return
+        lastTransitLineKey = key
+        val labelled = mutableSetOf<String>()
+        setShape(style, "vela-rail", transitLines.map { l ->
+            val name = l.names.firstOrNull()?.takeIf { it.isNotBlank() }
+            val label = if (name != null && labelled.size < 80 && labelled.add(name)) name else ""
+            polyline(l.points, mapOf(
+                "color" to hex(TransitStyle.baseColor(l.color, l.vehicle)),
+                "label" to label,
+            ))
+        })
+    }
+
+    private fun renderTransitStops(style: Style) {
+        val s = model.settings
+        val zoom = map?.cameraPosition?.zoom ?: 0.0
+        // One pin per provider parent, nearest first, capped so a city stays readable. The child
+        // stop id is still carried in the pin identity so the board opens the same stop.
+        val shown = visibleTransitStops()
+        val key = "${s.transitStops}:${transitStopsVersion}:${shown.size}:${if (zoom >= 15.5) 1 else 0}"
+        if (key == lastTransitStopKey) return
+        lastTransitStopKey = key
+        setShape(style, "vela-transit-stops", shown.map { stop ->
+            point(stop.location, mapOf(
+                "id" to stop.pinId,
+                "label" to if (zoom >= 15.5) stop.name else "",
+            ))
+        })
+    }
+
+    private fun renderTransitVehicles(style: Style) {
+        val s = model.settings
+        val key = "${s.transitVehicles}:${transitVehicleVersion}:${transitVehicles.size}"
+        if (key == lastTransitVehicleKey) return
+        lastTransitVehicleKey = key
+        setShape(style, "vela-transit-vehicles", transitVehicles.map { v ->
+            point(v.location, mapOf(
+                "id" to "transit-vehicle:${v.provider.key}:${v.id}",
+                "stale" to if (v.stale) 1 else 0,
+                "bearing" to v.bearing,
+            ))
+        })
+    }
+
     private fun renderSignals(style: Style) {
         val m = map
         val zoom = m?.cameraPosition?.zoom ?: 0.0
@@ -894,22 +1018,227 @@ class KiteMap(private val model: AppModel) {
 
     /** Transit lines for the view and a margin around it, when the layer is on. */
     fun loadRail(m: MapHandle) {
-        if (!model.settings.transitLines || m.cameraPosition.zoom < 10 || railFetch != null || model.nav != null) return
+        val s = model.settings
+        val active = s.transitLines && m.cameraPosition.zoom >= 10 &&
+            (model.nav == null || model.transitJourney != null)
+        if (!active) {
+            railBox = null
+            if (transitLines.isNotEmpty()) {
+                transitLines = emptyList(); transitLinesVersion++; render()
+            }
+            return
+        }
+        if (railFetch != null || now() < railRetryAt) return
         val b = m.visibleBounds ?: return
         val z = m.cameraPosition.zoom.toInt()
-        railBox?.let { r -> if (b.latitudeSouth >= r.s && b.longitudeWest >= r.w && b.latitudeNorth <= r.n && b.longitudeEast <= r.e && abs(z - r.z) <= 2) return }
+        railBox?.let { r ->
+            if (b.latitudeSouth >= r.s && b.longitudeWest >= r.w && b.latitudeNorth <= r.n &&
+                b.longitudeEast <= r.e && abs(z - r.z) <= 2) return
+        }
         val dLat = (b.latitudeNorth - b.latitudeSouth) * 0.5; val dLng = (b.longitudeEast - b.longitudeWest) * 0.5
         val box = RailBox(b.latitudeSouth - dLat, b.longitudeWest - dLng, b.latitudeNorth + dLat, b.longitudeEast + dLng, z)
         railFetch = scope.launch {
             val lines = runCatching { Transitous.lines(box.s, box.w, box.n, box.e, min(z, 14)) }.getOrNull()
             klog("KiteTrace", "transit lines: ${lines?.size ?: "failed"} at zoom $z (${Transitous.linesNote})")
             railFetch = null
-            if (lines != null) {
-                railBox = box
-                style?.let { setShape(it, "vela-rail", lines.map { l -> polyline(l.points, mapOf("color" to hex(l.color))) }) }
-                loadRail(m)
+            if (lines == null) {
+                railRetryAt = now() + 60_000
+                return@launch
+            }
+            railBox = box
+            transitLines = lines
+            transitLinesVersion++
+            render()
+            // The feed may answer the box in more than one piece; keep filling the view.
+            loadRail(m)
+        }
+    }
+
+    fun transitLineItems(): List<Transitous.Line> = transitLines
+
+    /**
+     * Stops in the current viewport. Only the provider selected for Czechia and only at a city
+     * zoom; a failed answer keeps the previous pins instead of clearing them.
+     */
+    fun loadTransitStops(m: MapHandle) {
+        val s = model.settings
+        val active = s.transitStops && m.cameraPosition.zoom >= 14 && model.nav == null
+        if (!active) {
+            transitStopGate.invalidate()
+            transitStopBox = null
+            if (transitStops.isNotEmpty()) {
+                transitStops = emptyList(); transitStopsVersion++; render()
+            }
+            return
+        }
+        if (transitStopFetch != null || now() < transitStopRetryAt) return
+        val b = m.visibleBounds ?: return
+        val provider = s.transitProviderAt(m.cameraPosition.target)
+        if (transitStopProvider != null && transitStopProvider != provider) {
+            transitStopGate.invalidate()
+            transitStops = emptyList(); transitStopsVersion++
+            transitStopBox = null
+            transitStopRetryAt = 0
+        }
+        val dLat = (b.latitudeNorth - b.latitudeSouth) * 0.25; val dLng = (b.longitudeEast - b.longitudeWest) * 0.25
+        val box = Box(b.latitudeSouth - dLat, b.longitudeWest - dLng, b.latitudeNorth + dLat, b.longitudeEast + dLng)
+        transitStopBox?.let { r ->
+            if (provider == transitStopProvider && b.latitudeSouth >= r.s && b.longitudeWest >= r.w &&
+                b.latitudeNorth <= r.n && b.longitudeEast <= r.e && now() - transitStopAt < 60_000) return
+        }
+        transitStopProvider = provider
+        val request = transitStopGate.begin()
+        transitStopFetch = scope.launch {
+            val found = runCatching {
+                if (provider == TransitProvider.OBEHY) Obehy.stops(box.s, box.w, box.n, box.e)
+                else Transitous.stops(box.s, box.w, box.n, box.e)
+            }.getOrNull()
+            transitStopFetch = null
+            if (!transitStopGate.accepts(request) || provider != model.settings.transitProviderAt(m.cameraPosition.target)) return@launch
+            if (found == null) {
+                transitStopRetryAt = now() + 30_000
+                return@launch
+            }
+            transitStops = found.distinctBy { "${it.provider.key}:${it.id}" }
+            transitStopBox = box
+            transitStopAt = now()
+            transitStopsVersion++
+            render()
+            loadTransitStops(m)
+        }
+    }
+
+    fun transitStopItems(): List<TransitStopPlace> = visibleTransitStops()
+
+    /** One pin per provider parent, nearest first, capped so a city stays readable. */
+    fun visibleTransitStops(limit: Int = 120): List<TransitStopPlace> {
+        val center = model.map?.cameraPosition?.target
+        return transitStops
+            .groupBy { "${it.provider.key}:${it.parentId}" }
+            .values.mapNotNull { group ->
+                group.minByOrNull { it.location.distanceTo(center ?: it.location) }
+            }
+            .sortedBy { it.location.distanceTo(center ?: it.location) }
+            .take(limit)
+    }
+
+    fun transitStopByPin(pinId: String): TransitStopPlace? =
+        transitStops.firstOrNull { it.pinId == pinId }
+
+    /**
+     * Live vehicles from Oběhy. Transitous's public API has no live vehicle feed, so the layer
+     * does nothing (and says why) under that source. Only aligned cells are requested; stale
+     * positions are aged out locally without another download.
+     */
+    fun loadTransitVehicles(m: MapHandle) {
+        val s = model.settings
+        val zoom = m.cameraPosition.zoom
+        val provider = s.transitProviderAt(m.cameraPosition.target)
+        val active = s.transitVehicles && zoom >= 10 && provider == TransitProvider.OBEHY &&
+            (model.nav == null || model.transitJourney != null)
+        if (!active) {
+            transitVehicleGate.invalidate()
+            transitVehicleTick?.cancel(); transitVehicleTick = null
+            transitVehicleProblem = null
+            if (transitVehicles.isNotEmpty()) {
+                transitVehicles = emptyList(); transitVehicleVersion++
+                render()
+            }
+            transitVehicleNote = when {
+                !s.transitVehicles -> null
+                s.transitSource != TransitProvider.OBEHY -> "Live transit vehicles need Oběhy in Czechia."
+                model.map?.cameraPosition?.zoom?.let { it < 10 } == true -> "Zoom in to see live transit vehicles."
+                model.nav != null && model.transitJourney == null -> "Live vehicles are hidden during driving guidance."
+                else -> "Outside Oběhy's Czech coverage; no live vehicle source is available here."
+            }
+            return
+        }
+        val b = m.visibleBounds ?: return
+        val size = Obehy.cellSizeForZoom(zoom)
+        val cells = Obehy.cellsForViewport(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, size)
+        if (cells.isEmpty()) {
+            transitVehicleGate.invalidate()
+            if (transitVehicles.isNotEmpty()) {
+                transitVehicles = emptyList(); transitVehicleVersion++; render()
+            }
+            transitVehicleNote = "Zoom in for one aligned live-vehicle cell."
+            return
+        }
+        if (transitVehicleTick == null) {
+            transitVehicleTick = scope.launch {
+                while (true) {
+                    delay(30_000)
+                    if (!model.settings.transitVehicles || model.map == null ||
+                        model.map?.cameraPosition?.zoom?.let { it < 10 } == true) break
+                    refreshTransitVehicles()
+                }
             }
         }
+        val due = ObehyVehicleStore.shared.due(cells.map { it.key })
+        if (due.isEmpty()) {
+            refreshTransitVehicles()
+            return
+        }
+        if (transitVehicleFetch != null || now() < transitVehicleRetryAt) return
+        val request = transitVehicleGate.begin()
+        transitVehicleFetch = scope.launch {
+            var failure: Obehy.VehiclesAnswer? = null
+            for (cell in cells) {
+                if (cell.key !in due) continue
+                val answer = Obehy.vehicles(cell)
+                if (!transitVehicleGate.accepts(request)) { transitVehicleFetch = null; return@launch }
+                if (!answer.valid) { failure = answer; break }
+                transitVehicleProblem = null
+                ObehyVehicleStore.shared.put(cell.key, answer.vehicles)
+            }
+            transitVehicleFetch = null
+            if (!transitVehicleGate.accepts(request)) return@launch
+            if (failure != null) {
+                transitVehicleRetryAt = now() + if (failure.code == 429) 60_000 else 30_000
+                refreshTransitVehicles()
+                val lastKnown = transitVehicles.isNotEmpty()
+                transitVehicleProblem = when (failure.code) {
+                    429 -> "Live vehicles are rate limited." + if (lastKnown) " Showing the last known positions." else ""
+                    422 -> "Live-vehicle cell was rejected; zoom in or pan."
+                    else -> "Live vehicles are unavailable." + if (lastKnown) " Showing the last known positions." else ""
+                }
+                transitVehicleNote = transitVehicleProblem
+            } else refreshTransitVehicles()
+        }
+    }
+
+    private fun refreshTransitVehicles() {
+        val snapshot = ObehyVehicleStore.shared.snapshot()
+        if (snapshot != transitVehicles) {
+            transitVehicles = snapshot
+            transitVehicleVersion++
+            render()
+        }
+        val fresh = snapshot.count { it.fresh }
+        val stale = snapshot.count { it.stale }
+        transitVehicleNote = transitVehicleProblem ?: when {
+            fresh > 0 && stale > 0 -> "Live from Oběhy · $fresh fresh, $stale stale"
+            fresh > 0 -> "Live from Oběhy · $fresh vehicle${if (fresh == 1) "" else "s"}"
+            stale > 0 -> "No fresh position now · $stale stale from Oběhy"
+            else -> "In this viewport no live vehicles are reported right now."
+        }
+    }
+
+    fun transitVehicleItems(): List<TransitVehicle> = transitVehicles
+
+    fun transitVehicleByPin(pinId: String): TransitVehicle? =
+        transitVehicles.firstOrNull { "transit-vehicle:${it.provider.key}:${it.id}" == pinId }
+
+    fun transitVehicleNotice(v: TransitVehicle): String {
+        val age = v.positionAt?.let { ((nowMillis() - it) / 1000).coerceAtLeast(0) }
+        val line = v.line.ifEmpty { v.mode }
+        return listOfNotNull(
+            "$line → ${v.headsign ?: "transit"}",
+            if (v.fresh) "Live from Oběhy" else "Stale from Oběhy",
+            age?.let { "${it}s ago" },
+            v.delayMinutes?.takeIf { it != 0 }?.let { if (it > 0) "$it min late" else "${-it} min early" },
+            v.state.takeIf { it.isNotEmpty() },
+        ).joinToString(" · ")
     }
 
     private fun cells(m: MapHandle, done: Set<String>): List<Pair<Int, Int>>? {
@@ -1253,6 +1582,16 @@ class KiteMap(private val model: AppModel) {
 
     private suspend fun tapped(m: MapHandle, at: LatLng): Boolean {
         val box = box(m, at) ?: return false
+        m.at(box, "vela-transit-vehicles", "vela-transit-vehicles-stale").firstOrNull()?.let { f ->
+            str(f, "id")?.let { id -> transitVehicleByPin(id) }?.let { v ->
+                haptic(); model.notice = transitVehicleNotice(v); return true
+            }
+        }
+        m.at(box, "vela-transit-stops").firstOrNull()?.let { f ->
+            str(f, "id")?.let { id -> transitStopByPin(id) }?.let { stop ->
+                haptic(); model.openTransitStopPlace(stop); return true
+            }
+        }
         // A mapped signal is its own small target. Its title and source are shown on tap; the
         // symbol never claims a live light aspect or a lowered barrier.
         m.at(box, "vela-signals", "vela-rail-signals").firstOrNull()?.let { f ->

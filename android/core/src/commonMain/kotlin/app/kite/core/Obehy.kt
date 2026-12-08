@@ -1,0 +1,568 @@
+package app.kite.core
+
+import kotlin.concurrent.Volatile
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+/** Which provider supplied a stop, trip or live position. Saved in the model, never guessed in UI. */
+enum class TransitProvider(val key: String, val label: String) {
+    TRANSITOUS("transitous", "Transitous"),
+    OBEHY("obehy", "Oběhy"),
+}
+
+/**
+ * A live vehicle reported by Oběhy. [fresh] and [stale] are decided by the cache clock, not by a
+ * timetable estimate: an old position never becomes a "live vehicle" merely because it is late.
+ */
+data class TransitVehicle(
+    val provider: TransitProvider,
+    val id: String,
+    val line: String,
+    val mode: String,
+    val color: Long?,
+    val textColor: Long?,
+    val headsign: String?,
+    val location: LatLng,
+    val bearing: Double?,
+    val tripId: String?,
+    val serviceDate: String?,
+    val positionAt: Long?,
+    val lastSeen: Long?,
+    val state: String,
+    val punctuality: String?,
+    val delayMinutes: Int?,
+    val fresh: Boolean = false,
+    val stale: Boolean = false,
+) {
+    val sourceLabel: String get() = provider.label
+    val isLive: Boolean get() = fresh && !stale
+}
+
+/**
+ * Public Oběhy API v1 (Czech public transport). The OpenAPI is at
+ * https://obehy.cz/api/v1/openapi.json; this client uses only documented endpoints.
+ */
+object Obehy {
+    const val base = "https://obehy.cz/api/v1"
+    private const val UA = "Kite-Maps-iOS (https://github.com/Brabal01/kite-maps)"
+    private val client = Http.client(25)
+    private val headers = mapOf("User-Agent" to UA)
+    private val jsonHeaders = headers + ("Content-Type" to "application/json")
+
+    data class Status(val releaseId: String, val generatedAt: Long?, val realtimeSources: Int)
+
+    data class VehiclesAnswer(
+        val vehicles: List<TransitVehicle>,
+        /** 0 means the network failed; 200 is a valid answer, possibly empty. */
+        val code: Int,
+        val error: String? = null,
+    ) {
+        val valid: Boolean get() = code == 200 && error == null
+        val empty: Boolean get() = valid && vehicles.isEmpty()
+    }
+
+    /** A grid cell accepted by `/vehicles`: one aligned 1°, ½° or ¼° square. */
+    data class VehicleCell(val size: Double, val west: Double, val south: Double, val east: Double, val north: Double) {
+        val key: String get() = "obehy:${fmt("%.2f", size)}:${fmt("%.3f", west)},${fmt("%.3f", south)}"
+        val bbox: String get() = "${plain(west)},${plain(south)},${plain(east)},${plain(north)}"
+    }
+
+    suspend fun status(): Status? {
+        val r = Http.getOrNull("$base/status", headers, client) ?: return null
+        if (r.code != 200) return null
+        return parseStatus(r.body)
+    }
+
+    fun parseStatus(data: ByteArray): Status? {
+        val root = Json.obj(data) ?: return null
+        return Status(
+            releaseId = root["release_id"] as? String ?: "",
+            generatedAt = Transitous.date(root["generated_at"]),
+            realtimeSources = root["realtime"].asList()?.size ?: 0,
+        )
+    }
+
+    suspend fun stops(south: Double, west: Double, north: Double, east: Double, limit: Int = 250): List<TransitStopPlace>? {
+        val bbox = plain(west) + "," + plain(south) + "," + plain(east) + "," + plain(north)
+        val r = Http.getOrNull("$base/stops?bbox=$bbox&limit=$limit", headers, client) ?: return null
+        if (r.code != 200) return null
+        return parseStops(r.body).take(limit)
+    }
+
+    fun parseStops(data: ByteArray): List<TransitStopPlace> {
+        val root = Json.obj(data) ?: return emptyList()
+        val list = root["stops"].asMaps() ?: return emptyList()
+        return list.mapNotNull { s ->
+            val id = s["location_id"] as? String ?: return@mapNotNull null
+            val lat = s["latitude"].num() ?: return@mapNotNull null
+            val lon = s["longitude"].num() ?: return@mapNotNull null
+            val name = s["name"] as? String ?: return@mapNotNull null
+            val group = s["group"].asMaps()?.firstOrNull()?.get("location_id") as? String
+            TransitStopPlace(
+                provider = TransitProvider.OBEHY,
+                id = id,
+                parentId = group ?: id,
+                name = name,
+                location = LatLng(lat, lon),
+                modes = (s["modes"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+                domain = s["domain"] as? String,
+            )
+        }
+    }
+
+    suspend fun departuresForStop(locationId: String, limit: Int = 30): Transitous.Board? {
+        val r = Http.getOrNull("$base/stop-places/${urlEnc(locationId)}/departures?limit=$limit", headers, client) ?: return null
+        if (r.code != 200) return null
+        return parseDepartures(r.body)
+    }
+
+    /** The nearest stop place around [point], then its board. */
+    suspend fun departures(point: LatLng, radius: Double = 250.0, limit: Int = 30): Transitous.Board? {
+        val r = Http.getOrNull("$base/stops?near=${plain(point.lat)},${plain(point.lng)}&radius=${radius.roundToInt()}&limit=5", headers, client) ?: return null
+        if (r.code != 200) return null
+        val first = parseStops(r.body).firstOrNull() ?: return null
+        return departuresForStop(first.id, limit)
+    }
+
+    fun parseDepartures(data: ByteArray): Transitous.Board? {
+        val root = Json.obj(data) ?: return null
+        val stop = root["stop"].asMap() ?: return null
+        val stopName = stop["name"] as? String ?: ""
+        val stopId = stop["location_id"] as? String
+        val list = root["departures"].asMaps() ?: return null
+        val rows = list.mapNotNull { d ->
+            val tripId = d["trip_id"] as? String ?: return@mapNotNull null
+            val line = d["line"].asMap() ?: return@mapNotNull null
+            val scheduled = Transitous.date(d["scheduled"]) ?: return@mapNotNull null
+            val estimated = Transitous.date(d["estimated"])
+            val status = (d["status"] as? String)?.lowercase().orEmpty()
+            val cancelled = status == "cancelled" || (d["punctuality"] as? String) == "cancelled"
+            Transitous.Departure(
+                line = (line["short_name"] as? String) ?: (line["long_name"] as? String).orEmpty(),
+                mode = (line["mode"] as? String).orEmpty(),
+                color = Transitous.hex(line["color"]),
+                textColor = Transitous.hex(line["text_color"]),
+                headsign = (d["headsign"] as? String) ?: (d["trip_short_name"] as? String).orEmpty(),
+                time = estimated ?: scheduled,
+                delayMinutes = d["delay_min"].int(),
+                routeType = routeType((line["mode"] as? String).orEmpty()),
+                tripId = tripId,
+                routeId = line["route_id"] as? String,
+                directionId = null,
+                stopId = (d["location_id"] as? String) ?: stopId,
+                scheduled = scheduled,
+                realtime = estimated != null || status in setOf("predicted", "actual", "inferred"),
+                cancelled = cancelled,
+                platform = d["platform"] as? String,
+                provider = TransitProvider.OBEHY,
+                serviceDate = d["service_date"] as? String,
+            )
+        }
+        return Transitous.Board(stopName, rows.sortedBy { it.time }, stopId, TransitProvider.OBEHY)
+    }
+
+    suspend fun trip(tripId: String, serviceDate: String): TransitTrip? {
+        val r = Http.getOrNull("$base/trips/${urlEnc(tripId)}/${urlEnc(serviceDate)}?include=shape", headers, client) ?: return null
+        if (r.code != 200) return null
+        return parseTrip(r.body)
+    }
+
+    fun parseTrip(data: ByteArray): TransitTrip? {
+        val root = Json.obj(data) ?: return null
+        val tripId = root["trip_id"] as? String ?: return null
+        val serviceDate = root["service_date"] as? String ?: ""
+        val line = root["line"].asMap() ?: return null
+        val calls = root["calls"].asMaps() ?: return null
+        if (calls.isEmpty()) return null
+        val stops = calls.mapNotNull { c ->
+            val name = c["name"] as? String ?: return@mapNotNull null
+            val lat = c["latitude"].num()
+            val lon = c["longitude"].num()
+            val scheduledDep = Transitous.date(c["scheduled_departure"])
+            val scheduledArr = Transitous.date(c["scheduled_arrival"])
+            val estimatedDep = Transitous.date(c["estimated_departure"])
+            val estimatedArr = Transitous.date(c["estimated_arrival"])
+            TransitStop(
+                id = c["location_id"] as? String,
+                name = name,
+                lat = lat,
+                lng = lon,
+                scheduled = scheduledDep ?: scheduledArr,
+                realtime = estimatedDep ?: estimatedArr,
+                platform = c["platform"] as? String,
+                cancelled = (c["status"] as? String) == "cancelled",
+                sequence = c["sequence"].int() ?: 0,
+            )
+        }
+        if (stops.isEmpty()) return null
+        val shape = root["shape"].asMap()
+        val coords = shape?.get("coordinates").asList()?.mapNotNull { p ->
+            val xy = p.asList() ?: return@mapNotNull null
+            val lon = xy.getOrNull(0).num() ?: return@mapNotNull null
+            val lat = xy.getOrNull(1).num() ?: return@mapNotNull null
+            LatLng(lat, lon)
+        }.orEmpty()
+        val stopPath = stops.mapNotNull { s -> s.lat?.let { lat -> s.lng?.let { lng -> LatLng(lat, lng) } } }
+        val path = when {
+            coords.size >= 2 -> coords
+            stopPath.size >= 3 -> stopPath
+            else -> emptyList()
+        }
+        val shapeKind = when {
+            coords.size >= 2 -> "provider"
+            stopPath.size >= 3 -> "stops"
+            else -> "none"
+        }
+        val first = stops.first()
+        val last = stops.last()
+        val depart = first.at
+        val arrive = last.at
+        val mode = (line["mode"] as? String).orEmpty()
+        val cancelled = stops.any { it.cancelled } || (root["realtime"].asMap()?.get("lifecycle") as? String) == "cancelled"
+        val realtime = root["realtime"].asMap()
+        val leg = TransitLeg(
+            isWalk = false,
+            mode = mode,
+            routeType = routeType(mode),
+            line = (line["short_name"] as? String) ?: (line["long_name"] as? String).orEmpty(),
+            color = Transitous.hex(line["color"]),
+            textColor = Transitous.hex(line["text_color"]),
+            headsign = root["headsign"] as? String,
+            fromName = first.name,
+            toName = last.name,
+            depart = depart,
+            arrive = arrive,
+            durationSeconds = if (depart != null && arrive != null) (arrive - depart) / 1000.0 else 0.0,
+            distanceMeters = Geo.length(path),
+            stops = stops.size,
+            delayMinutes = realtime?.get("delay_min").int(),
+            path = path,
+            tripId = tripId,
+            routeId = line["route_id"] as? String,
+            agencyName = root["agency"] as? String,
+            serviceName = root["trip_short_name"] as? String,
+            scheduledDepart = first.scheduled,
+            scheduledArrive = last.scheduled,
+            realtime = realtime != null && realtime["lifecycle"] != "cancelled",
+            cancelled = cancelled,
+            fromStopId = first.id,
+            toStopId = last.id,
+            fromPlatform = first.platform,
+            toPlatform = last.platform,
+            stopTimes = stops,
+            shapeKind = shapeKind,
+            provider = TransitProvider.OBEHY,
+            serviceDate = serviceDate,
+        )
+        val note = when {
+            cancelled -> "Cancelled by the provider."
+            shapeKind == "none" -> "The provider sent no shape for this service; no connector is invented."
+            stops.size < 2 -> "The provider returned no ordered stop list."
+            else -> null
+        }
+        return TransitTrip(
+            depart = depart,
+            arrive = arrive,
+            durationSeconds = leg.durationSeconds,
+            transfers = 0,
+            legs = listOf(leg),
+            id = "obehy:$tripId:$serviceDate",
+            fullService = true,
+            provider = TransitProvider.OBEHY,
+            serviceDate = serviceDate,
+            note = note,
+        )
+    }
+
+    /**
+     * Enrich MOTIS/Transitous itinerary legs through the documented `POST /journeys/enrich`.
+     * A leg is matched by its exact `tripId`; a line-name match is never used. Anything except
+     * `resolved` leaves the original Transitous leg untouched.
+     */
+    suspend fun enrich(trips: List<TransitTrip>): List<TransitTrip> {
+        val rides = trips.flatMap { it.rides }.filter { !it.tripId.isNullOrBlank() }
+        if (rides.isEmpty()) return trips
+        val body = mapOf("legs" to rides.map { leg ->
+            mapOf(
+                "trip_id" to leg.tripId,
+                "from_stop_id" to leg.fromStopId,
+                "to_stop_id" to leg.toStopId,
+                "stop_ids" to leg.stopTimes.mapNotNull { it.id },
+            )
+        })
+        val r = Http.post("$base/journeys/enrich", Json.write(body).encodeToByteArray(), "application/json", jsonHeaders, client)
+        if (r.code != 200) return trips
+        return applyEnrichment(trips, parseEnrichment(r.body))
+    }
+
+    /** Pure enrichment mapping, kept public so the exact-trip-id rule is testable offline. */
+    fun applyEnrichment(trips: List<TransitTrip>, enriched: List<Pair<String, Enriched>>): List<TransitTrip> {
+        if (enriched.isEmpty()) return trips
+        val byMotis = enriched.associateBy { it.first }
+        return trips.map { trip ->
+            val legs = trip.legs.map { leg ->
+                val hit = leg.tripId?.let { byMotis[it] } ?: return@map leg
+                if (hit.second.outcome != "resolved") return@map leg
+                val ref = hit.second.trip ?: return@map leg
+                val calls = hit.second.calls
+                leg.copy(
+                    provider = TransitProvider.OBEHY,
+                    tripId = ref.first,
+                    serviceDate = ref.second,
+                    line = hit.second.line ?: leg.line,
+                    color = hit.second.color ?: leg.color,
+                    textColor = hit.second.textColor ?: leg.textColor,
+                    headsign = hit.second.headsign ?: leg.headsign,
+                    routeId = hit.second.routeId ?: leg.routeId,
+                    agencyName = hit.second.agency ?: leg.agencyName,
+                    stopTimes = if (hit.second.legCalls && calls.isNotEmpty()) calls else leg.stopTimes,
+                    realtime = hit.second.realtime || leg.realtime,
+                    cancelled = hit.second.cancelled || leg.cancelled,
+                )
+            }
+            trip.copy(
+                legs = legs,
+                provider = if (legs.any { !it.isWalk && it.provider == TransitProvider.OBEHY }) TransitProvider.OBEHY else trip.provider,
+                serviceDate = legs.firstNotNullOfOrNull { it.serviceDate } ?: trip.serviceDate,
+            )
+        }
+    }
+
+    data class Enriched(
+        val motisTripId: String,
+        val outcome: String,
+        val trip: Pair<String, String>?,
+        val line: String?,
+        val color: Long?,
+        val textColor: Long?,
+        val headsign: String?,
+        val routeId: String?,
+        val agency: String?,
+        val realtime: Boolean,
+        val cancelled: Boolean,
+        val calls: List<TransitStop>,
+        val legCalls: Boolean,
+    )
+
+    fun parseEnrichment(data: ByteArray): List<Pair<String, Enriched>> {
+        val root = Json.obj(data) ?: return emptyList()
+        val legs = root["legs"].asMaps() ?: return emptyList()
+        return legs.mapNotNull { e ->
+            val motis = e["motis_trip_id"] as? String ?: return@mapNotNull null
+            val outcome = e["outcome"] as? String ?: return@mapNotNull null
+            val tripRef = e["trip"].asMap()
+            val trip = if (tripRef != null) {
+                val id = tripRef["trip_id"] as? String ?: return@mapNotNull null
+                val date = tripRef["service_date"] as? String ?: return@mapNotNull null
+                id to date
+            } else null
+            val line = e["line"].asMap()
+            val realtime = e["realtime"].asMap()
+            val calls = e["calls"].asMaps()?.mapNotNull { c -> call(c) }.orEmpty()
+            motis to Enriched(
+                motisTripId = motis,
+                outcome = outcome,
+                trip = trip,
+                line = (line?.get("short_name") as? String) ?: (line?.get("long_name") as? String),
+                color = Transitous.hex(line?.get("color")),
+                textColor = Transitous.hex(line?.get("text_color")),
+                headsign = e["headsign"] as? String,
+                routeId = line?.get("route_id") as? String,
+                agency = e["agency"] as? String,
+                realtime = realtime != null && realtime["lifecycle"] != "cancelled",
+                cancelled = (realtime?.get("lifecycle") as? String) == "cancelled",
+                calls = calls,
+                legCalls = e["leg_calls"] == true,
+            )
+        }
+    }
+
+    private fun call(c: Map<String, Any?>): TransitStop? {
+        val name = c["name"] as? String ?: return null
+        return TransitStop(
+            id = c["location_id"] as? String,
+            name = name,
+            lat = c["latitude"].num(),
+            lng = c["longitude"].num(),
+            scheduled = Transitous.date(c["scheduled_departure"]) ?: Transitous.date(c["scheduled_arrival"]),
+            realtime = Transitous.date(c["estimated_departure"]) ?: Transitous.date(c["estimated_arrival"]),
+            platform = c["platform"] as? String,
+            cancelled = (c["status"] as? String) == "cancelled",
+            sequence = c["sequence"].int() ?: 0,
+        )
+    }
+
+    // Vehicles
+
+    /**
+     * A grid cell containing [lat]/[lng]. Only 1°, ½° and ¼° squares aligned on their own
+     * multiples are accepted by the server; an arbitrary viewport would answer 422.
+     */
+    fun cellFor(lat: Double, lng: Double, size: Double): VehicleCell? {
+        if (size !in setOf(1.0, 0.5, 0.25)) return null
+        if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+        val west = floor(lng / size) * size
+        val south = floor(lat / size) * size
+        return VehicleCell(size, west, south, west + size, south + size)
+    }
+
+    /** The small set of cells covering a viewport; empty when it would take more than [max]. */
+    fun cellsForViewport(south: Double, west: Double, north: Double, east: Double, size: Double, max: Int = 4): List<VehicleCell> {
+        if (size !in setOf(1.0, 0.5, 0.25) || north < south || east < west) return emptyList()
+        val x0 = floor(west / size).toInt(); val x1 = floor(east / size).toInt()
+        val y0 = floor(south / size).toInt(); val y1 = floor(north / size).toInt()
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) > max) return emptyList()
+        val out = mutableListOf<VehicleCell>()
+        for (y in y0..y1) for (x in x0..x1) out.add(VehicleCell(size, x * size, y * size, (x + 1) * size, (y + 1) * size))
+        return out
+    }
+
+    /** 1° at a regional view, ½° near a city, ¼° in a city; the map layer never asks for more. */
+    fun cellSizeForZoom(zoom: Double): Double = when {
+        zoom >= 13.0 -> 0.25
+        zoom >= 10.5 -> 0.5
+        else -> 1.0
+    }
+
+    suspend fun vehicles(cell: VehicleCell): VehiclesAnswer {
+        val r = try {
+            Http.get("$base/vehicles?bbox=${cell.bbox}", headers, client)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return VehiclesAnswer(emptyList(), 0, "network")
+        }
+        return parseVehicles(r.code, r.body)
+    }
+
+    fun parseVehicles(code: Int, data: ByteArray?): VehiclesAnswer {
+        if (code != 200) {
+            val why = when (code) {
+                422 -> "invalid cell"
+                429 -> "rate limited"
+                else -> "HTTP $code"
+            }
+            return VehiclesAnswer(emptyList(), code, why)
+        }
+        val root = data?.let { Json.obj(it) } ?: return VehiclesAnswer(emptyList(), code, "unreadable")
+        val list = root["vehicles"].asMaps() ?: return VehiclesAnswer(emptyList(), code, "unreadable")
+        val vehicles = list.mapNotNull { v ->
+            val id = v["vehicle_id"] as? String ?: return@mapNotNull null
+            val lat = v["latitude"].num() ?: return@mapNotNull null
+            val lon = v["longitude"].num() ?: return@mapNotNull null
+            val line = v["line"].asMap()
+            TransitVehicle(
+                provider = TransitProvider.OBEHY,
+                id = id,
+                line = (line?.get("short_name") as? String) ?: (line?.get("long_name") as? String).orEmpty(),
+                mode = (line?.get("mode") as? String).orEmpty(),
+                color = Transitous.hex(line?.get("color")),
+                textColor = Transitous.hex(line?.get("text_color")),
+                headsign = v["headsign"] as? String,
+                location = LatLng(lat, lon),
+                bearing = v["bearing"].num(),
+                tripId = v["trip_id"] as? String,
+                serviceDate = v["service_date"] as? String,
+                positionAt = Transitous.date(v["position_at"]),
+                lastSeen = Transitous.date(v["last_seen"]),
+                state = v["state"] as? String ?: "",
+                punctuality = v["punctuality"] as? String,
+                delayMinutes = v["delay_min"].int(),
+            )
+        }
+        return VehiclesAnswer(dedupe(vehicles), code)
+    }
+
+    /** Same provider vehicle in overlapping cells keeps one row, the newest position. */
+    fun dedupe(vehicles: List<TransitVehicle>): List<TransitVehicle> {
+        val out = LinkedHashMap<String, TransitVehicle>()
+        for (v in vehicles) {
+            val old = out[v.id]
+            if (old == null || (v.positionAt ?: 0) >= (old.positionAt ?: 0)) out[v.id] = v
+        }
+        return out.values.toList()
+    }
+
+    private fun routeType(mode: String): Int? = when (mode.lowercase()) {
+        "tram" -> 0
+        "subway", "metro" -> 1
+        "rail", "train", "regional_rail", "long_distance", "night_rail" -> 2
+        "bus" -> 3
+        "ferry" -> 4
+        "trolleybus" -> 11
+        else -> null
+    }
+}
+
+/**
+ * One in-flight feed request: a provider switch, a layer switch-off or a newer view invalidates
+ * an older answer. Kept pure so the stale-response rule is testable without a network.
+ */
+class TransitResponseGate {
+    private var generation = 0
+
+    fun begin(): Int = ++generation
+
+    fun invalidate() { generation++ }
+
+    fun accepts(token: Int): Boolean = token == generation
+}
+
+/**
+ * Per-cell vehicle cache. A valid empty cell is remembered as empty; it is not an error and not
+ * evidence that the provider lacks coverage. Fresh positions are shown live, older ones stale,
+ * and after [staleMs] they disappear.
+ */
+class ObehyVehicleStore {
+    private class Cached(val at: Long, val vehicles: List<TransitVehicle>)
+
+    private val lock = KLock()
+    private val cells = linkedMapOf<String, Cached>()
+    @Volatile var version: Int = 0
+        private set
+
+    companion object {
+        const val freshMs = 45_000L
+        const val staleMs = 5 * 60_000L
+        const val maxCells = 200
+        val shared by lazy { ObehyVehicleStore() }
+    }
+
+    fun clear() {
+        lock.locked {
+            if (cells.isEmpty()) return
+            cells.clear(); version++
+        }
+    }
+
+    /** Cells that are missing or older than [freshMs]. */
+    fun due(keys: List<String>, now: Long = nowMillis()): List<String> = lock.locked {
+        keys.filter { k -> cells[k]?.let { now - it.at > freshMs } ?: true }
+    }
+
+    fun put(key: String, vehicles: List<TransitVehicle>, now: Long = nowMillis()) = lock.locked {
+        cells[key] = Cached(now, vehicles)
+        if (cells.size > maxCells) {
+            for (old in cells.entries.sortedBy { it.value.at }.take(cells.size - maxCells / 2)) cells.remove(old.key)
+        }
+        version++
+    }
+
+    /** Every cached vehicle, deduped across cell borders and marked fresh/stale/expired. */
+    fun snapshot(now: Long = nowMillis()): List<TransitVehicle> {
+        val all = lock.locked { cells.values.flatMap { it.vehicles } }
+        val merged = Obehy.dedupe(all)
+        return merged.mapNotNull { v ->
+            val age = (now - (v.positionAt ?: v.lastSeen ?: 0)).coerceAtLeast(0)
+            when {
+                age in 0..freshMs -> v.copy(fresh = true, stale = false)
+                age in (freshMs + 1)..staleMs -> v.copy(fresh = false, stale = true)
+                else -> null
+            }
+        }
+    }
+
+    fun isEmpty(): Boolean = lock.locked { cells.isEmpty() }
+}
+
+private fun plain(v: Double): String = fmt("%.6f", v)

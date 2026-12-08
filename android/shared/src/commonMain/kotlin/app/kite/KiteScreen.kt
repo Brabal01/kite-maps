@@ -115,12 +115,14 @@ fun KiteScreen(model: AppModel = Kite.model) {
         if (useAppleMaps) return@LaunchedEffect
         snapshotFlow {
             listOf(model.mapTick, model.results, model.selected?.id, model.directions, model.nav, model.openNowOnly, model.rating4Only,
-                s.traffic, s.satellite, s.terrain, s.transitLines, s.speedCameras, s.plateCameras, s.wazeOnMap, s.wazeHeatmap,
+                s.traffic, s.satellite, s.terrain, s.transitLines, s.transitStops, s.transitVehicles, s.transitSource,
+                s.speedCameras, s.plateCameras, s.wazeOnMap, s.wazeHeatmap,
                 s.home, s.work, s.parking, s.saved, LocationService.authorized, model.tab,
                 s.welcomed, s.noGoogle, s.surveillanceCameras,
                 s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports, model.measure,
                 model.measureFirst, model.previewIndex, model.nav?.route?.id, model.nav?.progress?.alongMeters, model.nav?.fasterOffer,
-                model.nav?.routeSignals, model.transitLine, model.transitLine?.selectedStopId, model.kiteMap?.signalVersion)
+                model.nav?.routeSignals, model.transitLine, model.transitLine?.selectedStopId, model.kiteMap?.signalVersion,
+                model.kiteMap?.transitLinesVersion, model.kiteMap?.transitStopsVersion, model.kiteMap?.transitVehicleVersion)
         }.collect { kiteMap.render() }
     }
     // Kept on while driving; once arrived the phone goes in a pocket, so the screen may sleep.
@@ -198,7 +200,11 @@ fun KiteScreen(model: AppModel = Kite.model) {
             title = { Text(if (cam.isALPR) "Plate reader" else "Surveillance camera") },
             text = { Text(details.ifEmpty { "Details not mapped in OpenStreetMap." }) })
     }
-    if (model.showLayers) LayersSheet(model.wazeLiveCount, model.map?.cameraPosition?.zoom) { model.showLayers = false }
+    if (model.showLayers) LayersSheet(
+        model.wazeLiveCount,
+        model.map?.cameraPosition?.zoom,
+        transitNote = model.kiteMap?.transitVehicleNote,
+    ) { model.showLayers = false }
     if (model.addingStop) StopPicker(model)
     if (model.pickingOrigin) StopPicker(model, origin = true)
     model.picking?.let { PlacePicker(model, it) }

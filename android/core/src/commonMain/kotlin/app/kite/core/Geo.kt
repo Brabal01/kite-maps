@@ -39,6 +39,9 @@ object Geo {
         return boxes.any { p.lat >= it[0] && p.lat <= it[2] && p.lng >= it[1] && p.lng <= it[3] }
     }
 
+    /** The Czech Republic, roughly: the only area the Oběhy transport source covers. */
+    fun inCzechia(p: LatLng): Boolean = p.lat in 48.5..51.1 && p.lng in 12.0..18.9
+
     /** Cumulative distance at each vertex. */
     fun cumulative(line: List<LatLng>): DoubleArray {
         val out = DoubleArray(max(line.size, 1))

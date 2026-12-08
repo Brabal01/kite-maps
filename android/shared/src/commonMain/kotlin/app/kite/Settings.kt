@@ -61,9 +61,21 @@ object AppSettings {
     var voiceAlertsOnly by bool("voiceAlertsOnly")
     var traffic by bool("traffic", true)
     var satellite by bool("satellite")
-    /** Hill shading, and metro/rail lines in their colors. */
+    /** Hill shading, and transit lines in their provider colors. */
     var terrain by bool("terrain")
     var transitLines by bool("transitLines")
+    /** Stops and live vehicles are separate switches; neither downloads while off. */
+    var transitStops by bool("transitStops")
+    var transitVehicles by bool("transitVehicles")
+    /** In Czechia, Oběhy can supply stops, boards, whole trips and live vehicles; elsewhere Transitous. */
+    var transitSource: TransitProvider by Pref("transitSource",
+        { p -> TransitProvider.entries.firstOrNull { it.key == p.getString("transitSource") } ?: TransitProvider.TRANSITOUS },
+        { e, v -> e.putString("transitSource", v.key) })
+
+    /** The provider that can actually answer for this point. Outside Czechia Transitous stays. */
+    fun transitProviderAt(p: LatLng?): TransitProvider =
+        if (p != null && Geo.inCzechia(p) && transitSource == TransitProvider.OBEHY) TransitProvider.OBEHY
+        else TransitProvider.TRANSITOUS
     var avoidTolls by bool("avoidTolls")
     var avoidHighways by bool("avoidHighways")
     /** Automatic tries Valhalla first, then the existing OSRM/Google path; the other two are explicit. */

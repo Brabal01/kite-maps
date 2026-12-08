@@ -68,10 +68,13 @@ class TransitTests {
                       {"polyline":{"points":"_p~iF~ps|U_ulLnnqC_mqNvxq`@","precision":5},"routeIndexes":[0,1]}]}
         """
         val lines = Transitous.parseLines(json.toByteArray())
-        assertEquals(1, lines.size)
-        assertEquals(0xFCCC0AL, lines[0].color)
-        assertTrue(lines[0].metro)
-        assertEquals(listOf("N"), lines[0].names)
+        // The provider's local bus geometry is real and is no longer silently called rail-only;
+        // the mode stays attached to the line.
+        assertEquals(2, lines.size)
+        val metro = lines.first { it.metro }
+        assertEquals(0xFCCC0AL, metro.color)
+        assertEquals(listOf("N"), metro.names)
+        assertTrue(lines.any { it.vehicle == TransitLeg.Vehicle.BUS })
     }
 }
 

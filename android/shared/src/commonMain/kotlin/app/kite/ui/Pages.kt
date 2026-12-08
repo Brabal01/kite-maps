@@ -194,8 +194,9 @@ private fun SavedRow(p: Place, icon: ImageVector, color: Color, distance: String
 // Settings
 
 private enum class SettingsScreen(val title: String) {
-    MENU("Settings"), DRIVING("Driving"), CAMERAS("Cameras"), WAZE("Road alerts"), LIVECAMS("Live cameras"), MAP("Map"),
-    PLACES("Home and work"), PRIVACY("Privacy"), ABOUT("About"), DIAGNOSTICS("Diagnostics"), CREDITS("Credits and licences");
+    MENU("Settings"), DRIVING("Driving"), TRANSIT("Public transport"), CAMERAS("Cameras"), WAZE("Road alerts"),
+    LIVECAMS("Live cameras"), MAP("Map"), PLACES("Home and work"), PRIVACY("Privacy"), ABOUT("About"),
+    DIAGNOSTICS("Diagnostics"), CREDITS("Credits and licences");
 
     /** Where the back button goes. */
     val parent: SettingsScreen get() = if (this == DIAGNOSTICS || this == CREDITS) ABOUT else MENU
@@ -242,6 +243,7 @@ fun SettingsPage(model: AppModel) {
                     when (sc) {
                         SettingsScreen.MENU -> SettingsMenu { screen = it }
                         SettingsScreen.DRIVING -> DrivingSettings()
+                        SettingsScreen.TRANSIT -> PublicTransportSettings()
                         SettingsScreen.CAMERAS -> CameraSettings()
                         SettingsScreen.WAZE -> WazeSettings()
                         SettingsScreen.LIVECAMS -> LiveCamSettings()
@@ -355,6 +357,7 @@ private fun SettingsMenu(open: (SettingsScreen) -> Unit) {
     // Things for the drive first, the app's own bits after.
     SettingsGroup("While driving") {
         item(SettingsScreen.DRIVING, "Routes, tolls, clean air", null, Icons.Filled.DirectionsCar, 0x0F766E)
+        item(SettingsScreen.TRANSIT, "Czech source, live vehicles", s.transitSource.label, Icons.Filled.Tram, 0x12B5A5)
         item(SettingsScreen.CAMERAS, "Warnings and map", null, Icons.Filled.PhotoCamera, 0xDC2626)
         item(SettingsScreen.WAZE, if (WazeAlert.Kind.POLICE in Waze.shares) "Police, crashes" else "Closures, aircraft",
             if (s.wazeOn) "On" else "Off", Icons.Filled.Warning, 0x7C3AED)
@@ -402,6 +405,40 @@ private fun DrivingSettings() {
             // Switched here it means everything or nothing: "Alerts only" is the drive screen's button.
             s.voice = it; s.voiceAlertsOnly = false
         }
+    }
+}
+
+@Composable
+private fun PublicTransportSettings() {
+    val s = AppSettings
+    SettingsGroup(
+        header = "Source in Czechia",
+        footer = "A to B planning stays with Transitous in both choices; Oběhy has no public A→B planner. " +
+            "In Czechia, Oběhy supplies stop boards, whole service detail, exact trip enrichment and live vehicle positions. " +
+            "Outside Czechia Transitous remains the source. Every board and trip says which source answered.",
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingLabel("Czech public transport", Icons.Filled.Tram, 0x12B5A5)
+            Segmented(TransitProvider.entries.toList(), s.transitSource, { it.label }) { s.transitSource = it }
+            Text(
+                if (s.transitSource == TransitProvider.OBEHY)
+                    "Oběhy: Czech stops, departure boards, whole trips and live vehicles. Planner: Transitous."
+                else
+                    "Transitous: Europe-wide planning and boards where its feed has them. No live vehicle positions are published there.",
+                fontSize = KType.caption, color = secondaryText,
+            )
+        }
+    }
+    SettingsGroup(
+        header = "Map layers",
+        footer = "The three switches are independent in Layers: lines, stops and live vehicles. " +
+            "Stops ask only at a city zoom and live vehicles only at a usable map cell; a valid empty cell says so instead of pretending the feed failed.",
+    ) {
+        ToggleRow("Transit lines", Icons.Filled.Tram, 0x12B5A5, s.transitLines) { s.transitLines = it }
+        RowDivider()
+        ToggleRow("Transit stops", Icons.Filled.Place, 0x0F766E, s.transitStops) { s.transitStops = it }
+        RowDivider()
+        ToggleRow("Live transit vehicles", Icons.Filled.DirectionsBus, 0x0284C7, s.transitVehicles) { s.transitVehicles = it }
     }
 }
 
@@ -609,7 +646,7 @@ private fun CreditsSettings() {
         Text(text, fontSize = KType.body, color = Vela.accentText(dark), modifier = Modifier.fillMaxWidth().tap { Phone.open(url) }.padding(horizontal = 14.dp, vertical = 14.dp))
     }
     SettingsGroup("Maps and data") {
-        Text("Native iOS basemap © Apple MapKit. Open map © OpenFreeMap, OpenMapTiles, OpenStreetMap contributors. Routing © FOSSGIS OSRM. Transit © Transitous. Imagery © Esri.",
+        Text("Native iOS basemap © Apple MapKit. Open map © OpenFreeMap, OpenMapTiles, OpenStreetMap contributors. Routing © FOSSGIS OSRM. Transit planning © Transitous; Czech stops, boards, trips and live vehicles © Oběhy. Imagery © Esri.",
             fontSize = KType.subheadline, color = primaryText, modifier = Modifier.padding(14.dp))
         HorizontalDivider()
         link("UK road camera list from OpenHighways (MIT)", "https://github.com/JamesDillonDev/openhighways")
@@ -732,7 +769,12 @@ private fun WazeSettings() {
 // Layers
 
 @Composable
-fun LayersSheet(liveCount: Int? = null, zoom: Double? = null, close: () -> Unit) {
+fun LayersSheet(
+    liveCount: Int? = null,
+    zoom: Double? = null,
+    transitNote: String? = null,
+    close: () -> Unit,
+) {
     val s = AppSettings
     val dark = LocalDark.current
     ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark), dragHandle = null) {
@@ -754,7 +796,9 @@ fun LayersSheet(liveCount: Int? = null, zoom: Double? = null, close: () -> Unit)
             val tiles = mutableListOf<@Composable () -> Unit>()
             @Composable fun ic(v: ImageVector) = Icon(v, null, tint = primaryText, modifier = Modifier.size(28.dp))
             tiles += { LayerTile("Traffic", s.traffic, { ic(Icons.Filled.Traffic) }) { s.traffic = !s.traffic } }
-            tiles += { LayerTile("Transit", s.transitLines, { ic(Icons.Filled.Tram) }) { s.transitLines = !s.transitLines } }
+            tiles += { LayerTile("Transit lines", s.transitLines, { ic(Icons.Filled.Tram) }) { s.transitLines = !s.transitLines } }
+            tiles += { LayerTile("Transit stops", s.transitStops, { ic(Icons.Filled.Place) }) { s.transitStops = !s.transitStops } }
+            tiles += { LayerTile("Live vehicles", s.transitVehicles, { ic(Icons.Filled.DirectionsBus) }) { s.transitVehicles = !s.transitVehicles } }
             tiles += { LayerTile("Terrain", s.terrain, { ic(Icons.Filled.Terrain) }) { s.terrain = !s.terrain } }
             tiles += { LayerTile("Speed cameras", s.speedCameras, { CameraBadge(RoadCamera.Kind.SPEED, 34.dp) }) { s.speedCameras = !s.speedCameras } }
             tiles += { LayerTile("Plate cameras", s.plateCameras, { CameraBadge(RoadCamera.Kind.PLATE, 34.dp) }) { s.plateCameras = !s.plateCameras } }
@@ -784,6 +828,21 @@ fun LayersSheet(liveCount: Int? = null, zoom: Double? = null, close: () -> Unit)
                 Text("Zoom in to see speed and plate cameras", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
             } else if (zoom != null && zoom < 10 && s.wazeOn && s.wazeOnMap) {
                 Text("Zoom in to see road alerts", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+            }
+            if (zoom != null && zoom < 10 && (s.transitLines || s.transitVehicles)) {
+                Text("Zoom in to see transit lines and live vehicles", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+            } else if (zoom != null && zoom < 14 && s.transitStops) {
+                Text("Zoom in to see transit stops", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+            }
+            if (s.transitVehicles && s.transitSource != TransitProvider.OBEHY) {
+                Text("Live vehicles need Oběhy in Settings → Public transport; Transitous publishes no live positions.",
+                    fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+            } else if (s.transitVehicles && transitNote != null) {
+                Text(transitNote, fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = secondaryText)
+            }
+            if (s.transitLines) {
+                Text("Transit lines show the geometry Transitous returns (rail, tram and bus where mapped), not a promise of every line.",
+                    fontSize = KType.caption2, color = secondaryText)
             }
             // How many live Waze reports are on the map now (it used to be a label on the map itself).
             if (liveCount != null && s.wazeOn && (s.wazeOnMap || s.wazeHeatmap)) {

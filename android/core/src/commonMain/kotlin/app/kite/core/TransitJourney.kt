@@ -12,6 +12,9 @@ data class TransitBoarding(
     val depart: Long? = null,
     /** Day/time the service was selected for, preserved across a restart of the screen. */
     val serviceAt: Long? = null,
+    /** Which provider supplied [tripId], and its service date when it needs one. */
+    val provider: TransitProvider = TransitProvider.TRANSITOUS,
+    val serviceDate: String? = null,
 )
 
 enum class TransitPhaseKind { WALK, WAIT, RIDE, ALIGHT }
