@@ -4,6 +4,8 @@ Branch: `feature/aurora-ios`
 Final code tree before the Stage H docs commit: **`df2376e`**
 Stage H: final local verification, documentation and push to trigger the single Fast IPA workflow for the exact final SHA.
 
+Post-Stage-H MHD follow-up: **`b771e10`**, **`6fb9643`**. Device-only Fast IPA prep: **`6d053ea`** plus the local Stage B commit (pre-push).
+
 This report separates **implemented**, **verified locally or against a live source**, and **pending on Swift/Xcode / physical iPhone 14**. It does not claim a device result that was not run.
 
 ## Stage ledger
@@ -21,14 +23,18 @@ This report separates **implemented**, **verified locally or against a live sour
 | **B.2** | `b96c65a` | B.2.1 outlier cannot arrive/move watchdog/speed; B.2.2 `RerouteToken` protects `addStop`/`stops`; B.2.3 `ReturnToRoutePolicy` ends WALK 20–39 m cooldown spam. JVM timing: 0 ms dispatch and 1 ms handoff around a 140 ms fake provider. Apple step polylines and Czech maneuvers; `enforceOverlayOrder` fast path. |
 | **G** | `df2376e` | Oběhy live vehicle pipeline audit and live Prague/Olomouc probe; Automatic Oběhy/Transitous capability split; exact pairing; scheduled FlixBus can never become a live marker. |
 | **H** | this docs commit | Final docs, local suite and push for the one Fast IPA build. Workflow unchanged: `macos-26-intel`, `timeout-minutes: 360`. |
+| **MHD follow-up** | `b771e10`, `6fb9643` | Stationary live-vehicle polling now fetches expired aligned cells; layer-off and slow responses cannot repopulate or overlap. Oběhy↔Transitous map-stop boards pair by exact identity or tight Czech-normalized name/distance/mode matching, and `/journeys/enrich` resolves MOTIS trips to exact `jdf:trip` ids before merge. **50 suites / 448 JVM tests.** |
+| **Device-only Fast IPA** | `6d053ea`, this Stage B commit | `shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` into a single-slice `KiteShared.xcframework`; Fast IPA verifies the `ios-arm64` slice and widget `.appex` before packaging. |
 
 ## Final local verification
 
 | Check | Result |
 |---|---|
-| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **49 suites, 438 tests, 0 failures, 0 errors, 0 skipped** |
+| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **50 suites, 448 tests, 0 failures, 0 errors, 0 skipped** |
 | `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64` | **BUILD SUCCESSFUL** |
 | `swiftc -parse App/Sources/AppleMapHost.swift App/Sources/AppleDirectionsHost.swift App/Sources/KiteApp.swift` | **swift parse OK** (syntax only) |
+| `bash -n .github/ios/shared-app.sh` | **OK** (Git Bash 5.3.15) |
+| `.github/workflows/fast-ipa.yml` YAML parse | **OK** |
 | `git diff --check` | **clean** (only Git LF/CRLF notices) |
 | Xcode Release / MapKit runtime / iPhone 14 | pending |
 | Android build | not run; iOS target |
@@ -73,6 +79,9 @@ This report separates **implemented**, **verified locally or against a live sour
 - Photo 2: `TIMETABLE`/`NONE` shapes are never drawn as straight stop chords; `ROUTED` urban geometry splits at 500 m, long-distance at 1.5 km, and Apple/MapLibre use stable per-part keys.
 - Automatic source: inside Czechia Oběhy supplies stops, boards, exact-trip enrichment and live positions; Transitous remains the A→B planner and the source for services absent from Oběhy. Outside Czechia Transitous is used. Manual choices remain manual.
 - Exact itinerary enrichment matches only `trip_id`; line names are never an identity. Boards merge exact provider/service/trip rows, retain unpaired FlixBus rows, and sort parallel/midnight departures.
+- A stationary map still refetches live positions after the 45 s cell TTL. Turning the layer off cancels the timer and in-flight request; late or slow answers cannot repopulate the layer or overlap a newer cycle.
+- Map-tapped stops in Automatic mode supplement the board only after reliable provider pairing: exact stop/parent/code first, otherwise a unique normalized name at ≤35 m with compatible modes. Czech municipality prefixes/abbreviations are normalized, and ambiguous candidates never merge.
+- Transitous supplement trips are resolved through `/journeys/enrich` to exact `(jdf:trip, serviceDate)` identities before merge; unresolved rows such as FlixBus stay separate.
 - A live marker requires a verified fresh position. Scheduled/timetable services, including FlixBus, never produce a marker. Vehicle detail exposes line, headsign, source and position age.
 - Distinct states: off, no Transitous live feed, outside Oběhy coverage, empty viewport, stale-only, HTTP 422/429/error. Cached valid rows survive one source/request failure.
 
@@ -105,7 +114,7 @@ Modes seen: Prague tram, bus, trolleybus, metro, rail; Olomouc bus, tram, rail. 
 
 ## Verified locally vs. pending
 
-**Verified locally:** all Kotlin core tests (49 suites / 438 tests), shared iOS Kotlin compile, Swift syntax parse, `git diff --check`, live Oběhy HTTP responses, workflow timeout/runner inspection, B.2 JVM timing seam.
+**Verified locally:** all Kotlin core tests (50 suites / 448 tests), shared iOS Kotlin compile, Swift syntax parse, `bash -n .github/ios/shared-app.sh`, workflow YAML parse, `git diff --check`, device-only Gradle dry-runs, live Oběhy HTTP responses, workflow timeout/runner inspection, B.2 JVM timing seam.
 
 **Pending Xcode / physical iPhone 14:**
 
@@ -121,11 +130,12 @@ Modes seen: Prague tram, bus, trolleybus, metro, rail; Olomouc bus, tram, rail. 
 
 ## Fast IPA workflow
 
-`.github/workflows/fast-ipa.yml` is untouched:
+`.github/workflows/fast-ipa.yml` now builds the shared framework device-only:
 
-- runner **`macos-26-intel`**;
-- **`timeout-minutes: 360`**;
-- same core test, XCFramework/Compose build, XcodeGen, unsigned Release, ad-hoc signing, IPA packaging and artifact upload.
+- runner **`macos-26-intel`** and **`timeout-minutes: 360`** unchanged;
+- shared step `.github/ios/shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` and creates a single-slice `KiteShared.xcframework`;
+- a `plistlib` check asserts one `ios-arm64` device slice (no simulator variant) and an existing framework before XcodeGen;
+- core tests, unsigned iOS arm64 Release, widget `.appex` embedding check, ad-hoc signing, IPA integrity and `Aurora-Kite-iOS-Fast` upload remain.
 
 Pushing `feature/aurora-ios` starts the single `Aurora Kite iOS Fast IPA` run for the final SHA. No Android workflow, Full Verification or merge is requested.
 

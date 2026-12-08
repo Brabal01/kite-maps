@@ -4,6 +4,9 @@ Branch: `feature/aurora-ios`
 Final code tree before the Stage H docs commit: **`df2376e`** (`Stage G: automatic transit and live vehicle pipeline`)
 Stage H updates this document, runs the final local suite and pushes the branch so the single **Fast IPA** workflow builds the exact final SHA.
 
+Post-Stage-H MHD follow-up: **`b771e10`**, **`6fb9643`**.
+Device-only Fast IPA prep: **`6d053ea`** plus the local Stage B commit (pre-push).
+
 This file separates **implemented**, **verified locally/live**, and **pending on Xcode / physical iPhone 14**. No device result is claimed without a device run.
 
 ## Stage ledger
@@ -21,14 +24,18 @@ This file separates **implemented**, **verified locally/live**, and **pending on
 | **B.2** | `b96c65a` | B.2.1 outlier rejection before arrival/watchdog/speed state; B.2.2 `RerouteToken` protects `addStop`/`stops`; B.2.3 `ReturnToRoutePolicy` stops WALK 20–39 m cooldown spam. Measured JVM callback timing: 0 ms confirmation→dispatch, 1 ms response→handoff. Apple `MKDirections` step polylines + Czech maneuvers; `enforceOverlayOrder` fast path. |
 | **G** | `df2376e` | Oběhy live vehicle pipeline audit and live Prague/Olomouc probe with Europe/Prague timestamps and counts; Automatic Oběhy/Transitous capability combination; exact pairing; zero fake live markers for scheduled FlixBus. |
 | **H** | this docs commit | Final documentation, local suite, branch push and single Fast IPA trigger. Workflow left untouched: `timeout-minutes: 360`, runner `macos-26-intel`. |
+| **MHD follow-up** | `b771e10`, `6fb9643` | Stationary-map live-vehicle TTL refresh (the 30 s tick runs the real load path) with layer-off/in-flight stale-answer protection; reliably paired Oběhy↔Transitous map-stop boards using exact identity or tight Czech-normalized name/distance/mode matching plus `/journeys/enrich` MOTIS→`jdf:trip` dedupe. **50 suites / 448 JVM tests.** |
+| **Device-only Fast IPA** | `6d053ea`, this Stage B commit | `.github/ios/shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` into a single-slice `KiteShared.xcframework`; Fast IPA verifies the `ios-arm64` slice, checks the widget `.appex`, and records the device-only build in `DEVICE-TEST-BUILD.txt`. |
 
 ## Final local verification
 
 | Check | Result |
 |---|---|
-| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **49 suites, 438 tests, 0 failures, 0 errors, 0 skipped** |
+| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **50 suites, 448 tests, 0 failures, 0 errors, 0 skipped** |
 | `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64` | **BUILD SUCCESSFUL** |
 | `swiftc -parse App/Sources/AppleMapHost.swift App/Sources/AppleDirectionsHost.swift App/Sources/KiteApp.swift` | **swift parse OK** (syntax only) |
+| `bash -n .github/ios/shared-app.sh` | **OK** (Git Bash 5.3.15) |
+| `.github/workflows/fast-ipa.yml` YAML parse | **OK** |
 | `git diff --check` | **clean** (only Git LF/CRLF notices) |
 | Swift/Xcode/MapKit runtime | not available on this Windows host |
 | Android SDK build | not run; this branch targets iOS |
@@ -86,13 +93,14 @@ Stage G live pipeline fixes:
 
 **Verified locally on this Windows host:**
 
-- 49 suites / 438 core tests, zero failures.
+- 50 suites / 448 core tests, zero failures.
 - Shared Kotlin iOS simulator compilation.
 - Swift syntax parse.
-- `git diff --check`.
+- `bash -n .github/ios/shared-app.sh`, YAML parse of `.github/workflows/fast-ipa.yml`, and `git diff --check`.
+- `device` mode dry-run: `:shared:linkReleaseFrameworkIosArm64` only; no simulator Release link.
 - Live HTTP probes of Oběhy Prague and Olomouc, including positive vehicle counts, aligned cells and provider health.
 - B.2 JVM callback seam: 0 ms confirmation→dispatch, 140 ms simulated provider, 1 ms response→handoff.
-- Fast workflow inspection: `macos-26-intel`, `timeout-minutes: 360`; no workflow modification.
+- Fast workflow inspection: `macos-26-intel`, `timeout-minutes: 360`; device-only framework step added.
 
 **Pending Xcode / physical iPhone 14:**
 
@@ -108,11 +116,12 @@ Stage G live pipeline fixes:
 
 ## Fast IPA workflow
 
-`.github/workflows/fast-ipa.yml` is unchanged:
+`.github/workflows/fast-ipa.yml` now builds the shared framework device-only:
 
-- job `fast-ipa` runs on **`macos-26-intel`**;
-- **`timeout-minutes: 360`**;
-- same core tests, XCFramework/Compose build, XcodeGen, unsigned Release, ad-hoc signing, IPA packaging and artifact upload.
+- job `fast-ipa` still runs on **`macos-26-intel`** with **`timeout-minutes: 360`**;
+- the shared step is `.github/ios/shared-app.sh device` (`:shared:linkReleaseFrameworkIosArm64`, single-slice `KiteShared.xcframework`);
+- a `plistlib` check asserts one `ios-arm64` slice, `SupportedPlatform=ios`, `SupportedArchitectures=["arm64"]`, no `SupportedPlatformVariant`, and an existing framework/binary before XcodeGen;
+- core JVM tests, unsigned iOS arm64 Release, widget embedding, ad-hoc signing, IPA integrity, and `Aurora-Kite-iOS-Fast` upload remain.
 
 Pushing `feature/aurora-ios` triggers the one Fast IPA run automatically for the final SHA. No Android workflow, Full Verification or merge is triggered or requested.
 

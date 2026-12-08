@@ -66,8 +66,32 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon -PcoreOnly :core:jvmTest
 
-      - name: Build shared iOS Release XCFramework and Compose resources
-        run: .github/ios/shared-app.sh release
+      - name: Build shared iOS arm64 device Release XCFramework and Compose resources
+        run: .github/ios/shared-app.sh device
+
+      - name: Verify single-slice ios-arm64 device XCFramework
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import plistlib
+
+          root = "Frameworks/KiteShared.xcframework"
+          with open(os.path.join(root, "Info.plist"), "rb") as f:
+              info = plistlib.load(f)
+          libraries = info.get("AvailableLibraries", [])
+          assert len(libraries) == 1, f"expected one XCFramework slice, got {len(libraries)}"
+          library = libraries[0]
+          assert library.get("SupportedPlatform") == "ios", library
+          assert library.get("SupportedArchitectures") == ["arm64"], library
+          assert "SupportedPlatformVariant" not in library, library
+          assert library.get("LibraryIdentifier") == "ios-arm64", library
+          framework = os.path.join(root, library["LibraryIdentifier"], library["LibraryPath"])
+          assert os.path.isdir(framework), framework
+          binary = os.path.join(framework, "KiteShared")
+          assert os.path.isfile(binary), binary
+          print(f"Verified {root}: one ios-arm64 device slice at {framework}")
+          PY
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -133,6 +157,12 @@ jobs:
           test -d "$APP"
           test -d "$APP/Frameworks/KiteShared.framework"
           test -d "$APP/compose-resources"
+          WIDGET_APPEX=""
+          for f in "$APP"/PlugIns/*.appex; do
+            if [ -d "$f" ]; then WIDGET_APPEX="$f"; break; fi
+          done
+          test -n "$WIDGET_APPEX"
+          echo "Verified widget appex: $WIDGET_APPEX"
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
           DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist")
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
@@ -159,12 +189,13 @@ jobs:
           Branch: ${{ github.ref_name }}
           Runner: xcode-27 (${{ steps.xcode.outputs.xcode_version }})
           Checks executed:
-            - Kite core JVM unit tests (:core:jvmTest): PASSED
+            - Kite core JVM unit tests (:core:jvmTest, 448 incl. MHD polling/Czech stop pairing): PASSED
             - New core tests (geometry revisions, Valhalla lanes/roundabout/multi-leg): PASSED
-            - iOS Release XCFramework + Compose resources: PASSED
+            - iOS arm64 device-only Release XCFramework + Compose resources: PASSED
+            - Single-slice XCFramework check (ios-arm64, no simulator variant): PASSED
             - XcodeGen + Release arm64 iphoneos build: PASSED
             - Ad-hoc deep strict codesign verify: PASSED
-            - IPA zip integrity + Payload/Kite.app + KiteShared.framework + compose-resources: PASSED
+            - IPA zip integrity + Payload/Kite.app + KiteShared.framework + compose-resources + widget .appex: PASSED
             - Official Google Places UI Kit key configured: ${GOOGLE_PLACES_CONFIGURED}
             - Physical iPhone device test: PENDING MANUAL TEST (unverified on device)
 
