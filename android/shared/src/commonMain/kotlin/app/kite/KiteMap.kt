@@ -670,8 +670,9 @@ class KiteMap(private val model: AppModel) {
         val transitContext = !navigating || model.transitJourney != null
         for (id in listOf("vela-rail", "vela-rail-case", "vela-rail-labels")) visible(style, id, s.transitLines && transitContext)
         visible(style, "vela-transit-stops", s.transitStops && transitContext)
-        visible(style, "vela-transit-vehicles", s.transitVehicles && transitContext)
-        visible(style, "vela-transit-vehicles-stale", s.transitVehicles && transitContext)
+        val vehiclesOn = (s.transitVehicles || model.transitJourney != null) && transitContext
+        visible(style, "vela-transit-vehicles", vehiclesOn)
+        visible(style, "vela-transit-vehicles-stale", vehiclesOn)
         if (styledDriving != driving) {
             MapStyler.drive(style, driving)
             styledDriving = driving
@@ -877,10 +878,12 @@ class KiteMap(private val model: AppModel) {
 
     private fun renderTransitVehicles(style: Style) {
         val s = model.settings
-        val key = "${s.transitVehicles}:${transitVehicleVersion}:${transitVehicles.size}"
+        // With the layer off, an active ride still draws its one matching provider vehicle.
+        val shown = if (s.transitVehicles) transitVehicles else listOfNotNull(model.transitLiveVehicle)
+        val key = "${s.transitVehicles}:${transitVehicleVersion}:${shown.size}:${model.transitLiveVehicle?.id ?: ""}"
         if (key == lastTransitVehicleKey) return
         lastTransitVehicleKey = key
-        setShape(style, "vela-transit-vehicles", transitVehicles.map { v ->
+        setShape(style, "vela-transit-vehicles", shown.map { v ->
             point(v.location, mapOf(
                 "id" to "transit-vehicle:${v.provider.key}:${v.id}",
                 "stale" to if (v.stale) 1 else 0,
@@ -1134,8 +1137,10 @@ class KiteMap(private val model: AppModel) {
         val s = model.settings
         val zoom = m.cameraPosition.zoom
         val provider = s.transitProviderAt(m.cameraPosition.target)
-        val active = s.transitVehicles && zoom >= 10 && provider == TransitProvider.OBEHY &&
-            (model.nav == null || model.transitJourney != null)
+        // An active transit ride asks for the provider fix around its own map even when the live
+        // vehicles layer is off; only the matching vehicle is drawn in that case.
+        val active = (s.transitVehicles || model.transitJourney != null) && zoom >= 10 &&
+            provider == TransitProvider.OBEHY && (model.nav == null || model.transitJourney != null)
         if (!active) {
             transitVehicleGate.invalidate()
             transitVehicleTick?.cancel(); transitVehicleTick = null
@@ -1225,6 +1230,17 @@ class KiteMap(private val model: AppModel) {
     }
 
     fun transitVehicleItems(): List<TransitVehicle> = transitVehicles
+
+    /**
+     * The provider row for exactly this trip and service date, never a timetable guess. A fresh
+     * row is preferred; a stale one is still returned so the ride status can say the feed is old.
+     */
+    fun matchingVehicleFor(tripId: String?, serviceDate: String?): TransitVehicle? {
+        if (tripId.isNullOrEmpty() || serviceDate.isNullOrEmpty()) return null
+        fun matches(v: TransitVehicle) = v.tripId == tripId && v.serviceDate == serviceDate
+        return transitVehicles.firstOrNull { matches(it) && it.fresh && !it.stale }
+            ?: transitVehicles.firstOrNull(::matches)
+    }
 
     fun transitVehicleByPin(pinId: String): TransitVehicle? =
         transitVehicles.firstOrNull { "transit-vehicle:${it.provider.key}:${it.id}" == pinId }
@@ -1370,7 +1386,7 @@ class KiteMap(private val model: AppModel) {
         val list = if (showList) model.visibleResults else emptyList()
         val target = model.nav?.destination ?: model.directions?.destination ?: model.selected
         val stops = model.nav?.stops ?: model.directions?.stops ?: emptyList()
-        val key = "${list.joinToString(",") { it.id }}|${target?.id ?: ""}|${model.directions?.reversed ?: false}|${model.nav == null}|${stops.joinToString(",") { it.id }}|${model.previewIndex ?: -1}"
+        val key = "${list.joinToString(",") { it.id }}|${target?.id ?: ""}|${model.directions?.reversed ?: false}|${model.nav == null}|${stops.joinToString(",") { it.id }}|${model.previewIndex ?: -1}|${model.transitJourney?.phaseIndex ?: -1}|${model.transitRideStatus?.currentStopId ?: model.transitRideStatus?.currentStopName}/${model.transitRideStatus?.nextStopId ?: model.transitRideStatus?.nextStopName}"
         if (key == lastResultsKey) return
         lastResultsKey = key
         setShape(style, "vela-results", list.mapIndexedNotNull { i, p ->
@@ -1403,6 +1419,26 @@ class KiteMap(private val model: AppModel) {
                 "sel" to if (selected) 1 else 0,
                 "label" to s.name,
             )))
+        }
+        // During an active ride, keep the current and next stop visible on the map even though
+        // the full-line sheet is closed.
+        model.transitJourney?.takeIf { it.phase?.kind == TransitPhaseKind.RIDE }?.let { journey ->
+            val status = model.transitRideStatus
+            journey.phase?.stopTimes.orEmpty()
+                .filter { stop -> journeyStopMatches(stop, status) }
+                .take(2)
+                .forEachIndexed { i, s ->
+                    val lat = s.lat ?: return@forEachIndexed
+                    val lng = s.lng ?: return@forEachIndexed
+                    val next = journeyStopIsNext(s, status)
+                    sel.add(point(LatLng(lat, lng), mapOf(
+                        "id" to "journey-stop:${s.id ?: "${s.name}:${s.sequence}"}",
+                        "icon" to if (next) "pin-selected" else "pin-stop",
+                        "anchor" to "bottom",
+                        "sel" to if (next) 1 else 0,
+                        "label" to listOfNotNull(if (next) "Next" else "Now", s.name).joinToString(" · "),
+                    )))
+                }
         }
         setShape(style, "vela-selected", sel)
     }
@@ -1694,4 +1730,21 @@ class KiteMap(private val model: AppModel) {
         val north = (h % 360) == 0.0
         if (abs(h - model.mapHeading) > 2 || north != (model.mapHeading == 0.0)) model.mapHeading = if (north) 0.0 else h
     }
+}
+
+/** True when a stop is the ride's current or next call, preferring exact ids over names. */
+internal fun journeyStopMatches(stop: TransitStop, status: TransitRideStatus?): Boolean {
+    if (status == null) return false
+    val current = if (status.currentStopId != null && stop.id != null) {
+        status.currentStopId == stop.id
+    } else stop.name == status.currentStopName
+    val next = journeyStopIsNext(stop, status)
+    return current || next
+}
+
+/** True when the stop is the next call, preferring exact ids over names. */
+internal fun journeyStopIsNext(stop: TransitStop, status: TransitRideStatus?): Boolean {
+    if (status == null) return false
+    return if (status.nextStopId != null && stop.id != null) status.nextStopId == stop.id
+    else stop.name == status.nextStopName
 }

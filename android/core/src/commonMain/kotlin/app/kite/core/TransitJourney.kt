@@ -52,9 +52,146 @@ data class TransitPhase(
     val path: List<LatLng> = emptyList(),
     val approximate: Boolean = false,
     val stopTimes: List<TransitStop> = emptyList(),
+    /** Provider service date, preserved so a live vehicle is only paired with the same day. */
+    val serviceDate: String? = null,
 ) {
     val vehicle: TransitLeg.Vehicle get() = TransitLeg.Vehicle.of(mode, routeType)
     val isRide: Boolean get() = kind == TransitPhaseKind.RIDE
+}
+
+/** Where the current ride position came from. Only LIVE is a provider vehicle fix. */
+enum class TransitPositionSource { LIVE, GPS, SCHEDULE, LOST }
+
+/** What the rider is between: a passed and a next stop on the same verified trip. */
+data class TransitRideStatus(
+    val source: TransitPositionSource,
+    val currentStopName: String?,
+    val nextStopName: String?,
+    val nextStopAt: Long?,
+    val label: String,
+    val currentStopId: String? = null,
+    val nextStopId: String? = null,
+    /** A matching provider row exists but is too old to be a live position. */
+    val feedStale: Boolean = false,
+    /** Provider or timetable delay, shown beside the position rather than hidden. */
+    val delayMinutes: Int? = null,
+)
+
+/**
+ * Ride position without inventing a branch. A provider vehicle only counts when the exact tripId
+ * and service date match and the fix is fresh; otherwise the rider's own GPS is shown as GPS, and
+ * a timetable position is explicitly labelled as an estimate. A timetable estimate never returns
+ * a state that can auto-alight the rider.
+ */
+object TransitRides {
+    fun status(
+        phase: TransitPhase,
+        now: Long,
+        vehicle: TransitVehicle?,
+        user: LatLng?,
+        gpsLost: Boolean = false,
+    ): TransitRideStatus {
+        // Match the exact service first. A stale row proves the feed reported this trip but its
+        // position is no longer live; it must only colour the estimate, never pose as LIVE.
+        val matching = vehicle?.takeIf {
+            it.provider == TransitProvider.OBEHY &&
+                !it.tripId.isNullOrEmpty() && it.tripId == phase.tripId &&
+                !phase.serviceDate.isNullOrEmpty() && it.serviceDate == phase.serviceDate
+        }
+        val live = matching?.takeIf { it.fresh && !it.stale }
+        if (live != null) {
+            return byLocation(
+                phase, live.location, TransitPositionSource.LIVE, now,
+                staleFeed = false, delayMinutes = live.delayMinutes,
+            )
+        }
+        if (!gpsLost && user != null) {
+            val onPath = phase.path.size >= 2 &&
+                Geo.project(user, phase.path).offset <= 250.0
+            if (onPath) {
+                return byLocation(
+                    phase, user, TransitPositionSource.GPS, now,
+                    staleFeed = matching != null, delayMinutes = phase.delayMinutes,
+                )
+            }
+        }
+        return schedule(phase, now, gpsLost, staleFeed = matching != null)
+    }
+
+    private fun byLocation(
+        phase: TransitPhase,
+        at: LatLng,
+        source: TransitPositionSource,
+        now: Long,
+        staleFeed: Boolean,
+        delayMinutes: Int?,
+    ): TransitRideStatus {
+        val stops = phase.stopTimes
+        if (phase.path.size < 2 || stops.size < 2) {
+            return schedule(phase, now, source == TransitPositionSource.LOST, staleFeed)
+        }
+        val cum = Geo.cumulative(phase.path)
+        val here = Geo.project(at, phase.path, cum)
+        val placed = stops.mapIndexedNotNull { i, s ->
+            val p = s.lat?.let { lat -> s.lng?.let { lng -> LatLng(lat, lng) } } ?: return@mapIndexedNotNull null
+            val q = Geo.project(p, phase.path, cum)
+            if (q.offset > 300.0) null else i to q.along
+        }
+        if (placed.size < 2) return schedule(phase, now, source == TransitPositionSource.LOST, staleFeed)
+        val current = placed.lastOrNull { it.second <= here.along + 30.0 }?.first
+        val next = placed.firstOrNull { it.second > here.along + 30.0 }?.first
+        return TransitRideStatus(
+            source = source,
+            currentStopName = current?.let { stops[it].name },
+            nextStopName = next?.let { stops[it].name },
+            nextStopAt = next?.let { stops[it].at },
+            currentStopId = current?.let { stops[it].id },
+            nextStopId = next?.let { stops[it].id },
+            label = when (source) {
+                TransitPositionSource.LIVE -> "Live vehicle"
+                TransitPositionSource.GPS -> "Your GPS"
+                else -> "Estimated from timetable"
+            } + staleSuffix(staleFeed) + delaySuffix(delayMinutes),
+            feedStale = staleFeed,
+            delayMinutes = delayMinutes,
+        )
+    }
+
+    private fun schedule(
+        phase: TransitPhase,
+        now: Long,
+        gpsLost: Boolean,
+        staleFeed: Boolean,
+    ): TransitRideStatus {
+        val timed = phase.stopTimes.withIndex().filter { it.value.at != null }
+        val current = timed.lastOrNull { it.value.at!! <= now }?.index
+        val next = timed.firstOrNull { it.value.at!! > now }?.index
+        val estimate = buildString {
+            if (phase.vehicle == TransitLeg.Vehicle.METRO) append("Metro · ")
+            if (gpsLost) append("GPS lost · ")
+            if (staleFeed) append("Live feed stale · ")
+            append("Estimated from timetable")
+        }
+        return TransitRideStatus(
+            source = if (gpsLost) TransitPositionSource.LOST else TransitPositionSource.SCHEDULE,
+            currentStopName = current?.let { phase.stopTimes[it].name },
+            nextStopName = next?.let { phase.stopTimes[it].name },
+            nextStopAt = next?.let { phase.stopTimes[it].at },
+            currentStopId = current?.let { phase.stopTimes[it].id },
+            nextStopId = next?.let { phase.stopTimes[it].id },
+            label = estimate + delaySuffix(phase.delayMinutes),
+            feedStale = staleFeed,
+            delayMinutes = phase.delayMinutes,
+        )
+    }
+
+    private fun staleSuffix(stale: Boolean) = if (stale) " · live feed stale" else ""
+
+    private fun delaySuffix(minutes: Int?): String = when {
+        minutes == null || minutes == 0 -> ""
+        minutes > 0 -> " · $minutes min late"
+        else -> " · ${-minutes} min early"
+    }
 }
 
 data class TransitJourneyPlan(
@@ -87,11 +224,23 @@ data class TransitJourneyState(
     fun advance(): TransitJourneyState =
         if (done) this else copy(phaseIndex = (phaseIndex + 1).coerceAtMost(plan.phases.size))
 
-    /** The manual "Nastoupil/a jsem" transition; only a WAIT phase can enter its ride. */
-    fun board(): TransitJourneyState =
-        if (phase?.kind == TransitPhaseKind.WAIT) advance() else this
+    /** True when the current walk can be skipped and its boarding WAIT entered. */
+    val canBoardFromWalk: Boolean
+        get() = phase?.kind == TransitPhaseKind.WALK &&
+            plan.phases.getOrNull(phaseIndex + 1)?.kind == TransitPhaseKind.WAIT
 
-    /** The manual "Vystoupil/a jsem" transition; only an ALIGHT phase leaves its ride. */
+    /**
+     * The manual "I'm on board" transition. From a boarding walk it skips that walk and its WAIT
+     * fence in one guarded step; from WAIT it enters the ride. A second tap sees RIDE and does
+     * nothing, so it cannot advance two phases.
+     */
+    fun board(): TransitJourneyState = when {
+        phase?.kind == TransitPhaseKind.WAIT -> advance()
+        canBoardFromWalk -> copy(phaseIndex = (phaseIndex + 2).coerceAtMost(plan.phases.size))
+        else -> this
+    }
+
+    /** The manual "I got off" transition; only an ALIGHT phase leaves its ride. */
     fun alight(): TransitJourneyState =
         if (phase?.kind == TransitPhaseKind.ALIGHT) advance() else this
 }
@@ -122,6 +271,58 @@ object TransitPhases {
         )
     }
 
+    /**
+     * A confirmed early exit: insert a real pedestrian leg from the rider's current position to the
+     * next transfer stop, or to the original destination when no transfer remains. The planned
+     * ALIGHT at the old stop is dropped; the selected trip/service identity is unchanged.
+     */
+    fun earlyExit(
+        plan: TransitJourneyPlan,
+        phaseIndex: Int,
+        here: LatLng,
+        now: Long,
+    ): TransitJourneyPlan? {
+        val ride = plan.phases.getOrNull(phaseIndex) ?: return null
+        if (ride.kind != TransitPhaseKind.RIDE) return null
+        val afterRide = plan.phases.drop(phaseIndex + 1).toMutableList()
+        if (afterRide.firstOrNull()?.kind == TransitPhaseKind.ALIGHT) afterRide.removeAt(0)
+        val transfer = afterRide.firstOrNull { it.kind == TransitPhaseKind.WAIT }
+        val target = when {
+            transfer?.from != null -> transfer.from to (
+                transfer.fromName.ifBlank {
+                    transfer.stopTimes.firstOrNull { it.id == transfer.fromStopId }?.name ?: ""
+                }
+            )
+            plan.destination?.location != null -> plan.destination.location to plan.destination.name
+            ride.to != null -> ride.to to ride.toName
+            else -> null
+        } ?: return null
+        if (afterRide.firstOrNull()?.kind == TransitPhaseKind.WALK &&
+            afterRide.first().to?.distanceTo(target.first)?.let { it < 30.0 } == true) afterRide.removeAt(0)
+        if (here.distanceTo(target.first) <= 25.0) {
+            return plan.copy(phases = plan.phases.take(phaseIndex + 1) + afterRide)
+        }
+        val seconds = here.distanceTo(target.first) / 1.35
+        val walk = TransitPhase(
+            kind = TransitPhaseKind.WALK,
+            legIndex = ride.legIndex,
+            fromName = "Your location",
+            toName = target.second.ifBlank { "the next stop" },
+            from = here,
+            to = target.first,
+            depart = now,
+            arrive = now + (seconds * 1000).toLong(),
+            durationSeconds = seconds,
+            path = emptyList(),
+            shapeKind = "routing",
+            serviceDate = ride.serviceDate,
+        )
+        return plan.copy(
+            phases = plan.phases.take(phaseIndex + 1) + walk + afterRide,
+            totalSeconds = plan.totalSeconds + seconds,
+        )
+    }
+
     /** Null when the service is cancelled or left too long ago; the UI shows another selection. */
     fun startProblem(plan: TransitJourneyPlan, nowMillis: Long, graceMillis: Long = 120_000L): String? {
         val firstRide = plan.rides.firstOrNull() ?: return "No ride in this service."
@@ -136,23 +337,26 @@ object TransitPhases {
         var previousArrive = trip.depart
         var lastRide: TransitPhase? = null
         trip.legs.forEachIndexed { index, leg ->
+            val serviceDate = leg.serviceDate ?: trip.serviceDate
             if (leg.isWalk) {
                 val stops = leg.stopTimes
                 val from = stops.firstOrNull()?.let(::point) ?: leg.path.firstOrNull()
                 val to = stops.lastOrNull()?.let(::point) ?: leg.path.lastOrNull()
                 phases.add(
-                    phase(leg, index, TransitPhaseKind.WALK, from, to, leg.depart, leg.arrive, leg.durationSeconds, leg.path),
+                    phase(leg, index, TransitPhaseKind.WALK, from, to, leg.depart, leg.arrive, leg.durationSeconds, leg.path)
+                        .copy(serviceDate = serviceDate),
                 )
                 previousArrive = leg.arrive ?: leg.scheduledArrive ?: previousArrive
             } else {
                 val gap = if (leg.depart != null && previousArrive != null) (leg.depart - previousArrive) / 1000.0 else 0.0
                 // Boarding is always an explicit phase. Even a zero-length wait keeps the manual
                 // "Nastoupil/a jsem" confirmation between arriving at the stop and entering the ride.
-                phases.add(waitPhase(leg, index, legPathStart(leg), gap))
+                phases.add(waitPhase(leg, index, legPathStart(leg), gap).copy(serviceDate = serviceDate))
                 val ride = phase(leg, index, TransitPhaseKind.RIDE, legPathStart(leg), legPathEnd(leg), leg.depart, leg.arrive, leg.durationSeconds, leg.path)
+                    .copy(serviceDate = serviceDate)
                 phases.add(ride)
                 lastRide = ride
-                phases.add(alightPhase(leg, index))
+                phases.add(alightPhase(leg, index).copy(serviceDate = serviceDate))
                 previousArrive = leg.arrive ?: leg.scheduledArrive ?: previousArrive
             }
         }
@@ -177,6 +381,7 @@ object TransitPhases {
                         durationSeconds = 0.0,
                         path = emptyList(),
                         shapeKind = "routing",
+                        serviceDate = trip.serviceDate,
                     ),
                 )
             }
@@ -236,6 +441,7 @@ object TransitPhases {
             path = clipped,
             approximate = ride.shapeKind != "provider",
             stopTimes = stops.subList(boardIndex, alightIndex + 1),
+            serviceDate = ride.serviceDate ?: trip.serviceDate,
         )
         val phases = mutableListOf<TransitPhase>()
         phases.add(
@@ -267,10 +473,11 @@ object TransitPhases {
                 realtime = ridePhase.realtime,
                 delayMinutes = ridePhase.delayMinutes,
                 stopTimes = ridePhase.stopTimes,
+                serviceDate = ridePhase.serviceDate,
             ),
         )
         phases.add(ridePhase)
-        phases.add(alightPhase(ride, ridePhase.legIndex, alightStop, arrive))
+        phases.add(alightPhase(ride, ridePhase.legIndex, alightStop, arrive).copy(serviceDate = ridePhase.serviceDate))
         return phases
     }
 
@@ -316,6 +523,7 @@ object TransitPhases {
         path = path,
         approximate = !leg.isWalk && leg.shapeKind != "provider",
         stopTimes = leg.stopTimes,
+        serviceDate = leg.serviceDate,
     )
 
     private fun waitPhase(leg: TransitLeg, index: Int, at: LatLng?, duration: Double) = TransitPhase(
@@ -344,6 +552,7 @@ object TransitPhases {
         realtime = leg.realtime,
         delayMinutes = leg.delayMinutes,
         stopTimes = leg.stopTimes,
+        serviceDate = leg.serviceDate,
     )
 
     private fun alightPhase(leg: TransitLeg, index: Int, stop: TransitStop? = null, at: Long? = null): TransitPhase {
@@ -376,6 +585,7 @@ object TransitPhases {
             realtime = leg.realtime,
             delayMinutes = stop?.delayMinutes ?: leg.delayMinutes,
             stopTimes = leg.stopTimes,
+            serviceDate = leg.serviceDate,
         )
     }
 

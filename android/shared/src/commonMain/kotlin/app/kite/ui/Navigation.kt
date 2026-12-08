@@ -503,6 +503,7 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
     val dark = LocalDark.current
     val phase = journey.phase ?: return
     var expanded by remember { mutableStateOf(false) }
+    var confirmEarlyAlight by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(nowMillis()) }
     LaunchedEffect(journey.phaseIndex) {
         while (true) {
@@ -522,6 +523,23 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
         TransitLeg(false, phase.mode, routeType = phase.routeType, line = phase.line, color = phase.color, textColor = phase.textColor)
     } else null
     val progress = nav?.progress
+    val nextPhase = journey.plan.phases.getOrNull(journey.phaseIndex + 1)
+    val canBoardFromWalk = phase.kind == TransitPhaseKind.WALK && nextPhase?.kind == TransitPhaseKind.WAIT
+    val rideStatus = if (phase.kind == TransitPhaseKind.RIDE) model.transitRideStatus else null
+    val rideStopsLeft = rideStatus?.let { status ->
+        val stops = phase.stopTimes
+        val index = when {
+            status.nextStopId != null -> stops.indexOfFirst { it.id == status.nextStopId }
+            else -> stops.indexOfFirst { it.name == status.nextStopName }
+        }
+        if (index >= 0) {
+            val left = (stops.size - index).coerceAtLeast(1)
+            if (phase.stops > 0) left.coerceAtMost(phase.stops) else left
+        } else null
+    }
+    val earlyTarget = journey.plan.phases.drop(journey.phaseIndex + 1)
+        .firstOrNull { it.kind == TransitPhaseKind.WAIT }?.fromName
+        ?: journey.plan.destination?.name ?: phase.toName
     val title = when (phase.kind) {
         TransitPhaseKind.WALK -> if (phase.toName.isBlank()) "Walk" else "Walk to ${phase.toName}"
         TransitPhaseKind.WAIT -> "Wait for ${phase.line.ifBlank { phase.vehicle.label }}"
@@ -557,7 +575,8 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
             else -> "$waitMinutes min"
         }
         TransitPhaseKind.WALK -> progress?.remainingMeters?.let { Fmt.distance(it) } ?: "Walk"
-        TransitPhaseKind.RIDE -> progress?.remainingSeconds?.let { Fmt.duration(it) } ?: Fmt.duration(phase.durationSeconds)
+        TransitPhaseKind.RIDE -> rideStopsLeft?.let { "$it stop${if (it == 1) "" else "s"}" }
+            ?: progress?.remainingSeconds?.let { Fmt.duration(it) } ?: Fmt.duration(phase.durationSeconds)
         TransitPhaseKind.ALIGHT -> phase.arrive?.let { Fmt.time(it) } ?: "Now"
     }
     val metricLabel = when (phase.kind) {
@@ -588,11 +607,35 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
                 }
                 Text(subtitle, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.9f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (rideStatus != null) {
+                    val stops = listOfNotNull(
+                        rideStatus.currentStopName?.let { "now $it" },
+                        rideStatus.nextStopName?.let { "next $it" },
+                        rideStatus.nextStopAt?.let { Fmt.time(it) },
+                    ).joinToString(" · ")
+                    val statusColor = when (rideStatus.source) {
+                        TransitPositionSource.LIVE -> Color(0xFFB9F6CA)
+                        TransitPositionSource.GPS -> Color(0xFFB3E5FC)
+                        TransitPositionSource.SCHEDULE -> Color(0xFFFFE0A3)
+                        TransitPositionSource.LOST -> Color(0xFFFFCDD2)
+                    }
+                    Text(
+                        listOfNotNull(rideStatus.label, stops.takeIf { it.isNotEmpty() }).joinToString(" · "),
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = statusColor,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (phase.kind == TransitPhaseKind.RIDE && model.transitRideAtStop) {
+                    Text("At ${phase.toName} · confirm when you get off", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFD1FAE5), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 val warning = model.transitStartError
                     ?: if (phase.cancelled) "Cancelled by the provider" else if (missed) "This departure has left" else null
                 if (warning != null) Text(warning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFFD1D1))
                 else if (model.transitPhaseLoading) Text("Planning the walk…", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
-                else if (nav?.gpsLost == true) Text("GPS lost · continuing on the route", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
+                else if (nav?.gpsLost == true && rideStatus?.source != TransitPositionSource.LOST) {
+                    Text("GPS lost · continuing on the route", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
+                }
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(metric, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
@@ -600,25 +643,49 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
             }
         }
 
-        if (phase.kind == TransitPhaseKind.WAIT || phase.kind == TransitPhaseKind.ALIGHT ||
-            (phase.kind == TransitPhaseKind.RIDE && phase.cancelled)) {
+        if (phase.kind == TransitPhaseKind.WAIT || canBoardFromWalk || phase.kind == TransitPhaseKind.RIDE ||
+            phase.kind == TransitPhaseKind.ALIGHT) {
+            val boardNow = phase.kind == TransitPhaseKind.WAIT || canBoardFromWalk
             val action = when {
                 phase.cancelled || missed -> "Choose another trip" to { model.endTransitJourney() }
-                phase.kind == TransitPhaseKind.WAIT -> "I boarded" to { model.boardTransit() }
+                boardNow -> "I'm on board" to { model.boardTransit() }
+                phase.kind == TransitPhaseKind.RIDE && model.transitRideAtStop -> "I got off" to { model.alightTransit() }
+                phase.kind == TransitPhaseKind.RIDE -> "I got off" to { confirmEarlyAlight = true }
                 else -> "I got off" to { model.alightTransit() }
             }
             AuroraPrimaryButton(
                 title = action.first,
-                icon = if (phase.kind == TransitPhaseKind.WAIT) Icons.Filled.DirectionsBus else Icons.Filled.Logout,
+                icon = if (boardNow) Icons.Filled.DirectionsBus else Icons.Filled.Logout,
                 subtitle = when {
+                    phase.cancelled || missed -> "This service is cancelled or has left"
+                    canBoardFromWalk -> "Skip the walk to ${phase.toName}"
                     phase.kind == TransitPhaseKind.WAIT -> "${phase.fromName} · ${phase.line}"
-                    phase.kind == TransitPhaseKind.RIDE -> "This service is cancelled"
+                    phase.kind == TransitPhaseKind.RIDE ->
+                        if (model.transitRideAtStop) "At ${phase.toName}" else "Early exit · walk to $earlyTarget"
                     else -> "Continue to the next step"
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 height = 48.dp,
                 onClick = action.second,
             )
+            if (confirmEarlyAlight) {
+                AlertDialog(
+                    onDismissRequest = { confirmEarlyAlight = false },
+                    title = { Text("Leave the ride early?") },
+                    text = {
+                        Text("Kite will use your current location and walk you to $earlyTarget. The rest of the service is skipped.")
+                    },
+                    confirmButton = {
+                        TextButton({
+                            confirmEarlyAlight = false
+                            model.alightTransit(early = true)
+                        }) { Text("I got off here") }
+                    },
+                    dismissButton = {
+                        TextButton({ confirmEarlyAlight = false }) { Text("Stay on") }
+                    },
+                )
+            }
         }
 
         if (expanded) {

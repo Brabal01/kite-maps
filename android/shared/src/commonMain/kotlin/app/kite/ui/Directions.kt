@@ -150,7 +150,8 @@ private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: Transit
             if (waitMins != null) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text(if (waitMins <= 0) "Now" else "$waitMins min", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                    Text("${Fmt.duration(trip.durationSeconds)}", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
+                    Text("${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}",
+                        fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
                 }
             }
         }
@@ -535,10 +536,36 @@ fun TripHeader(model: AppModel) {
             Box(Modifier.weight(1f)) {
                 val r = d.route
                 when {
-                    d.transit -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(d.pickedTrip?.let { Fmt.duration(it.durationSeconds) } ?: "Transit", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold,
-                            color = Aurora.mint(dark))
-                        Text("Public transport · Transitous plan", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = secondaryText)
+                    d.transit -> Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val pickedTrip = d.pickedTrip
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Public transport", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+                                    color = Aurora.mint(dark))
+                                Text(
+                                    pickedTrip?.let { t ->
+                                        listOfNotNull(
+                                            listOfNotNull(t.depart?.let { clock(it) }, t.arrive?.let { clock(it) })
+                                                .takeIf { it.size == 2 }?.joinToString(" – "),
+                                            "${t.transfers} transfer${if (t.transfers == 1) "" else "s"}",
+                                            if (t.realtime) "Live" else "Timetable",
+                                            t.provider.label,
+                                        ).joinToString(" · ")
+                                    } ?: "Finding departures…",
+                                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (pickedTrip != null && pickedTrip.rides.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                pickedTrip.rides.forEachIndexed { i, leg ->
+                                    if (i > 0) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText,
+                                        modifier = Modifier.size(12.dp))
+                                    LineChip(leg)
+                                }
+                            }
+                        }
                     }
                     r != null -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(Fmt.duration(r.durationSeconds), fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(r, dark),
@@ -799,8 +826,17 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
         model.setTransitTime(kind, whenAt)
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val hereName = state.origin?.name ?: "Your location"
+        Text(
+            listOf(
+                if (state.reversed) state.destination.name else hereName,
+                if (state.reversed) hereName else state.destination.name,
+            ).joinToString(" → "),
+            fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            listOf("Leave now", "Depart at", "Arrive by").forEachIndexed { i, label ->
+            listOf("Now", "Depart at", "Arrive by").forEachIndexed { i, label ->
                 SegmentedButton(kind == i, { kind = i; model.setTransitTime(i, whenAt) }, SegmentedButtonDefaults.itemShape(i, 3)) { Text(label, maxLines = 1) }
             }
         }
@@ -817,11 +853,12 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
     val trips = state.trips
     when {
         trips != null && trips.isNotEmpty() -> {
-            Column {
-                val bestSec = trips.minOfOrNull { it.durationSeconds } ?: 0.0
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val bestIndex = trips.indices.minByOrNull { trips[it].durationSeconds } ?: 0
                 trips.forEachIndexed { i, t ->
-                    Box(Modifier.tap { model.selectTrip(i) }) { TripRow(model, t, t.id == state.pickedTrip?.id, t.durationSeconds <= bestSec + 30) }
-                    HorizontalDivider()
+                    Box(Modifier.tap { model.selectTrip(i) }) {
+                        TripRow(model, t, t.id == state.pickedTrip?.id, i == bestIndex)
+                    }
                 }
             }
             state.pickedTrip?.let { t ->
@@ -842,30 +879,49 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
 @Composable
 fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean = false) {
     val dark = LocalDark.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-        .background(if (picked) secondaryText.copy(alpha = 0.14f) else Color.Transparent)
-        .border(1.dp, if (picked) Aurora.accent(dark) else Color.Transparent, RoundedCornerShape(12.dp))
-        .padding(vertical = 10.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val a = trip.depart; val b = trip.arrive
-            if (a != null && b != null) Text("${clock(a)} – ${clock(b)}", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText)
-            Spacer(Modifier.weight(1f))
-            if (best) {
-                Text("Best", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Color.White,
-                    modifier = Modifier.clip(CircleShape).background(Aurora.accent(dark)).padding(horizontal = 8.dp, vertical = 3.dp))
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(Fmt.duration(trip.durationSeconds), fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText)
-        }
+    val startName = trip.legs.firstOrNull { !it.isWalk }?.fromName
+        ?: trip.legs.firstOrNull()?.fromName.orEmpty()
+    val endName = trip.legs.lastOrNull { !it.isWalk }?.toName
+        ?: trip.legs.lastOrNull()?.toName.orEmpty()
+    Column(
+        Modifier.fillMaxWidth()
+            .auroraCard(RoundedCornerShape(18.dp), selected = picked)
+            .then(
+                if (picked && dark) Modifier.background(Aurora.accent(dark).copy(alpha = 0.12f))
+                else Modifier,
+            )
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val a = trip.depart; val b = trip.arrive
+                if (a != null && b != null) Text(
+                    "${clock(a)} – ${clock(b)}",
+                    fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
+                )
+                Text(
+                    listOfNotNull(startName.takeIf { it.isNotBlank() }, endName.takeIf { it.isNotBlank() }).joinToString(" → "),
+                    fontSize = KType.caption2, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (best) Text("Best", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.clip(CircleShape).background(Aurora.accent(dark)).padding(horizontal = 8.dp, vertical = 3.dp))
+            Text(Fmt.duration(trip.durationSeconds), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}", fontSize = KType.caption, color = secondaryText)
             if (trip.realtime) Text("Live", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Vela.open)
             else Text("Timetable", fontSize = KType.caption2, color = secondaryText)
+            trip.rides.firstOrNull()?.delayMinutes?.let { late ->
+                Text(if (late > 0) "$late min late" else if (late < 0) "${-late} min early" else "On time",
+                    fontSize = KType.caption2, color = if (late > 1) Vela.closed else Vela.open)
+            }
             Text("· ${trip.provider.label}", fontSize = KType.caption2, color = secondaryText)
             trip.note?.let { Text("· $it", fontSize = KType.caption2, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        // Wraps onto more lines for trips with many changes, like Google Maps does.
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // The whole shape of the journey, compact enough for the reduced sheet.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             trip.legs.forEachIndexed { i, leg ->
                 val previous = trip.legs.getOrNull(i - 1)
                 val previousArrive = previous?.arrive
@@ -879,23 +935,19 @@ fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean =
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (i > 0) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(12.dp))
-                    if (leg.isWalk) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (leg.isWalk) {
+                        val transfer = trip.legs.drop(i + 1).any { !it.isWalk }
                         Icon(Icons.AutoMirrored.Filled.DirectionsWalk, null, tint = secondaryText, modifier = Modifier.size(16.dp))
-                        Text("Walk ${kotlin.math.round(leg.durationSeconds / 60).toLong()} min", fontSize = KType.caption2, color = secondaryText)
+                        Text(
+                            (if (transfer) "Transfer " else "Walk ") +
+                                "${kotlin.math.round(leg.durationSeconds / 60).toLong()} min",
+                            fontSize = KType.caption2, color = secondaryText,
+                        )
                     } else {
                         Box(Modifier.tap { model.openTransitLine(leg.tripId, trip) }) { LineChip(leg) }
                         Text("${kotlin.math.round(leg.durationSeconds / 60).toLong()} min", fontSize = KType.caption2, color = secondaryText)
                     }
                 }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val first = trip.rides.firstOrNull()
-            first?.depart?.let { Text("${clock(it)} from ${first.fromName}", fontSize = KType.caption, color = secondaryText, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) }
-            first?.delayMinutes?.let { late ->
-                Text(if (late > 0) "$late min late" else if (late < 0) "${-late} min early" else "On time", fontSize = KType.caption,
-                    color = if (late > 1) Vela.closed else Vela.open)
             }
         }
         if (picked) {
@@ -904,7 +956,7 @@ fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean =
                 icon = Icons.Filled.Navigation,
                 subtitle = "Walk → wait → ride → get off",
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                height = 44.dp,
+                height = 46.dp,
             ) {
                 if (trip.cancelled) model.notice = "Choose another trip from the list."
                 else model.startTransitNavigation(trip)

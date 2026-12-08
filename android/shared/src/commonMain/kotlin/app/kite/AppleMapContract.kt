@@ -370,6 +370,28 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             }
     }
 
+    // 1b2. Active ride: current and next stop stay visible while the full-line sheet is closed.
+    model.transitJourney?.takeIf { it.phase?.kind == TransitPhaseKind.RIDE }?.let { journey ->
+        val status = model.transitRideStatus
+        journey.phase?.stopTimes.orEmpty()
+            .filter { stop -> journeyStopMatches(stop, status) }
+            .take(2)
+            .forEach { stop ->
+                val lat = stop.lat ?: return@forEach
+                val lng = stop.lng ?: return@forEach
+                val next = journeyStopIsNext(stop, status)
+                pins += MapPinItem(
+                    id = "journey-stop:${stop.id ?: "${stop.name}:${stop.sequence}"}",
+                    lat = lat, lng = lng,
+                    title = listOfNotNull(if (next) "Next" else "Now", stop.name).joinToString(" · "),
+                    subtitle = stop.platform?.let { "Platform $it" } ?: "",
+                    kind = "transit-stop",
+                    colorHex = if (next) 0x0055FFL else 0x0F766EL,
+                    selected = next,
+                )
+            }
+    }
+
     // 1c. Provider stops at a city zoom: one pin per parent, with the child/provider ids in the
     // pin identity so a tap opens the same stop's board.
     if (s.transitStops && cameraZoom >= 14.0 && (nav == null || model.transitJourney != null)) {
@@ -401,8 +423,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     // 1d. Live transit vehicles. Fresh and stale are visibly different; a stale row is never
     // labelled live. Transitous does not publish live positions, so this only has Oběhy rows.
-    if (s.transitVehicles && cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)) {
-        model.kiteMap?.transitVehicleItems().orEmpty().filter { inside(viewport, it.location) }.take(300).forEach { v ->
+    if ((s.transitVehicles || model.transitJourney != null) && cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)) {
+        val shownVehicles = if (s.transitVehicles) model.kiteMap?.transitVehicleItems().orEmpty()
+        else listOfNotNull(model.transitLiveVehicle)
+        shownVehicles.filter { inside(viewport, it.location) }.take(300).forEach { v ->
             pins += MapPinItem(
                 id = "transit-vehicle:${v.provider.key}:${v.id}",
                 lat = v.location.lat,

@@ -146,6 +146,12 @@ class AppModel {
     private var transitLineJob: Job? = null
     /** The active itinerary, kept across renderer switches and returning from the background. */
     var transitJourney by mutableStateOf<TransitJourneyState?>(null); private set
+    /** Live/GPS/timetable position for the current ride phase; null outside a ride. */
+    var transitRideStatus by mutableStateOf<TransitRideStatus?>(null); private set
+    var transitLiveVehicle by mutableStateOf<TransitVehicle?>(null); private set
+    /** The ride reached its alighting stop; only the rider can leave it. */
+    var transitRideAtStop by mutableStateOf(false); private set
+    private var transitStatusJob: Job? = null
     /** A start/phase problem shown in the transit detail or active banner. */
     var transitStartError by mutableStateOf<String?>(null)
     /** A pedestrian route is being planned for the current phase. */
@@ -1119,7 +1125,12 @@ class AppModel {
             transitStartError = "Choose where you get off first."
             return
         }
-        val plan = TransitPhases.build(t, boarding, alight, d?.destination)
+        // A reversed plan travels from the selected place to the rider, so its final walk belongs
+        // at the rider's location, not back at the place the trip started from.
+        val finalDestination = if (d?.reversed == true) {
+            d.origin ?: userLatLng?.let { Place("transit-final", "Your location", it, source = "transit") }
+        } else d?.destination
+        val plan = TransitPhases.build(t, boarding, alight, finalDestination)
         if (plan == null) {
             transitStartError = "This service has no usable route for guidance. Choose another trip."
             return
@@ -1163,24 +1174,73 @@ class AppModel {
             durationSeconds = seconds,
             path = emptyList(),
             shapeKind = "routing",
+            serviceDate = first.serviceDate,
         )
         return plan.copy(phases = listOf(walk) + plan.phases, totalSeconds = plan.totalSeconds + seconds)
     }
 
-    /** Manual "Nastoupil/a jsem": only the waiting phase can enter its ride. */
+    /**
+     * Manual "I'm on board". From WAIT it enters the ride; from the walk straight to that stop it
+     * skips the walk and its WAIT fence in one guarded transition. A repeated tap sees RIDE and
+     * does nothing, so it cannot advance twice.
+     */
     fun boardTransit() {
         val s = transitJourney ?: return
-        if (s.phase?.kind != TransitPhaseKind.WAIT) return
+        if (s.phase?.kind != TransitPhaseKind.WAIT && !s.canBoardFromWalk) return
         val next = s.board()
+        if (next.phaseIndex == s.phaseIndex) return
+        transitStartError = null
+        transitRideAtStop = false
         transitJourney = next
         if (next.done) endTransitJourney() else startTransitPhase(next)
     }
 
-    /** Manual "Vystoupil/a jsem": only the alighting phase continues the itinerary. */
-    fun alightTransit() {
+    /**
+     * Manual "I got off". At the planned alighting call it just continues. During RIDE it is an
+     * early exit: the rider's current position is routed on foot to the next transfer stop, or to
+     * the original destination when there is no transfer. No location means no false confirmation.
+     */
+    fun alightTransit(early: Boolean = false) {
         val s = transitJourney ?: return
+        if (early && s.phase?.kind == TransitPhaseKind.RIDE) {
+            earlyAlight(s)
+            return
+        }
+        // Reaching the planned stop is not the same as leaving early: continue the itinerary
+        // without inserting a second walk to the same place.
+        if (s.phase?.kind == TransitPhaseKind.RIDE && transitRideAtStop) {
+            var next = s.advance()
+            if (next.phase?.kind == TransitPhaseKind.ALIGHT) next = next.advance()
+            transitJourney = next
+            transitRideAtStop = false
+            if (next.done) endTransitJourney() else startTransitPhase(next)
+            return
+        }
         if (s.phase?.kind != TransitPhaseKind.ALIGHT) return
         val next = s.alight()
+        if (next.phaseIndex == s.phaseIndex) return
+        transitJourney = next
+        transitRideAtStop = false
+        if (next.done) endTransitJourney() else startTransitPhase(next)
+    }
+
+    private fun earlyAlight(s: TransitJourneyState) {
+        val here = location.last?.takeIf { it.usableForRoute && it.ageMs <= 60_000 }?.coord
+        if (here == null) {
+            transitStartError = "Waiting for your location before an early exit."
+            mapTick++
+            return
+        }
+        val plan = TransitPhases.earlyExit(s.plan, s.phaseIndex, here, nowMillis())
+        if (plan == null) {
+            transitStartError = "No walking target is available for an early exit."
+            mapTick++
+            return
+        }
+        val next = s.copy(plan = plan, phaseIndex = s.phaseIndex + 1)
+        transitStartError = null
+        transitRideAtStop = false
+        notice = "Left early · walking to ${next.phase?.toName ?: "the next stop"}"
         transitJourney = next
         if (next.done) endTransitJourney() else startTransitPhase(next)
     }
@@ -1199,22 +1259,69 @@ class AppModel {
     private fun stopTransitNavigation() {
         transitJourneyJob?.cancel()
         transitJourneyJob = null
+        transitStatusJob?.cancel()
+        transitStatusJob = null
         nav?.stop()
         nav = null
         glide.stop()
         transitPhaseLoading = false
+        transitRideStatus = null
+        transitLiveVehicle = null
+        transitRideAtStop = false
         mapTick++
     }
 
     private fun startTransitPhase(state: TransitJourneyState) {
         stopTransitNavigation()
+        transitStartError = null
         val phase = state.phase ?: return
+        transitRideAtStop = false
         when (phase.kind) {
             TransitPhaseKind.WALK -> planTransitWalk(state, phase)
-            TransitPhaseKind.WAIT -> showTransitPoint(phase.from ?: phase.to, 16.2)
-            TransitPhaseKind.RIDE -> startTransitRide(state, phase)
+            TransitPhaseKind.WAIT -> {
+                refreshTransitRideStatus()
+                showTransitPoint(phase.from ?: phase.to, 16.2)
+            }
+            TransitPhaseKind.RIDE -> {
+                startTransitRide(state, phase)
+                startTransitStatusTicker()
+            }
             TransitPhaseKind.ALIGHT -> showTransitPoint(phase.to ?: phase.from, 16.4)
         }
+    }
+
+    private fun startTransitStatusTicker() {
+        transitStatusJob?.cancel()
+        transitStatusJob = scope.launch {
+            while (true) {
+                delay(2_000)
+                if (transitJourney?.phase?.kind != TransitPhaseKind.RIDE) break
+                map?.let { kiteMap?.loadTransitVehicles(it) }
+                refreshTransitRideStatus()
+            }
+        }
+    }
+
+    private fun refreshTransitRideStatus() {
+        val s = transitJourney ?: return
+        val phase = s.phase
+        if (phase?.kind != TransitPhaseKind.RIDE) {
+            if (transitRideStatus != null) { transitRideStatus = null; transitLiveVehicle = null; mapTick++ }
+            return
+        }
+        val live = kiteMap?.matchingVehicleFor(phase.tripId, phase.serviceDate)
+        val user = location.last?.takeIf { it.usableForRoute && it.ageMs <= 30_000 }?.coord
+        val status = TransitRides.status(
+            phase = phase,
+            now = nowMillis(),
+            vehicle = live,
+            user = user,
+            gpsLost = nav?.gpsLost == true,
+        )
+        val changed = status != transitRideStatus || live?.id != transitLiveVehicle?.id
+        transitRideStatus = status
+        transitLiveVehicle = live
+        if (changed) mapTick++
     }
 
     /** The walk uses the real pedestrian router; the provider walk shape is only a fallback. */
@@ -1233,7 +1340,8 @@ class AppModel {
             } else null
             transitJourneyJob = null
             val current = transitJourney ?: return@launch
-            if (current.plan.trip.id != state.plan.trip.id || current.phaseIndex != state.phaseIndex) return@launch
+            if (current.plan.trip.id != state.plan.trip.id || current.phaseIndex != state.phaseIndex ||
+                current.startedAt != state.startedAt) return@launch
             transitPhaseLoading = false
             val fallbackPath = phase.path
             val route = fetched ?: if (fallbackPath.size >= 2) {
@@ -1255,11 +1363,16 @@ class AppModel {
             mapTick++
             return
         }
+        // Boarding switches the map to the selected service. With a fix the follow camera takes
+        // over at once; without one, show the whole ride so the line and stops are still visible.
+        if (location.last?.takeIf { it.usableForRoute } == null) frame(path, bottomFraction = 0.34f, top = 170)
         val color = TransitStyle.baseColor(phase.color, phase.vehicle)
         // DRIVE mode gives the tunnel estimator and a stable follow camera; quiet mode suppresses
         // turn voice, rerouting and every driving alert. The map line keeps the transit colour.
         val route = transitRoute(path, TravelMode.DRIVE, phase.durationSeconds, color, phase)
         startTransitNavigator(state, phase, route, quiet = true)
+        map?.let { kiteMap?.loadTransitVehicles(it) }
+        refreshTransitRideStatus()
     }
 
     private fun transitRoute(
@@ -1309,16 +1422,26 @@ class AppModel {
         nav = n
         n.onArrived = {
             val current = transitJourney
-            if (current != null && current.plan.trip.id == state.plan.trip.id && current.phaseIndex == state.phaseIndex) {
-                val next = current.advance()
-                transitJourney = next
-                if (next.done) endTransitJourney() else startTransitPhase(next)
+            if (nav === n && current != null && current.plan.trip.id == state.plan.trip.id &&
+                current.phaseIndex == state.phaseIndex && current.startedAt == state.startedAt) {
+                // A ride reaching its end is an arrival at the stop, never an automatic alight:
+                // the rider confirms "I got off". A scheduled estimate can therefore never exit.
+                if (current.phase?.kind == TransitPhaseKind.RIDE) {
+                    transitRideAtStop = true
+                    refreshTransitRideStatus()
+                    mapTick++
+                } else {
+                    val next = current.advance()
+                    transitJourney = next
+                    if (next.done) endTransitJourney() else startTransitPhase(next)
+                }
             }
         }
         n.onRouteChanged = { mapTick++ }
         n.onEstimate = { f ->
             val current = transitJourney
-            if (current != null && current.plan.trip.id == state.plan.trip.id && current.phaseIndex == state.phaseIndex) {
+            if (nav === n && current != null && current.plan.trip.id == state.plan.trip.id &&
+                current.phaseIndex == state.phaseIndex && current.startedAt == state.startedAt) {
                 n.handle(f, estimated = true)
                 if (nav === n && transitJourney != null) followCamera(n, f, animated = true)
                 mapTick++
@@ -1592,6 +1715,7 @@ class AppModel {
             current?.handle(f)
             val active = nav
             if (active != null && transitJourney != null) followCamera(active, f, animated = true)
+            refreshTransitRideStatus()
             mapTick++
             return
         }

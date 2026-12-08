@@ -397,6 +397,9 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.previewIndex
             model.transitLine
             model.transitLine?.selectedStopId
+            model.transitJourney
+            model.transitRideStatus
+            model.transitLiveVehicle
             model.openNowOnly
             model.rating4Only
             model.routeReports
