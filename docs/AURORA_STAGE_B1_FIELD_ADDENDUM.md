@@ -26,14 +26,22 @@ Fix:
 
 - `PuckFix` now carries `maneuverAlongMeters` (only real turn/roundabout boundaries, not straight
   instructions). `NavGlide` passes the next turn boundary on every fix.
-- A credible stop is `speed in 0..0.5 m/s`, good enough accuracy, on-route, offset <50 m. On the
-  **first** credible stop, `push()` snaps the displayed point to the confirmed stop along-distance,
+- A credible stop is `speed in 0..0.5 m/s`, good enough accuracy, and an along-route position
+  even when the raw fix is slightly off-route (wide turn pocket, offset <80 m). On the **first**
+  credible stop, `push()` snaps/freezes the displayed point on the confirmed stop length,
   immediately discarding any previous coast, even when the sample is older than 1.5 s. A late stop
   is marked stale after this clamp, so following frames stay put.
+- The previous accepted sample's speed/time is tracked. A drop of at least 2 m/s at >= 1 m/s²
+  (for example 12 → 5 m/s) zeroes forward coasting immediately, so the arrow eases only onto the
+  confirmed point, not past it.
 - While waiting between samples, `advance()` caps forward extrapolation at
   `nextTurn - fixAlong - 1 m` when a confirmed fix is before the boundary, and clamps the displayed
   along-distance to that boundary. The cap is released only by a new accepted fix that reaches or
   passes the turn. This protects against a delayed sample and against an inaccurate one.
+- `RouteEstimation` in core bounds tunnel/dead-reckoning progress independently: it refuses to
+  extrapolate at a sharply braking vehicle and rejects any proposed estimate at/after the next real
+  non-straight maneuver boundary (`-1 m`). `Navigator.estimate` finds that boundary and stops
+  estimating there; no estimated fix can advance past the left turn or drop its instruction/lanes.
 - The arrow, progress and voice all use the same `Navigator` progress; no premature step completion
   is created. Once a moving fix reaches the turn branch, the boundary changes and the arrow resumes
   smoothly.
@@ -49,6 +57,11 @@ Deterministic tests (`AuroraStageB1FieldTests`):
 - `aLateButCredibleStopStillCancelsCoastingImmediately` covers a 2 s-delayed zero-speed sample.
 - `aCrediblePullAwayResumesWithoutStickingAtTheBoundary` verifies the cap releases for a genuine
   moving fix.
+- `deceleratingApproachTwelveToFiveToZeroNeverOvershootsTheTurn` checks every frame of a 12 → 5 → 0
+  braking approach.
+- `aLateStopSlightlyOffRouteFreezesTheRemainingCoast` covers a wide turn pocket.
+- `routeEstimationStopsBeforeTheNextTurn` and `RouteEstimation.nextTurn` verify that dead reckoning
+  stops at a left turn and that a straight step is not treated as a tunnel boundary.
 - `oneOutlierPastTheJunctionDoesNotMoveConfirmedProgress` covers one outlier, and
   `genuineConsecutiveDepartureStillBecomesOffRoute` verifies true departure still becomes off-route.
 

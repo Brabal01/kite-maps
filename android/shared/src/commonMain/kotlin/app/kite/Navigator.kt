@@ -117,6 +117,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** Where along the route, how fast and when the estimate started from (the last real fix). */
     private class EstimateFrom(val along: Double, val speed: Double, val atMs: Long)
     private var estimateFrom: EstimateFrom? = null
+    /** Recent real samples show active braking; never extrapolate the car through a junction. */
+    private var lastRealSpeedMps = 0.0
+    private var lastRealFixAt = 0L
+    private var recentlyDecelerating = false
     /** An estimated position for the app to show, in place of the fix GPS didn't send. */
     var onEstimate: ((Fix) -> Unit)? = null
     /** A clearly faster way found on the way, offered on a card before it's taken. */
@@ -234,6 +238,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val p = progress ?: return
         val last = lastFix ?: return
         if (arrived || stopped || route.mode != TravelMode.DRIVE || gap <= 3 || rerouting) return
+        if (recentlyDecelerating) {
+            estimateFrom = null
+            if (estimating) estimating = false
+            return
+        }
         if (estimateFrom == null) {
             if (p.offRoute || p.offsetMeters >= 30 || speedMps < 5 || p.remainingMeters <= 400) return
             // Started again after a new route was taken mid-tunnel: from where the estimate had got to, now.
@@ -241,7 +250,20 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
         val e = estimateFrom ?: return
         val t = (elapsedRealtime() - e.atMs) / 1000.0
-        val along = e.along + e.speed * t
+        val nextTurn = RouteEstimation.nextTurn(route.maneuvers, p.alongMeters)
+        val along = RouteEstimation.along(
+            startAlong = e.along,
+            speedMps = e.speed,
+            elapsedSeconds = t,
+            nextTurnAlong = nextTurn,
+            decelerating = recentlyDecelerating,
+        ) ?: run {
+            // Braking or a turn boundary: stop guessing progress here. The puck's own boundary
+            // clamp keeps the arrow before the junction until a real fix arrives.
+            estimateFrom = null
+            if (estimating) estimating = false
+            return
+        }
         if (t >= 180 || along >= Geo.length(route.polyline) - 300) {
             // Too long without GPS to keep guessing: stop, and the screen says the signal is lost.
             if (estimating) estimating = false
@@ -381,6 +403,13 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             realFixMs = elapsedRealtime()
             estimateFrom = null
             if (estimating) estimating = false
+            if (loc.speedKnown && lastRealFixAt > 0L && loc.elapsedMs > lastRealFixAt) {
+                val dt = (loc.elapsedMs - lastRealFixAt) / 1000.0
+                val drop = lastRealSpeedMps - loc.speed
+                recentlyDecelerating = dt in 0.0..5.0 && drop >= 2.0 && (dt == 0.0 || drop / dt >= 1.0)
+            }
+            lastRealSpeedMps = if (loc.speedKnown) max(0.0, loc.speed) else 0.0
+            lastRealFixAt = loc.elapsedMs
         }
         if (!demoAlerts) speedMps = max(0.0, loc.speed)
         val course = heading(loc)

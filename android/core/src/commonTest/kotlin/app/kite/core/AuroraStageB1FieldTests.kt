@@ -3,6 +3,8 @@ package app.kite.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Stage B.1 field regression: camera ownership, braking before a turn, outliers and HUD priority. */
@@ -20,6 +22,7 @@ class AuroraStageB1FieldTests {
         maneuver: Double? = 100.0,
         onRoute: Boolean = true,
         offset: Double = 0.0,
+        keepAlongOffRoute: Boolean = false,
     ): PuckFix {
         val p = at(along)
         return PuckFix(
@@ -28,7 +31,7 @@ class AuroraStageB1FieldTests {
             speedMps = speed,
             courseDeg = 0.0,
             ageSeconds = age,
-            alongMeters = if (onRoute) along else null,
+            alongMeters = if (onRoute || keepAlongOffRoute) along else null,
             offRoute = !onRoute,
             offsetMeters = offset,
             routeBearingDeg = 0.0,
@@ -91,6 +94,69 @@ class AuroraStageB1FieldTests {
         t += 1.0
         val resumed = motion.advance(t + 0.5, 0.5, TravelMode.DRIVE)
         assertTrue((resumed.alongMeters ?: 0.0) > 96.0, "a confirmed moving fix must resume the arrow")
+    }
+
+    @Test
+    fun deceleratingApproachTwelveToFiveToZeroNeverOvershootsTheTurn() {
+        val motion = PuckMotion()
+        motion.push(line, fix(70.0, speed = 12.0), TravelMode.DRIVE, 0.0, jump = true)
+        var t = 0.0
+        repeat(5) { t += 0.1; motion.advance(t, 0.1, TravelMode.DRIVE) }
+        motion.push(line, fix(82.0, speed = 5.0), TravelMode.DRIVE, 0.5, jump = false)
+        var maxAlong = 70.0
+        repeat(10) {
+            t += 0.1
+            maxAlong = maxOf(maxAlong, motion.advance(t, 0.1, TravelMode.DRIVE).alongMeters ?: 0.0)
+        }
+        assertTrue(maxAlong < 100.0, "12 -> 5 m/s must stop extrapolating across the turn: $maxAlong")
+        val stopped = motion.push(line, fix(96.0, speed = 0.0), TravelMode.DRIVE, t, jump = false)
+        assertEquals(96.0, stopped.alongMeters ?: -1.0, 0.01)
+        repeat(20) {
+            t += 0.05
+            assertTrue((motion.advance(t, 0.05, TravelMode.DRIVE).alongMeters ?: 0.0) <= 96.01)
+        }
+    }
+
+    @Test
+    fun aLateStopSlightlyOffRouteFreezesTheRemainingCoast() {
+        val motion = PuckMotion()
+        motion.push(line, fix(80.0, speed = 12.0), TravelMode.DRIVE, 0.0, jump = true)
+        var t = 0.0
+        repeat(8) { t += 0.1; motion.advance(t, 0.1, TravelMode.DRIVE) }
+        val stopped = motion.push(
+            line,
+            fix(96.0, speed = 0.0, age = 2.0, onRoute = false, offset = 45.0, keepAlongOffRoute = true),
+            TravelMode.DRIVE, t, jump = false,
+        )
+        val frozen = stopped.coord
+        repeat(20) {
+            t += 0.05
+            val f = motion.advance(t, 0.05, TravelMode.DRIVE)
+            assertTrue(f.coord.distanceTo(frozen) < 0.01, "a wide-pocket stop must not keep coasting")
+        }
+    }
+
+    // Route estimation while GPS is missing must stop at the next real turn, not just at the
+    // end of the route.
+
+    @Test
+    fun routeEstimationStopsBeforeTheNextTurn() {
+        assertEquals(90.0, RouteEstimation.along(80.0, 10.0, 1.0, nextTurnAlong = 100.0,
+            decelerating = false) ?: -1.0, 0.001)
+        assertNull(RouteEstimation.along(80.0, 10.0, 2.0, nextTurnAlong = 100.0,
+            decelerating = false), "the proposed estimate would cross the left turn")
+        assertNull(RouteEstimation.along(80.0, 10.0, 0.5, nextTurnAlong = 100.0,
+            decelerating = true), "a braking vehicle must stop estimating")
+        assertEquals(104.0, RouteEstimation.along(80.0, 12.0, 2.0, nextTurnAlong = null,
+            decelerating = false) ?: -1.0, 0.001)
+        val maneuvers = listOf(
+            Maneuver(ManeuverType.DEPART, "Start", line.first(), 0.0, 0.0),
+            Maneuver(ManeuverType.STRAIGHT, "Continue", at(40.0), 40.0, 60.0),
+            Maneuver(ManeuverType.TURN_LEFT, "Turn left", at(100.0), 100.0, 40.0),
+        )
+        assertEquals(100.0, RouteEstimation.nextTurn(maneuvers, 30.0) ?: -1.0, 0.001,
+            "a straight step is not a tunnel boundary")
+        assertNull(RouteEstimation.nextTurn(maneuvers, 110.0))
     }
 
     // 2. Route matching: one outlier does not snap progress to a far branch; a genuine departure

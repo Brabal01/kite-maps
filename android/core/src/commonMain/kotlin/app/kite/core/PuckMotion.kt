@@ -59,6 +59,8 @@ class PuckMotion {
     private var fixAccuracy = 0.0
     private var fixAgeAtPush = 0.0
     private var fixManeuverAlong: Double? = null
+    /** The last two accepted samples show a real braking trend; no constant-speed coasting. */
+    private var fixDecelerating = false
     private var onRoute = false
     private var hasFix = false
     /** The newest sample came too late to be a live position: no prediction and no interpolation. */
@@ -100,15 +102,23 @@ class PuckMotion {
         // already displayed puck forward: the user may be standing still while the phone catches up.
         val first = shownCoord == null
         val late = fix.ageSeconds > 1.5
-        // A credible zero-speed sample cancels coasting even when the phone delivered it late. The
-        // previous version returned early for every late sample, so the arrow kept rolling through
-        // the junction until the following fix.
+        // A credible zero-speed sample cancels coasting even when the phone delivered it late, and
+        // even when it sits a little off the route (a wide turn pocket).
         val credibleStop = fix.speedMps in 0.0..0.5 && fix.accuracyMeters <= 60.0 &&
-            fix.onRoute && fix.offsetMeters < 50.0 && fix.alongMeters != null
+            fix.alongMeters != null && fix.offsetMeters < 80.0
         if (late && !first && !credibleStop) {
             stale = true
             return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
         }
+        // Track real deceleration between accepted samples: constant-speed extrapolation while
+        // braking is the second half of the junction-overshoot bug.
+        val previousSpeed = fixSpeed
+        val previousFixAt = fixAt
+        val speedDrop = previousSpeed - fix.speedMps
+        val sincePrevious = max(0.0, nowSeconds - previousFixAt)
+        val decelerating = hasFix && previousSpeed > 0.5 && speedDrop >= 2.0 &&
+            (sincePrevious <= 0.0 || speedDrop / sincePrevious >= 1.0)
+        fixDecelerating = decelerating
         stale = late
         fixAt = nowSeconds
         fixAlong = fix.alongMeters ?: 0.0
@@ -127,12 +137,20 @@ class PuckMotion {
             shownBearing = fixBearing
             return advance(nowSeconds, 0.0, mode)
         }
-        if (credibleStop && onRoute) {
-            // Stop exactly on the confirmed sample, never ahead of it. This happens before the
-            // smoothing branch, so no previously extrapolated target can carry the arrow across
-            // the stop line/intersection.
-            shownAlong = fixAlong
-            shownCoord = Geo.point(line, fixAlong, cum)
+        if (credibleStop) {
+            // Stop exactly on the confirmed sample when it is on-route; an off-route stop still
+            // freezes the previous coast instead of continuing along the route at an old speed.
+            fixSpeed = 0.0
+            if (onRoute) {
+                shownAlong = fixAlong
+                shownCoord = Geo.point(line, fixAlong, cum)
+            } else {
+                shownAlong = null
+                val current = shownCoord
+                if (current == null || current.distanceTo(fixCoord) <= max(5.0, fixAccuracy * 2.0)) {
+                    shownCoord = fixCoord
+                }
+            }
             shownBearing = fixBearing
             return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
         }
@@ -153,6 +171,9 @@ class PuckMotion {
         val predictable = fixAge <= 1.5 && fixAccuracy <= 35.0 &&
             (fixCourse >= 0 || mode != TravelMode.WALK)
         var ahead = if (predictable) fixSpeed * min(1.2, max(0.0, nowSeconds - fixAt)) else 0.0
+        // A confirmed braking trend (12 -> 5 m/s, or at least 1 m/s²) cancels the constant-speed
+        // coast between samples. The arrow may still ease onto the last confirmed point, never past it.
+        if (fixDecelerating) ahead = 0.0
         // Never extrapolate through the next real turn before a confirmed fix reaches it. This is
         // the second line of defence for a braking car whose next sample is delayed.
         val boundary = fixManeuverAlong
@@ -212,6 +233,7 @@ class PuckMotion {
         fixAccuracy = 0.0
         fixAgeAtPush = 0.0
         fixManeuverAlong = null
+        fixDecelerating = false
         stale = false
     }
 
