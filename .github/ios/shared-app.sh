@@ -4,17 +4,29 @@
 #   Frameworks/res/compose-resources         its fonts, pictures and the map's texts
 # Usage: .github/ios/shared-app.sh release   (iPhone and simulator, optimised: for Kite.ipa)
 #        .github/ios/shared-app.sh sim       (simulator only, quicker: for screenshots)
+#        .github/ios/shared-app.sh device    (iPhone device only, optimised: for the Fast IPA)
 set -euo pipefail
+MODE=${1:-release}
+if [ "$MODE" != "release" ] && [ "$MODE" != "sim" ] && [ "$MODE" != "device" ]; then
+  echo "usage: $0 [release|sim|device]" >&2
+  exit 2
+fi
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 rm -rf Frameworks && mkdir -p Frameworks
 cd android
-if [ "${1:-release}" = "sim" ]; then
+if [ "$MODE" = "sim" ]; then
   ./gradlew --no-daemon -PnoAndroid :shared:linkDebugFrameworkIosSimulatorArm64
   xcodebuild -create-xcframework \
     -framework shared/build/bin/iosSimulatorArm64/debugFramework/KiteShared.framework \
     -output "$ROOT/Frameworks/KiteShared.xcframework"
   PLATFORM=iphonesimulator
+elif [ "$MODE" = "device" ]; then
+  ./gradlew --no-daemon -PnoAndroid :shared:linkReleaseFrameworkIosArm64
+  xcodebuild -create-xcframework \
+    -framework shared/build/bin/iosArm64/releaseFramework/KiteShared.framework \
+    -output "$ROOT/Frameworks/KiteShared.xcframework"
+  PLATFORM=iphoneos
 else
   ./gradlew --no-daemon -PnoAndroid :shared:assembleKiteSharedReleaseXCFramework
   cp -R shared/build/XCFrameworks/release/KiteShared.xcframework "$ROOT/Frameworks/"
