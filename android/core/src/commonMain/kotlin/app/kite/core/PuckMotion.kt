@@ -25,7 +25,12 @@ data class PuckFix(
     val maneuverAlongMeters: Double? = null,
 ) {
     val coord: LatLng get() = LatLng(lat, lng)
-    val onRoute: Boolean get() = alongMeters != null && !offRoute && offsetMeters < 40.0
+    /** The on-route snap decision for one mode; walking gets a pavement, not a car, tolerance. */
+    fun onRouteFor(mode: TravelMode): Boolean =
+        NavMotion.onRoute(mode, alongMeters, offRoute, offsetMeters, accuracyMeters)
+
+    /** Compatibility for callers that still describe a driving-style snap. */
+    val onRoute: Boolean get() = onRouteFor(TravelMode.DRIVE)
 }
 
 /** What both renderers draw for one instant: one coordinate and one bearing, never two guesses. */
@@ -102,9 +107,11 @@ class PuckMotion {
         // already displayed puck forward: the user may be standing still while the phone catches up.
         val first = shownCoord == null
         val late = fix.ageSeconds > 1.5
-        // A credible zero-speed sample cancels coasting even when the phone delivered it late, and
-        // even when it sits a little off the route (a wide turn pocket).
-        val credibleStop = fix.speedMps in 0.0..0.5 && fix.accuracyMeters <= 60.0 &&
+        // A credible stop cancels coasting even when the phone delivered it late, and even when it
+        // sits a little off the route (a wide turn pocket). Walking uses its own slower threshold,
+        // so a legitimate 0.6-1.2 m/s stroll is motion, not a car-like standstill.
+        val stopSpeed = NavMotion.standstillSpeed(mode)
+        val credibleStop = fix.speedMps in 0.0..stopSpeed && fix.accuracyMeters <= 60.0 &&
             fix.alongMeters != null && fix.offsetMeters < 80.0
         if (late && !first && !credibleStop) {
             stale = true
@@ -123,12 +130,12 @@ class PuckMotion {
         fixAt = nowSeconds
         fixAlong = fix.alongMeters ?: 0.0
         fixCoord = fix.coord
-        fixSpeed = if (fix.speedMps > 0.5) fix.speedMps else 0.0
-        fixCourse = if (fix.courseDeg >= 0 && fix.speedMps > 2.0) fix.courseDeg else -1.0
+        fixSpeed = if (fix.speedMps > stopSpeed) fix.speedMps else 0.0
+        fixCourse = if (fix.courseDeg >= 0 && NavMotion.singleFixCourseReliable(mode, fix.speedMps)) fix.courseDeg else -1.0
         fixAccuracy = fix.accuracyMeters
         fixAgeAtPush = fix.ageSeconds
         fixManeuverAlong = fix.maneuverAlongMeters
-        onRoute = fix.onRoute && line.size >= 2
+        onRoute = fix.onRouteFor(mode) && line.size >= 2
         hasFix = true
         fixBearing = if (fixCourse >= 0) fixCourse else if (onRoute) fix.routeBearingDeg else shownBearing
         if (jump || changed || shownCoord == null) {
@@ -169,7 +176,7 @@ class PuckMotion {
         }
         val fixAge = fixAgeAtPush + max(0.0, nowSeconds - fixAt)
         val predictable = fixAge <= 1.5 && fixAccuracy <= 35.0 &&
-            (fixCourse >= 0 || mode != TravelMode.WALK)
+            (fixCourse >= 0 || mode != TravelMode.WALK || fixSpeed > NavMotion.standstillSpeed(mode))
         var ahead = if (predictable) fixSpeed * min(1.2, max(0.0, nowSeconds - fixAt)) else 0.0
         // A confirmed braking trend (12 -> 5 m/s, or at least 1 m/s²) cancels the constant-speed
         // coast between samples. The arrow may still ease onto the last confirmed point, never past it.
@@ -190,7 +197,8 @@ class PuckMotion {
             if (abs(want - along) > 150) along = want
             // A walker standing at a light has GPS jitter of a few metres. Do not creep along the
             // road for it: the puck may only slide when the displacement is larger than the noise.
-            val holdStill = fixSpeed <= 0.5 && abs(want - along) <= max(2.0, fixAccuracy * 0.5)
+            val stopSpeed = NavMotion.standstillSpeed(mode)
+            val holdStill = fixSpeed <= stopSpeed && abs(want - along) <= max(2.0, fixAccuracy * 0.5)
             val next = if (holdStill) along else along + (want - along) * k
             along = if (next < along && along - want < 15) along else next
             // A confirmed stop before a turn must never be drawn across the intersection. The cap is
@@ -208,7 +216,7 @@ class PuckMotion {
             val from = shownCoord ?: want
             coordNow = when {
                 from.distanceTo(want) > 200 -> want
-                fixSpeed <= 0.5 && from.distanceTo(want) <= max(2.0, fixAccuracy * 0.5) -> from
+                fixSpeed <= NavMotion.standstillSpeed(mode) && from.distanceTo(want) <= max(2.0, fixAccuracy * 0.5) -> from
                 else -> LatLng(from.lat + (want.lat - from.lat) * k, from.lng + (want.lng - from.lng) * k)
             }
         }

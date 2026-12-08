@@ -62,6 +62,8 @@ object GpsStatusRules {
         ageMs: Long?,
         accuracyMeters: Double?,
         waitingForFreshFix: Boolean = false,
+        /** Walking between buildings becomes uncertain earlier than a car on an open road. */
+        coarseMeters: Double = COARSE_METERS,
     ): GpsStatus {
         if (denied) return GpsStatus(GpsStatusKind.OFF)
         if (systemOff) return GpsStatus(GpsStatusKind.SYSTEM_OFF)
@@ -77,7 +79,7 @@ object GpsStatusRules {
             if (age !in 0..STALE_MS) {
                 return GpsStatus(GpsStatusKind.LAST_KNOWN, age, accuracy, waitingForFreshFix)
             }
-            if (accuracy != null && accuracy > COARSE_METERS) {
+            if (accuracy != null && accuracy > coarseMeters) {
                 return GpsStatus(GpsStatusKind.UNCERTAIN, age, accuracy, waitingForFreshFix)
             }
             // Fresh and precise: a waiting recenter is satisfied by this fix, even if the camera

@@ -138,6 +138,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         ageMs = LocationService.last?.ageMs,
         accuracyMeters = LocationService.last?.accuracy,
         waitingForFreshFix = model.recenterPending,
+        coarseMeters = if (nav.route.mode == TravelMode.WALK) NavMotion.WALK_COARSE_METERS else GpsStatusRules.COARSE_METERS,
     )
 
     fun etaText(): String {
@@ -570,6 +571,17 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
         TransitLeg(false, phase.mode, routeType = phase.routeType, line = phase.line, color = phase.color, textColor = phase.textColor)
     } else null
     val progress = nav?.progress
+    val walkGps = if (phase.kind == TransitPhaseKind.WALK) GpsStatusRules.resolve(
+        authorized = LocationService.authorized,
+        denied = LocationService.denied,
+        systemOff = LocationService.systemOff,
+        reducedAccuracy = LocationService.reducedAccuracy,
+        hasFix = LocationService.last != null,
+        ageMs = LocationService.last?.ageMs,
+        accuracyMeters = LocationService.last?.accuracy,
+        waitingForFreshFix = model.recenterPending,
+        coarseMeters = NavMotion.WALK_COARSE_METERS,
+    ) else null
     val nextPhase = journey.plan.phases.getOrNull(journey.phaseIndex + 1)
     val canBoardFromWalk = phase.kind == TransitPhaseKind.WALK && nextPhase?.kind == TransitPhaseKind.WAIT
     val rideStatus = if (phase.kind == TransitPhaseKind.RIDE) model.transitRideStatus else null
@@ -680,13 +692,26 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
                     ?: if (phase.cancelled) "Cancelled by the provider" else if (missed) "This departure has left" else null
                 if (warning != null) Text(warning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFFD1D1))
                 else if (model.transitPhaseLoading) Text("Planning the walk…", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
-                else if (nav?.gpsLost == true && rideStatus?.source != TransitPositionSource.LOST) {
+                else if (walkGps?.kind == GpsStatusKind.UNCERTAIN) {
+                    Text("GPS uncertain ±${walkGps.accuracyMeters?.toInt() ?: 0} m · following the route",
+                        fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else if (nav?.gpsLost == true && rideStatus?.source != TransitPositionSource.LOST) {
                     Text("GPS lost · continuing on the route", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
                 }
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(metric, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
                 Text(metricLabel, fontSize = 11.sp, color = Color.White.copy(alpha = 0.82f), maxLines = 1)
+            }
+            if (phase.kind == TransitPhaseKind.WALK && nav?.following == false) {
+                Box(
+                    Modifier.size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+                        .tap { model.recenterNav() }
+                        .semantics { contentDescription = "Re-centre on the walk" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.NearMe, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                }
             }
         }
 

@@ -172,8 +172,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** Called after a reroute or an accepted alternative replaces the route identity. */
     var onRouteChanged: (() -> Unit)? = null
     private var toldContinue = mutableSetOf<Int>()
-    private var lastReroute = 0L
+    private val reroutePolicy = ReroutePolicy()
     private var rerouteRequest = 0
+    /** The new route is being applied to the last fix; never start a second request from that replay. */
+    private var adoptingRoute = false
     private var stopped = false
     /** Roads tapped away on the plan (a point on each): reroutes and faster ways keep off them too. */
     var avoid: List<LatLng> = emptyList()
@@ -392,7 +394,13 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
 
     private fun update(fix: Fix, heading: Double? = null): RouteTracker.Progress {
-        val p = tracker.update(fix.coord, max(fix.accuracy, 5.0), heading, fix.elapsedMs)
+        val p = tracker.update(
+            fix.coord,
+            max(fix.accuracy, 5.0),
+            heading,
+            fix.elapsedMs,
+            speedMps = if (fix.speedKnown) fix.speed else null,
+        )
         return p.copy(remainingSeconds = p.remainingSeconds * trafficScale)
     }
 
@@ -417,7 +425,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         routeFixAccepted = !p.outlier
         if (!p.outlier) {
             lastFix = loc
-            if (!estimated) noteFix(loc)
+            if (!estimated) {
+                noteFix(loc)
+                // A fresh accepted fix is here now, even if the one-second watchdog has not run.
+                if (gpsLost) gpsLost = false
+            }
         }
         progress = p
         val toPin = loc.coord.distanceTo(destination.location)
@@ -425,13 +437,23 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         // place (or by it on the way to a stop) before looping round to its way in.
         // And only once every stop is done: a round trip starts right by its own destination.
         val nearPin = p.remainingMeters < 400 && stops.isEmpty()
-        if (loc.speedKnown && loc.speed < 1 && (p.remainingMeters < 150 || toPin < 150)) {
+        // A car idles below 1 m/s; a walker at 0.8 m/s is still walking. Walking only arms a stop
+        // at its own threshold, and cannot be declared arrived from a crosswalk short of the pin.
+        if (loc.speedKnown && loc.speed <= NavMotion.parkedSpeed(route.mode) &&
+            (p.remainingMeters < 150 || toPin < 150)
+        ) {
             if (stoppedNearEnd == null) stoppedNearEnd = loc.timeMillis
         } else stoppedNearEnd = null
         val offRoad = p.offsetMeters > 20 || p.remainingMeters < 40 || (toPin < 60 && nearPin)
         // Parked by the pin with the route still going round (a way in the map doesn't have): three minutes.
-        val parked = stoppedNearEnd?.let {
-            (loc.timeMillis - it) / 1000.0 > (if (p.remainingMeters >= 150 && !nearPin) 180 else if (offRoad) 20 else 90)
+        // On foot, only a genuinely stopped walker within a few steps of the pin is arrived; a
+        // crosswalk pause farther back never ends the leg.
+        val parked = stoppedNearEnd?.let { sinceMillis ->
+            val seconds = (loc.timeMillis - sinceMillis) / 1000.0
+            when (route.mode) {
+                TravelMode.WALK -> toPin < 20 && seconds > 20
+                else -> seconds > (if (p.remainingMeters >= 150 && !nearPin) 180 else if (offRoad) 20 else 90)
+            }
         } ?: false
         if (p.arrived || parked || (route.mode == TravelMode.DRIVE && toPin < 40 && nearPin)) {
             arrived = true
@@ -446,8 +468,15 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             }
             return
         }
-        if (p.offsetMeters < 40) joinedRoute = true
-        if (!quiet && p.offRoute && !estimated && !rerouting && (toPin > 150 || !nearPin) && (joinedRoute || p.offsetMeters > 400) && since(lastReroute) > 8) {
+        if (p.offsetMeters < 40) {
+            joinedRoute = true
+            // Back on the active route: the old deviation is resolved, so a later genuine
+            // departure may be dispatched immediately instead of inheriting this cooldown.
+            reroutePolicy.resolved()
+        }
+        if (!quiet && p.offRoute && !estimated && !rerouting && !adoptingRoute && (toPin > 150 || !nearPin) &&
+            (joinedRoute || p.offsetMeters > 400) && reroutePolicy.canRequest(now(), inFlight = rerouting)
+        ) {
             reroute(loc)
             return
         }
@@ -1179,7 +1208,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 
     /** The way the phone is moving, once it's fast enough for that to be trusted. */
     private fun heading(loc: Fix): Double? {
-        if (loc.courseKnown && loc.speed >= 4) return loc.course
+        // A walking course belongs to displacement over several fixes, never one GPS heading.
+        if (route.mode != TravelMode.WALK && loc.courseKnown && loc.speed >= 4) return loc.course
         if (loc.accuracy >= 20) return null
         val from = recentFixes.lastOrNull { loc.coord.distanceTo(it.coord) >= 20 && (loc.timeMillis - it.timeMillis) < 8000 } ?: return null
         return Geo.bearing(from.coord, loc.coord)
@@ -1195,7 +1225,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         if (this.quiet) return
         klog("KiteTrace", "reroute from ${loc.lat},${loc.lng}")
         rerouting = true
-        lastReroute = now()
+        // The decision and dispatch happen in this same fix callback; no artificial local delay.
+        reroutePolicy.dispatched(now())
         if (!Connectivity.online) {
             if (!quiet && !toldNoSignal) {
                 toldNoSignal = true
@@ -1251,6 +1282,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             ZoneCarry(e.time, max(0.0, p.alongMeters - e.along), Geo.slice(route.polyline, p.alongMeters, e.end), now(), e.kmh) else null
         route = fresh
         routeGeneration++
+        // A route adopted from here resolves the deviation that asked for it. A genuinely new
+        // off-route after this point must not wait out the old 8-second cooldown.
+        reroutePolicy.resolved()
         tracker = RouteTracker(fresh)
         spokenStage = mutableMapOf()
         toldContinue = mutableSetOf()
@@ -1262,7 +1296,12 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         routeWaze = emptyList()
         wazeAhead = null
         loadWaze()
-        lastFix?.let { handle(it, estimating) }
+        adoptingRoute = true
+        try {
+            lastFix?.let { handle(it, estimating) }
+        } finally {
+            adoptingRoute = false
+        }
         onRouteChanged?.invoke()
     }
 

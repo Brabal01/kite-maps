@@ -276,8 +276,18 @@ class RouteTracker(val route: Route) {
 
     private data class Near(val seg: Int, val t: Double, val dist: Double)
 
-    /** [heading] is the way the car is moving, only when it's moving fast enough for the course to mean something. */
-    fun update(fix: LatLng, accuracy: Double = 10.0, heading: Double? = null, elapsedMs: Long = 0L): Progress {
+    /**
+     * [heading] is the way the fix is moving, only when it's moving fast enough for the course to
+     * mean something. [speedMps] is the phone's own speed when known: a walking stop below the
+     * car threshold still holds confirmed progress at the crosswalk.
+     */
+    fun update(
+        fix: LatLng,
+        accuracy: Double = 10.0,
+        heading: Double? = null,
+        elapsedMs: Long = 0L,
+        speedMps: Double? = null,
+    ): Progress {
         val line = route.polyline
         var best = nearest(fix, max(0, segment - 3), min(line.size - 2, segment + 40))
         if (best.dist > 60) {
@@ -286,13 +296,28 @@ class RouteTracker(val route: Route) {
         }
         val previousSegment = segment
         val along = cum[best.seg] + best.t * (cum[best.seg + 1] - cum[best.seg])
+        val previous = lastAccepted
+        // A confirmed stop is not progress: GPS jitter around a crosswalk must not move the
+        // confirmed kilometrage or complete the upcoming maneuver. A real step larger than the
+        // noise budget is still accepted.
+        if (previous != null && speedMps != null && elapsedMs > 0 && lastAcceptedElapsed > 0 &&
+            speedMps <= NavMotion.standstillSpeed(route.mode)
+        ) {
+            val dt = (elapsedMs - lastAcceptedElapsed) / 1000.0
+            val creep = abs(along - previous.alongMeters)
+            if (dt in 0.0..30.0 && creep <= NavMotion.standstillHoldMeters(route.mode, accuracy)) {
+                segment = previousSegment
+                lastAcceptedElapsed = elapsedMs
+                jumpRejects = 0
+                return previous
+            }
+        }
         // A single wild sample can project to a far-ahead branch of a self-crossing/parallel route.
         // Keep the last confirmed progress until a second consecutive sample supports the jump.
-        val previous = lastAccepted
         if (previous != null && elapsedMs > 0 && lastAcceptedElapsed > 0) {
             val dt = (elapsedMs - lastAcceptedElapsed) / 1000.0
             if (dt in 0.0..30.0) {
-                val allowed = max(100.0, GpsFilter.MAX_PLAUSIBLE_MPS * dt + max(accuracy, 10.0) * 2.0)
+                val allowed = NavMotion.routeJumpAllowance(route.mode, accuracy, dt)
                 if (abs(along - previous.alongMeters) > allowed) {
                     jumpRejects++
                     if (jumpRejects < 2) {
@@ -308,7 +333,7 @@ class RouteTracker(val route: Route) {
         val a0 = line[best.seg]
         val b0 = line[best.seg + 1]
         val snapped = LatLng(a0.lat + (b0.lat - a0.lat) * best.t, a0.lng + (b0.lng - a0.lng) * best.t)
-        val limit = max(40.0, min(accuracy, 60.0) + 25)
+        val limit = NavMotion.offRouteLimit(route.mode, accuracy)
         offCount = if (best.dist > limit * 2) offCount + 2 else if (best.dist > limit) offCount + 1 else 0
         val routeBearing = Geo.bearing(a0, b0)
         val a = Geo.point(line, max(0.0, along - 10), cum)
@@ -317,7 +342,10 @@ class RouteTracker(val route: Route) {
         wrongWayCount = if (heading != null && best.dist <= limit) {
             if (Geo.diff(heading, roadBearing) > 120) wrongWayCount + 1 else 0
         } else 0
-        val next = route.maneuvers.indexOfFirst { !it.silent && it.alongMeters > along + 8 }.takeIf { it >= 0 }
+        // The maneuver stays current until confirmed progress is actually past its stop line. A
+        // look-ahead of +8 m used to advance the instruction while the user was still stopped at
+        // the crosswalk before the turn.
+        val next = route.maneuvers.indexOfFirst { !it.silent && it.alongMeters > along }.takeIf { it >= 0 }
         val toNext = next?.let { route.maneuvers[it].alongMeters - along } ?: (total - along)
         val remaining = max(0.0, total - along)
         val progress = Progress(snapped, along, best.dist, routeBearing, next, max(0.0, toNext), remaining,
