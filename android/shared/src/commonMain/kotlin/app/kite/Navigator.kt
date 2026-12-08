@@ -65,6 +65,11 @@ private fun String.lowercasedFirst(): String {
  */
 class Navigator(route0: Route, val destination: Place, stops0: List<Place>, private val scope: CoroutineScope, private val quiet: Boolean = false) {
     var route by mutableStateOf(route0); private set
+    /**
+     * Monotonic identity of the adopted route object. A reroute can keep the same public route id
+     * while replacing geometry and maneuvers, so an old instruction preview must key on this too.
+     */
+    var routeGeneration by mutableStateOf(0L); private set
     var progress by mutableStateOf<RouteTracker.Progress?>(null); private set
     var rerouting by mutableStateOf(false); private set
     private var tracedNext: Int? = -2
@@ -1106,6 +1111,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         if (e != null && p != null) zoneCarry = if (e.end - p.alongMeters > 20)
             ZoneCarry(e.time, max(0.0, p.alongMeters - e.along), Geo.slice(route.polyline, p.alongMeters, e.end), now(), e.kmh) else null
         route = fresh
+        routeGeneration++
         tracker = RouteTracker(fresh)
         spokenStage = mutableMapOf()
         toldContinue = mutableSetOf()

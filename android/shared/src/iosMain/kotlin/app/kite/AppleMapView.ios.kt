@@ -5,6 +5,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
 import app.kite.core.*
 import app.kite.map.*
+import kotlinx.coroutines.flow.distinctUntilChanged
 import platform.UIKit.UIView
 import kotlin.math.abs
 
@@ -153,6 +154,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     val scope = rememberCoroutineScope()
     val movedToUser = remember { mutableStateOf(false) }
     val handleBox = remember { arrayOfNulls<AppleMapHandle>(1) }
+    // Monotonic across a theme/style restart of the collector: the Swift host rejects an older
+    // ticket, so a late snapshot can never overwrite a newer configuration or route.
+    val snapshotTicket = remember { longArrayOf(0L) }
+    val disposed = remember { booleanArrayOf(false) }
 
     val controller = remember(bridge) {
         bridge.createController(object : AppleMapCallbacks {
@@ -339,6 +344,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     handleBox[0] = handle
 
     DisposableEffect(controller) {
+        disposed[0] = false
         // Move the initial camera before the map becomes authoritative. That way a pending
         // "centre on me" is applied once afterwards instead of being overwritten by the default view.
         val savedCam = model.lastCamera
@@ -364,6 +370,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
         model.glide.frames = scope
         if (model.nav != null) model.glide.restart()
         onDispose {
+            // Any queued snapshot after this point is stale: the native host owns a destroyed guard
+            // too, but closing the Kotlin side avoids enqueuing new work at teardown.
+            disposed[0] = true
+            handleBox[0] = null
             // During follow the live camera target carries the padding offset. Store the real fix,
             // never that shifted target, or a renderer switch opens ~100 m ahead.
             val c = handle.cameraPosition
@@ -399,11 +409,14 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.directions
             model.nav
             model.nav?.route?.id
+            model.nav?.routeGeneration
             model.nav?.progress?.alongMeters
             model.nav?.routeSignals
             model.nav?.arrived
             model.nav?.fasterOffer
             model.previewIndex
+            model.previewRouteId
+            model.previewRouteGeneration
             model.transitLine
             model.transitLine?.selectedStopId
             model.transitJourney
@@ -441,8 +454,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             LocationService.authorized
             val fix = LocationService.last
             buildMapRenderSnapshot(model, dark, fix)
-        }.collect { snap ->
-            controller.render(snap)
+        }.distinctUntilChanged().collect { snap ->
+            if (disposed[0]) return@collect
+            snapshotTicket[0] += 1
+            controller.render(snap.copy(generation = snapshotTicket[0]))
         }
     }
 

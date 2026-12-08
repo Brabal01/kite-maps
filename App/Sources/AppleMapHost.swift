@@ -61,6 +61,83 @@ private final class AuroraPolyline: MKPolyline {
     var revision: Int64 = 0
 }
 
+/**
+ * Draw role mirrored one-to-one from `MapOverlayPlanner` in `:core`. Ranks are the complete owned
+ * draw order: base network lines, alternatives, driven part, the one active route, traffic spans,
+ * maneuver highlight, measurement. Foreign overlays are never reordered.
+ */
+private enum AuroraLineRole: Int {
+    case base = 0
+    case alternative = 10
+    case driven = 20
+    case activeRoute = 30
+    case traffic = 40
+    case maneuver = 50
+    case measure = 60
+}
+
+private func auroraLineRole(_ id: String) -> AuroraLineRole {
+    if id.hasPrefix("route-main-") { return .activeRoute }
+    if id == "preview-highlight" { return .maneuver }
+    if id.hasPrefix("traffic-") { return .traffic }
+    if id == "route-done" { return .driven }
+    if id.hasPrefix("alt-") || id == "faster-offer" { return .alternative }
+    if id == "measure-line" { return .measure }
+    return .base
+}
+
+/**
+ * Swift mirror of `MapOverlayPlanner.normalize`:
+ * 1. blank id, invalid coordinate or fewer than two points is not drawable;
+ * 2. duplicate ids keep the highest revision, then the later snapshot entry;
+ * 3. only one active route survives (highest revision, then later entry);
+ * 4. lines sort by role rank, stable inside a role.
+ *
+ * The shared Kotlin snapshot already applies the same rules; this native pass is a second guard so a
+ * late or malformed snapshot can never reach an index-based overlay operation.
+ */
+private func normalizedOverlayItems(_ items: [MapPolylineItem]) -> [MapPolylineItem] {
+    var chosen: [String: (index: Int, item: MapPolylineItem)] = [:]
+    for (index, item) in items.enumerated() {
+        guard !item.id.isEmpty, item.coords.count >= 2 else { continue }
+        let valid = item.coords.allSatisfy {
+            let coord = CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng)
+            return CLLocationCoordinate2DIsValid(coord)
+        }
+        guard valid else { continue }
+        if let previous = chosen[item.id] {
+            if item.revision > previous.item.revision ||
+                (item.revision == previous.item.revision && index >= previous.index) {
+                chosen[item.id] = (index, item)
+            }
+        } else {
+            chosen[item.id] = (index, item)
+        }
+    }
+
+    let active = chosen.values.filter { auroraLineRole($0.item.id) == .activeRoute }
+    var keptActive: (index: Int, item: MapPolylineItem)? = nil
+    if active.count > 1 {
+        keptActive = active.sorted {
+            if $0.item.revision != $1.item.revision { return $0.item.revision > $1.item.revision }
+            return $0.index > $1.index
+        }.first
+    }
+
+    return chosen.values
+        .filter { entry in
+            guard let keptActive = keptActive else { return true }
+            return auroraLineRole(entry.item.id) != .activeRoute || entry.index == keptActive.index
+        }
+        .sorted { lhs, rhs in
+            let l = auroraLineRole(lhs.item.id).rawValue
+            let r = auroraLineRole(rhs.item.id).rawValue
+            if l != r { return l < r }
+            return lhs.index < rhs.index
+        }
+        .map { $0.item }
+}
+
 /** A thin dark casing plus one solid core: the active route stays readable on light and dark maps. */
 private final class AuroraPolylineRenderer: MKPolylineRenderer {
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
@@ -99,6 +176,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var lastSnapshot: MapRenderSnapshot?
     /** MapKit may drop overlays/annotations after a preferredConfiguration change; re-assert once. */
     private var overlayReassert: DispatchWorkItem?
+    /** One controlled owned-overlay rebuild for a real configuration change, never for a GPS tick. */
+    private var needsOverlayRebuild = false
+    /** A destroyed host must ignore every queued snapshot/camera mutation. */
+    private var isDestroyed = false
+    /** Monotonic snapshot ticket: a late value cannot overwrite a newer configuration or route. */
+    private var appliedSnapshotGeneration: Int64 = -1
     private var lastOverlayDebug = ""
     private var lastSignalDebug = ""
     /** The one in-flight native map-item lookup; a newer POI tap cancels the older answer. */
@@ -171,18 +254,30 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     func destroy() {
+        onMain { [weak self] in self?.destroyOnMain() }
+    }
+
+    private func destroyOnMain() {
+        guard !isDestroyed else { return }
+        isDestroyed = true
         idleWork?.cancel()
+        idleWork = nil
         overlayReassert?.cancel()
+        overlayReassert = nil
         cancelMapItemRequest()
         mapView.delegate = nil
-        mapView.removeOverlays(mapView.overlays)
-        mapView.removeAnnotations(mapView.annotations)
+        // Remove only the objects this host owns; never wipe a foreign overlay or annotation.
+        removeOwnedOverlays()
+        removeOwnedAnnotations()
         renderedPolylines.removeAll()
         renderedPolylineStyle.removeAll()
         renderedPinAnnotations.removeAll()
         renderedPinSignatures.removeAll()
         renderedSignalAnnotations.removeAll()
         renderedSignalSignatures.removeAll()
+        userAnnotation = nil
+        navPuckAnnotation = nil
+        lastSnapshot = nil
     }
 
     private func onMain(_ block: @escaping () -> Void) {
@@ -249,6 +344,13 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     private func applySnapshotOnMain(_ snapshot: MapRenderSnapshot) {
+        guard !isDestroyed else { return }
+        // All host mutations below run on the main queue. The ticket closes the remaining hole: a
+        // snapshot prepared before a config/style or navigation change may arrive after a newer one.
+        if snapshot.generation > 0 {
+            guard snapshot.generation >= appliedSnapshotGeneration else { return }
+            appliedSnapshotGeneration = snapshot.generation
+        }
         lastSnapshot = snapshot
         applyMapConfiguration(
             dark: snapshot.dark,
@@ -274,13 +376,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         lastNavigating = navigating
 
         // A configuration change can drop the overlay renderers (and, on some iOS versions, the
-        // annotations too). Rebuild with the next snapshot and re-assert once after MapKit swaps
-        // the configuration, instead of trusting objects that may no longer be attached.
-        if !renderedPolylines.isEmpty {
-            mapView.removeOverlays(renderedPolylines.values.map { $0 as MKOverlay })
-            renderedPolylines.removeAll()
-            renderedPolylineStyle.removeAll()
-        }
+        // annotations too). Mark one controlled rebuild for the next updatePolylines; never poke
+        // numeric indexes into MapKit's per-level ordered sets, and never touch foreign overlays.
+        needsOverlayRebuild = true
 
         mapView.overrideUserInterfaceStyle = dark ? .dark : .light
         if #available(iOS 16.0, *) {
@@ -306,7 +404,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private func scheduleOverlayReassert() {
         overlayReassert?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, let snapshot = self.lastSnapshot else { return }
+            guard let self, !self.isDestroyed, let snapshot = self.lastSnapshot else { return }
             self.updateUserLocation(snapshot)
             self.updatePolylines(snapshot.polylines)
             self.updatePins(snapshot.pins)
@@ -352,7 +450,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private func updateUserLocation(_ snapshot: MapRenderSnapshot) {
         if !snapshot.hasUserLocation {
             if let existing = userAnnotation {
-                mapView.removeAnnotation(existing)
+                if isAnnotationAttached(existing) { mapView.removeAnnotation(existing) }
                 userAnnotation = nil
             }
             return
@@ -394,22 +492,30 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     private func updatePolylines(_ items: [MapPolylineItem]) {
+        guard !isDestroyed else { return }
+        // A real theme/basemap/navigation configuration change: replace only our owned objects
+        // once, in the correct level. Ordinary GPS ticks never take this path.
+        if needsOverlayRebuild {
+            needsOverlayRebuild = false
+            removeOwnedOverlays()
+        }
+        let normalized = normalizedOverlayItems(items)
         var present = Set<String>()
-        present.reserveCapacity(items.count)
+        present.reserveCapacity(normalized.count)
 
-        for item in items {
+        for item in normalized {
             present.insert(item.id)
             let count = item.coords.count
             let existing = renderedPolylines[item.id]
             let styleKey = "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.casing)|\(item.routeIndex)"
             let sameStyle = renderedPolylineStyle[item.id] == styleKey
-            let stillOnMap = existing.map { overlay in mapView.overlays.contains { ($0 as AnyObject) === overlay } } ?? false
+            let stillOnMap = existing.map { isOverlayAttached($0) } ?? false
             if count >= 2, let existing, sameStyle, existing.pointCount == count, stillOnMap {
                 continue
             }
 
             if let old = renderedPolylines[item.id] {
-                mapView.removeOverlay(old)
+                if isOverlayAttached(old) { mapView.removeOverlay(old) }
                 renderedPolylines.removeValue(forKey: item.id)
                 renderedPolylineStyle.removeValue(forKey: item.id)
             }
@@ -432,28 +538,74 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             poly.revision = item.revision
             renderedPolylines[item.id] = poly
             renderedPolylineStyle[item.id] = styleKey
-            // Added in snapshot order (alternatives, driven part, active route, traffic), so the
-            // active route keeps a higher presentation priority than the grey ones.
+            // Every owned object lives at .aboveLabels. Relative order is enforced below with
+            // object-based APIs; no numeric index is ever passed to MapKit.
             mapView.addOverlay(poly, level: .aboveLabels)
         }
 
         let stale = renderedPolylines.keys.filter { !present.contains($0) }
         for id in stale {
-            if let poly = renderedPolylines[id] { mapView.removeOverlay(poly) }
+            if let poly = renderedPolylines[id], isOverlayAttached(poly) { mapView.removeOverlay(poly) }
             renderedPolylines.removeValue(forKey: id)
             renderedPolylineStyle.removeValue(forKey: id)
         }
-        reorderOverlays(items)
+        enforceOverlayOrder(normalized.compactMap { renderedPolylines[$0.id] })
     }
 
-    /** Snapshot order is draw order (alternatives, done, active route, traffic on top). */
-    private func reorderOverlays(_ items: [MapPolylineItem]) {
-        let desired = items.compactMap { renderedPolylines[$0.id] }
-        guard !desired.isEmpty else { return }
-        for (target, poly) in desired.enumerated() {
-            guard let current = mapView.overlays.firstIndex(where: { ($0 as AnyObject) === poly }), current != target else { continue }
-            guard target < mapView.overlays.count else { continue }
-            mapView.exchangeOverlay(at: current, withOverlayAt: target)
+    private func isOverlayAttached(_ overlay: MKOverlay) -> Bool {
+        mapView.overlays.contains { ($0 as AnyObject) === overlay }
+    }
+
+    private func isAnnotationAttached(_ annotation: MKAnnotation) -> Bool {
+        mapView.annotations.contains { ($0 as AnyObject) === annotation }
+    }
+
+    /** Remove only the overlays this controller added; a foreign overlay keeps its place. */
+    private func removeOwnedOverlays() {
+        for poly in renderedPolylines.values where isOverlayAttached(poly) {
+            mapView.removeOverlay(poly)
+        }
+        renderedPolylines.removeAll()
+        renderedPolylineStyle.removeAll()
+    }
+
+    /** Remove only annotations created by this host; MapKit-owned annotations stay untouched. */
+    private func removeOwnedAnnotations() {
+        var owned: [MKAnnotation] = []
+        for ann in renderedPinAnnotations.values { owned.append(ann) }
+        for ann in renderedSignalAnnotations.values { owned.append(ann) }
+        if let user = userAnnotation { owned.append(user) }
+        if let puck = navPuckAnnotation { owned.append(puck) }
+        for ann in owned where mapView.annotations.contains(where: { ($0 as AnyObject) === ann }) {
+            mapView.removeAnnotation(ann)
+        }
+    }
+
+    /**
+     * Keep the owned overlays in [desired] order using public object-based MapKit APIs.
+     *
+     * The crash came from `exchangeOverlay(at:withOverlayAt:)`: those numbers were taken from the
+     * flattened `mapView.overlays` array while MapKit resolves them inside the per-level ordered
+     * set. A configuration swap/reattach could leave that internal set empty, producing
+     * NSRangeException even though `target < mapView.overlays.count` passed. Here both objects are
+     * verified as current members immediately before the call, and `insertOverlay(_:above:)` takes
+     * objects, not indexes. Foreign overlays are never passed or moved.
+     */
+    private func enforceOverlayOrder(_ desired: [AuroraPolyline]) {
+        guard !isDestroyed, desired.count > 1 else { return }
+        for index in 1..<desired.count {
+            let lower = desired[index - 1]
+            let upper = desired[index]
+            guard renderedPolylines[lower.lineId] === lower,
+                  renderedPolylines[upper.lineId] === upper,
+                  isOverlayAttached(lower),
+                  isOverlayAttached(upper) else { continue }
+            let overlays = mapView.overlays
+            guard let lowerIndex = overlays.firstIndex(where: { ($0 as AnyObject) === lower }),
+                  let upperIndex = overlays.firstIndex(where: { ($0 as AnyObject) === upper }),
+                  upperIndex <= lowerIndex else { continue }
+            // Both are verified members of the same .aboveLabels level at this instant.
+            mapView.insertOverlay(upper, above: lower)
         }
     }
 
@@ -493,7 +645,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         let stale = renderedPinAnnotations.keys.filter { !present.contains($0) }
         for id in stale {
-            if let ann = renderedPinAnnotations[id] { mapView.removeAnnotation(ann) }
+            if let ann = renderedPinAnnotations[id], isAnnotationAttached(ann) { mapView.removeAnnotation(ann) }
             renderedPinAnnotations.removeValue(forKey: id)
             renderedPinSignatures.removeValue(forKey: id)
         }
@@ -535,7 +687,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         let stale = renderedSignalAnnotations.keys.filter { !present.contains($0) }
         for id in stale {
-            if let ann = renderedSignalAnnotations[id] { mapView.removeAnnotation(ann) }
+            if let ann = renderedSignalAnnotations[id], isAnnotationAttached(ann) { mapView.removeAnnotation(ann) }
             renderedSignalAnnotations.removeValue(forKey: id)
             renderedSignalSignatures.removeValue(forKey: id)
         }
@@ -578,15 +730,18 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     func setMeasureMode(active: Bool) {
-        onMain { [weak self] in self?.measureMode = active }
+        onMain { [weak self] in
+            guard let self, !self.isDestroyed else { return }
+            self.measureMode = active
+        }
     }
 
     func setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Bool) {
         onMain { [weak self] in
-            guard let self else { return }
+            guard let self, !self.isDestroyed else { return }
             if !visible {
                 if let existing = self.navPuckAnnotation {
-                    self.mapView.removeAnnotation(existing)
+                    if self.isAnnotationAttached(existing) { self.mapView.removeAnnotation(existing) }
                     self.navPuckAnnotation = nil
                 }
                 return
@@ -600,7 +755,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 }
                 // A configuration/style swap may have detached the annotation while the reference
                 // survived: put the one native puck back instead of silently drawing nothing.
-                if !self.mapView.annotations.contains(where: { ($0 as AnyObject) === existing }) {
+                if !self.isAnnotationAttached(existing) {
                     self.mapView.addAnnotation(existing)
                 }
             } else {
@@ -669,7 +824,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     func moveCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double) {
         onMain { [weak self] in
-            guard let self else { return }
+            guard let self, !self.isDestroyed else { return }
             let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
             self.mapView.setCamera(cam, animated: false)
         }
@@ -677,7 +832,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     func animateCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double, durationMs: Int32) {
         onMain { [weak self] in
-            guard let self else { return }
+            guard let self, !self.isDestroyed else { return }
             let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
             // MapKit's own camera animation is interruptible by a pan/pinch; a UIView animation is not.
             self.mapView.setCamera(cam, animated: true)
@@ -760,7 +915,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     func fitBounds(north: Double, east: Double, south: Double, west: Double, leftPad: Double, topPad: Double, rightPad: Double, bottomPad: Double, animated: Bool) {
         onMain { [weak self] in
-            guard let self, self.mapView.bounds.width > 1, self.mapView.bounds.height > 1 else { return }
+            guard let self, !self.isDestroyed, self.mapView.bounds.width > 1, self.mapView.bounds.height > 1 else { return }
             let nw = MKMapPoint(CLLocationCoordinate2D(latitude: north, longitude: west))
             let se = MKMapPoint(CLLocationCoordinate2D(latitude: south, longitude: east))
             var rect = MKMapRect(

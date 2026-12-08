@@ -142,6 +142,8 @@ class AppModel {
     /** Instruction preview opened by swiping the navigation banner; null = live guidance. */
     var previewIndex by mutableStateOf<Int?>(null); private set
     var previewRouteId by mutableStateOf<String?>(null); private set
+    /** The adopted route generation the preview belongs to; a reroute voids an old step index. */
+    var previewRouteGeneration by mutableStateOf(0L); private set
     /** A hand-moved preview stays put until the next explicit step swipe or "Recentre preview". */
     var previewManual by mutableStateOf(false); private set
     /** Two-point distance measurement (browse map), independent of routing and GPS. */
@@ -1659,7 +1661,9 @@ class AppModel {
         n.onRouteChanged = {
             if (nav === n) {
                 fitGeneration++
-                if (previewIndex != null && previewRouteId != n.route.id) clearPreview()
+                if (previewIndex != null &&
+                    (previewRouteId != n.route.id || previewRouteGeneration != n.routeGeneration)
+                ) clearPreview()
             }
         }
         // In a tunnel the Navigator carries on along the route by itself: move the arrow with it.
@@ -1730,6 +1734,7 @@ class AppModel {
         if (next == live && previewIndex == null) return
         previewIndex = steps[next]
         previewRouteId = n.route.id
+        previewRouteGeneration = n.routeGeneration
         previewManual = false
         n.following = false
         // A step swipe is explicit: it ends a hand-rotated view and applies the new approach heading.
@@ -1754,6 +1759,7 @@ class AppModel {
     private fun clearPreview() {
         previewIndex = null
         previewRouteId = null
+        previewRouteGeneration = 0L
         previewManual = false
     }
 
@@ -1901,7 +1907,9 @@ class AppModel {
             return
         }
         n.handle(f)
-        if (previewIndex != null && previewRouteId != n.route.id) clearPreview()
+        if (previewIndex != null &&
+            (previewRouteId != n.route.id || previewRouteGeneration != n.routeGeneration)
+        ) clearPreview()
         // A previewed instruction that has now been driven past: return to live guidance once.
         val pi = previewIndex
         if (pi != null && previewRouteId == n.route.id) {

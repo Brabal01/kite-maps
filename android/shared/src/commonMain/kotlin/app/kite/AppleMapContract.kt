@@ -106,6 +106,35 @@ private fun geometryFor(route: Route): RouteGeometry {
 /** Revision of a sliced part of [g]: identifies the source route, the driven offset and the cut. */
 private fun sliceRevision(g: RouteGeometry, from: Double, to: Double) = Geo.sliceRevision(g.hash, from, to)
 
+/** Renderer-neutral role/revision view of a polyline for the shared overlay planner. */
+private fun MapPolylineItem.overlayLine(): MapOverlayLine = MapOverlayLine(
+    id = id,
+    role = MapOverlayPlanner.roleOf(id),
+    revision = revision,
+    pointCount = coords.size,
+    geometryValid = coords.all { it.lat.isFinite() && it.lng.isFinite() },
+)
+
+/**
+ * Normalize ids, dead geometry and the draw-order roles once in shared code. The native Apple host
+ * mirrors these rules so a malformed/late snapshot cannot reach an index-based overlay operation:
+ * alternatives stay below the one active route, traffic above it, maneuver highlight on top.
+ */
+private fun normalizeOverlayPolylines(items: List<MapPolylineItem>): List<MapPolylineItem> {
+    if (items.isEmpty()) return items
+    val drawable = items.filter { item ->
+        item.id.isNotBlank() && item.coords.size >= 2 &&
+            item.coords.all { it.lat.isFinite() && it.lng.isFinite() }
+    }
+    if (drawable.isEmpty()) return emptyList()
+    // Key matches the planner's identity: id + revision + point count. Equal keys keep the later
+    // snapshot entry, exactly like the planner's deterministic duplicate rule.
+    val byKey = drawable.associateBy { Triple(it.id, it.revision, it.coords.size) }
+    return MapOverlayPlanner.normalize(drawable.map { it.overlayLine() }).mapNotNull { spec ->
+        byKey[Triple(spec.id, spec.revision, spec.pointCount)]
+    }
+}
+
 /** Immutable snapshot rendered by the native iOS Apple Maps host from the single AppModel state. */
 data class MapRenderSnapshot(
     val dark: Boolean,
@@ -131,6 +160,11 @@ data class MapRenderSnapshot(
     val signals: List<MapSignalItem> = emptyList(),
     /** Identity of the complete rendered signal set, independent of count and first point. */
     val signalsRevision: Long = 0L,
+    /**
+     * Monotonic snapshot ticket assigned by [app.kite.AppleMapView]. A native host may reject a
+     * late/out-of-order snapshot; 0 means "unspecified" for tests and pure callers.
+     */
+    val generation: Long = 0L,
 )
 
 /** Projects Kite's single [AppModel] + [AppSettings] + [LocationService] state into a renderer-neutral snapshot. */
@@ -727,7 +761,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         // under a "Google Places" label. The preference is kept separately in Settings.
         showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable),
         navigating = navigating,
-        polylines = polylines,
+        polylines = normalizeOverlayPolylines(polylines),
         pins = pins,
         signals = signalItems,
         signalsRevision = signalsRevision,
