@@ -1,0 +1,221 @@
+package app.kite.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * Stage D: a railway crossing is route context only, and only while guidance is actually running.
+ * Geometry below is public street/rail layout, never a user trace.
+ */
+class AuroraStageDRailwaySheetTests {
+    private fun ll(lat: Double, lng: Double) = LatLng(lat, lng)
+
+    private fun signal(id: Long, kind: RoadSignalKind, at: LatLng, along: Double? = null) =
+        RoadSignal("osm:node:$id", kind, at, osmNodeId = id, alongMeters = along)
+
+    private val eastWest = listOf(ll(49.5900, 17.2400), ll(49.5900, 17.2500))
+    private val onRoute = ll(49.5900, 17.2450)
+
+    // 1. Classification stays honest and the two renderers share the same symbols.
+
+    @Test
+    fun aLevelCrossingNeverBorrowsThePedestrianOrRailwaySignalIcon() {
+        assertEquals("signal-level-crossing", RoadSignalKind.LEVEL_CROSSING.icon)
+        assertEquals("signal-railway-crossing", RoadSignalKind.RAILWAY_CROSSING.icon)
+        assertEquals("signal-railway", RoadSignalKind.RAILWAY_SIGNAL.icon)
+        assertEquals(3, setOf(
+            RoadSignalKind.LEVEL_CROSSING.icon,
+            RoadSignalKind.RAILWAY_CROSSING.icon,
+            RoadSignalKind.RAILWAY_SIGNAL.icon,
+        ).size)
+        assertEquals("Railway level crossing", RoadSignalKind.LEVEL_CROSSING.label)
+        assertEquals("Railway pedestrian crossing", RoadSignalKind.RAILWAY_CROSSING.label)
+    }
+
+    @Test
+    fun browseAndPlanningHideBothCrossingKindsButKeepTrafficLightsAndRailSignals() {
+        val all = listOf(
+            signal(1, RoadSignalKind.TRAFFIC_SIGNALS, onRoute),
+            signal(2, RoadSignalKind.LEVEL_CROSSING, onRoute),
+            signal(3, RoadSignalKind.RAILWAY_CROSSING, onRoute),
+            signal(4, RoadSignalKind.RAILWAY_SIGNAL, onRoute),
+        )
+        assertEquals(
+            listOf(RoadSignalKind.TRAFFIC_SIGNALS, RoadSignalKind.RAILWAY_SIGNAL),
+            Signals.forMode(all, null).map { it.kind },
+        )
+        // The same API covers route preview: a crossing in a planned line still waits for Start.
+        val preview = Signals.selection(all, emptyList(), null, 16.0)
+        assertEquals(4, preview.signals.size)
+        assertEquals(
+            listOf(RoadSignalKind.TRAFFIC_SIGNALS, RoadSignalKind.RAILWAY_SIGNAL),
+            Signals.forMode(preview.signals, null).map { it.kind },
+        )
+    }
+
+    @Test
+    fun aDriveKeepsTheLevelCrossingButNeverThePedestrianOne() {
+        assertEquals(
+            listOf(RoadSignalKind.LEVEL_CROSSING),
+            Signals.forMode(
+                listOf(
+                    signal(1, RoadSignalKind.LEVEL_CROSSING, onRoute),
+                    signal(2, RoadSignalKind.RAILWAY_CROSSING, onRoute),
+                ),
+                TravelMode.DRIVE,
+            ).map { it.kind },
+        )
+    }
+
+    @Test
+    fun walkingAndCyclingKeepBothCrossingKinds() {
+        for (mode in listOf(TravelMode.WALK, TravelMode.BIKE)) {
+            assertEquals(
+                listOf(RoadSignalKind.LEVEL_CROSSING, RoadSignalKind.RAILWAY_CROSSING),
+                Signals.forMode(
+                    listOf(
+                        signal(1, RoadSignalKind.LEVEL_CROSSING, onRoute),
+                        signal(2, RoadSignalKind.RAILWAY_CROSSING, onRoute),
+                    ),
+                    mode,
+                ).map { it.kind },
+            )
+        }
+    }
+
+    // 2. A crossing belongs to the active route only when the line really passes through it.
+
+    @Test
+    fun aCrossingOnTheRoutedRoadIsKeptWithItsKilometrage() {
+        val node = Overpass.SignalNode(1, onRoute, RoadSignalKind.LEVEL_CROSSING)
+        val road = listOf(ll(49.5900, 17.2440), ll(49.5900, 17.2460))
+        val found = Overpass.signalsOnRoute(
+            listOf(node), eastWest,
+            wayLines = mapOf(1L to listOf(road)),
+        )
+        assertEquals(listOf("osm:node:1"), found.map { it.id })
+        assertEquals(360.4, found.single().alongMeters ?: 0.0, 1.0)
+    }
+
+    @Test
+    fun aPerpendicularRailwayOrSideRoadIsNotARouteTraversal() {
+        val node = Overpass.SignalNode(1, onRoute, RoadSignalKind.LEVEL_CROSSING)
+        val crossingRail = listOf(ll(49.5895, 17.2450), ll(49.5905, 17.2450))
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(node), eastWest,
+                wayLines = mapOf(1L to listOf(crossingRail)),
+            ).isEmpty(),
+        )
+        // A parallel road 10 m away is not our carriageway, even though the node is inside the
+        // plain distance corridor.
+        val parallel = listOf(ll(49.59009, 17.2440), ll(49.59009, 17.2460))
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(2, ll(49.59009, 17.2450), RoadSignalKind.LEVEL_CROSSING)),
+                eastWest,
+                wayLines = mapOf(2L to listOf(parallel)),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun anEquallyCloseOppositeBranchDropsTheCrossing() {
+        // East, north and back west: the crossing sits between the two carriageways.
+        val loop = listOf(
+            ll(49.5900, 17.2400), ll(49.5900, 17.2500), ll(49.5901, 17.2500), ll(49.5901, 17.2400),
+        )
+        val between = Overpass.SignalNode(3, ll(49.59005, 17.2450), RoadSignalKind.LEVEL_CROSSING)
+        assertTrue(Overpass.signalsOnRoute(listOf(between), loop).isEmpty())
+        // On one plain carriageway the same object is a real traversal.
+        assertEquals(
+            listOf("osm:node:3"),
+            Overpass.signalsOnRoute(listOf(between), listOf(ll(49.59005, 17.2400), ll(49.59005, 17.2500)))
+                .map { it.id },
+        )
+    }
+
+    @Test
+    fun withoutWayTopologyTheRouteProjectionIsStillTheAvailableEvidence() {
+        val node = Overpass.SignalNode(1, onRoute, RoadSignalKind.LEVEL_CROSSING)
+        assertEquals(
+            listOf("osm:node:1"),
+            Overpass.signalsOnRoute(listOf(node), eastWest).map { it.id },
+        )
+    }
+
+    // 3. Only what is still ahead in this route revision is shown.
+
+    @Test
+    fun passedAndFarAheadCrossingsLeaveTheActiveSet() {
+        val route = listOf(
+            signal(1, RoadSignalKind.LEVEL_CROSSING, onRoute, along = 100.0),
+            signal(2, RoadSignalKind.LEVEL_CROSSING, onRoute, along = 1_000.0),
+            signal(3, RoadSignalKind.LEVEL_CROSSING, onRoute, along = 4_000.0),
+        )
+        val shown = Signals.selection(route, emptyList(), null, 16.0, traveledMeters = 500.0)
+        assertEquals(listOf("osm:node:2"), shown.signals.map { it.id })
+        // The boundary is a real forward window, not the whole rest of the drive.
+        assertEquals(
+            listOf("osm:node:1", "osm:node:2"),
+            Signals.selection(route, emptyList(), null, 16.0, traveledMeters = 0.0, lookaheadMeters = 2_500.0)
+                .signals.map { it.id },
+        )
+    }
+
+    @Test
+    fun aRerouteStartsWithOnlyTheNewRoutesCrossings() {
+        val old = listOf(signal(10, RoadSignalKind.LEVEL_CROSSING, onRoute, along = 300.0))
+        val rerouted = listOf(signal(11, RoadSignalKind.LEVEL_CROSSING, onRoute, along = 80.0))
+        assertEquals(
+            listOf("osm:node:10"),
+            Signals.selection(old, emptyList(), null, 16.0, traveledMeters = 0.0).signals.map { it.id },
+        )
+        assertEquals(
+            listOf("osm:node:11"),
+            Signals.selection(rerouted, emptyList(), null, 16.0, traveledMeters = 0.0).signals.map { it.id },
+        )
+    }
+
+    // 4. Sheet policy is live-height-driven, clipped and never target-detent-driven.
+
+    @Test
+    fun sheetBandsFollowTheActualHeightAndNotTheTargetDetent() {
+        val min = 96f
+        val peek = 230f
+        val full = 800f
+        assertEquals(SheetRevealPhase.MINIMUM, SheetReveal.phase(96f, min, peek, full))
+        assertEquals(SheetRevealPhase.MINIMUM, SheetReveal.phase(104f, min, peek, full))
+        assertEquals(SheetRevealPhase.COMPACT, SheetReveal.phase(105f, min, peek, full))
+        assertEquals(SheetRevealPhase.COMPACT, SheetReveal.phase(238f, min, peek, full))
+        assertEquals(SheetRevealPhase.MEDIUM, SheetReveal.phase(239f, min, peek, full))
+        assertEquals(SheetRevealPhase.MEDIUM, SheetReveal.phase(791f, min, peek, full))
+        assertEquals(SheetRevealPhase.EXPANDED, SheetReveal.phase(792f, min, peek, full))
+        assertFalse(SheetReveal.showsMinimumAction(SheetRevealPhase.COMPACT))
+        assertTrue(SheetReveal.showsMinimumAction(SheetRevealPhase.MINIMUM))
+    }
+
+    @Test
+    fun bodyRevealUsesLiveRoomAndClipsWhatDoesNotFit() {
+        assertFalse(SheetReveal.showsBody(119f, 96f))
+        assertTrue(SheetReveal.showsBody(120.1f, 96f))
+        // A short sheet with a tall header has no body viewport, not a negative one.
+        assertEquals(0f, SheetReveal.bodyViewportDp(140f, 180f))
+        assertEquals(40f, SheetReveal.bodyViewportDp(180f, 140f))
+        // At half height the body is already scrollable; it does not wait for FULL.
+        assertEquals(64f, SheetReveal.bodyViewportDp(260f, 196f))
+    }
+
+    @Test
+    fun contentFractionIsMonotonicAndBounded() {
+        assertEquals(0f, SheetReveal.contentFraction(96f, 96f, 800f))
+        assertEquals(0f, SheetReveal.contentFraction(40f, 96f, 800f))
+        assertEquals(1f, SheetReveal.contentFraction(800f, 96f, 800f))
+        assertEquals(1f, SheetReveal.contentFraction(900f, 96f, 800f))
+        val a = SheetReveal.contentFraction(300f, 96f, 800f)
+        val b = SheetReveal.contentFraction(500f, 96f, 800f)
+        assertTrue(b > a)
+    }
+}

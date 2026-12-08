@@ -171,8 +171,12 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         var expanded by rememberSaveable(nav.route.id) { mutableStateOf(false) }
         var dragging by remember { mutableStateOf(false) }
         var dragPx by remember { mutableFloatStateOf(0f) }
+        // A faster offer or a confirmation card can arrive during a drag. Freeze the expanded
+        // height for that gesture and let the settled layout adopt it afterwards.
+        var layoutExpandedMax by remember { mutableStateOf(expandedMax) }
+        LaunchedEffect(expandedMax, dragging) { if (!dragging) layoutExpandedMax = expandedMax }
         val collapsedPx = with(density) { collapsed.toPx() }
-        val expandedPx = with(density) { expandedMax.toPx() }
+        val expandedPx = with(density) { layoutExpandedMax.toPx() }
         val settledPx = if (expanded) expandedPx else collapsedPx
         val livePx = (settledPx - dragPx).coerceIn(collapsedPx, expandedPx)
         val animatedPx by animateFloatAsState(
@@ -181,7 +185,9 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             else spring(dampingRatio = 0.88f, stiffness = 420f),
             label = "navsheet",
         )
-        val sheet = with(density) { animatedPx.toDp() }
+        // While a finger is down the panel is exactly under it; the spring is only for settling.
+        val shownPx = if (dragging) livePx else animatedPx
+        val sheet = with(density) { shownPx.toDp() }
         val panelLift = sheet + navInset + 10.dp
         // A tapped Waze report sits between the sheet and these controls: move them above it so
         // both remain readable and tappable.
@@ -189,12 +195,18 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         // On a short/partly open screen the panel owns the room: the rail keeps one primary control
         // and the secondary map/voice choices move into the sheet's action grid.
         val tight = sheet > h * 0.40f
-        val showExpanded = expanded || (dragging && livePx > collapsedPx + 18f)
+        // Live panel height, not the target: rows appear as the finger lifts the sheet and stay
+        // visible through the closing animation instead of vanishing on a detent flip.
+        val showExpanded = SheetReveal.showsBody(sheet.value, collapsed.value)
         SideEffect {
             // The camera fit and the Waze card above the bar read the real panel edge, not a guess.
             model.navPanelHeightDp = (sheet + navInset + 8.dp).value
         }
-        LaunchedEffect(confirmEnd, offer?.untilMillis) { if (confirmEnd || offer != null) expanded = true }
+        LaunchedEffect(confirmEnd, offer?.untilMillis, dragging) {
+            // Content may load mid-gesture; the panel adopts its new target only after the finger
+            // is up, so an arriving faster offer cannot move the sheet under the hand.
+            if (!dragging && (confirmEnd || offer != null)) expanded = true
+        }
         LaunchedEffect(nav.route.id) {
             // A reroute or an accepted alternative ends the old end-trip question.
             confirmEnd = false
@@ -212,8 +224,17 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             delay(350)
             if (!dragging) model.recenterPreview()
         }
+        val animatedNow by rememberUpdatedState(shownPx)
+        fun beginDrag() {
+            if (!dragging) {
+                // Anchor on the frame currently drawn: grabbing a sheet mid-spring must not snap
+                // it to the old detent's height.
+                dragPx = settledPx - animatedNow
+                dragging = true
+            }
+        }
         fun dragBy(delta: Float) {
-            dragging = true
+            beginDrag()
             // Signed finger travel: negative = up (taller), positive = down (shorter). The bounds
             // are relative to the current settled height, so both directions move immediately.
             dragPx = (dragPx + delta).coerceIn(settledPx - expandedPx, settledPx - collapsedPx)
@@ -322,7 +343,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         val sheetDrag = Modifier.draggable(
             state = rememberDraggableState { dragBy(it) },
             orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
-            onDragStarted = { dragging = true },
+            onDragStarted = { beginDrag() },
             onDragStopped = { v -> settleSheet(v) },
         )
 

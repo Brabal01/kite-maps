@@ -112,6 +112,18 @@ object Signals {
     const val ROUTE_OFFSET_METERS = 16.0
     /** Passed signals are dropped in active guidance with this much tolerance for projection noise. */
     const val PASSED_TOLERANCE_METERS = 12.0
+    /** Keep only the next stretch of the active route; crossings far behind the current leg are noise. */
+    const val ROUTE_LOOKAHEAD_METERS = 2_500.0
+
+    /** Railway crossings are navigation-only; pedestrian rail crossings only on foot/bike. */
+    fun allowedForMode(kind: RoadSignalKind, mode: TravelMode?): Boolean = when (kind) {
+        RoadSignalKind.LEVEL_CROSSING -> mode != null
+        RoadSignalKind.RAILWAY_CROSSING -> mode == TravelMode.WALK || mode == TravelMode.BIKE
+        else -> true
+    }
+
+    fun forMode(signals: List<RoadSignal>, mode: TravelMode?): List<RoadSignal> =
+        signals.filter { allowedForMode(it.kind, mode) }
 
     /**
      * A controlled density by zoom: a city-wide view shows fewer context symbols than a junction
@@ -156,16 +168,21 @@ object Signals {
         center: LatLng? = null,
         traveledMeters: Double? = null,
         limit: Int = MAX_MARKERS,
+        lookaheadMeters: Double = ROUTE_LOOKAHEAD_METERS,
     ): SignalSelection {
         val merged = linkedMapOf<String, RoadSignal>()
         if (traveledMeters != null) {
-            // Active drive: only the route feed, only the part still ahead. Viewport copies would
-            // bring back a passed junction without a kilometrage, and a parallel street's lights
-            // are not what the driver is approaching.
+            // Active guidance: only the route feed, only the part still ahead. Viewport copies
+            // would bring back a passed junction without a kilometrage, and a parallel street's
+            // crossings or lights are not what the traveller is approaching. The forward window
+            // keeps distant crossings from an unrelated later leg out of the current viewport.
             val passed = route.filter { s ->
                 s.alongMeters?.let { it < traveledMeters - PASSED_TOLERANCE_METERS } == true
             }.mapTo(HashSet()) { it.id }
-            for (s in route) if (s.id !in passed && !merged.containsKey(s.id)) merged[s.id] = s
+            val tooFar = route.filter { s ->
+                s.alongMeters?.let { it > traveledMeters + lookaheadMeters } == true
+            }.mapTo(HashSet()) { it.id }
+            for (s in route) if (s.id !in passed && s.id !in tooFar && !merged.containsKey(s.id)) merged[s.id] = s
         } else {
             for (s in route) if (!merged.containsKey(s.id)) merged[s.id] = s
             for (s in viewport) if (!merged.containsKey(s.id)) merged[s.id] = s

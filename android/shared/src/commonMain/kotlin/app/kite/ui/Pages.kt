@@ -112,6 +112,22 @@ fun SavedPage(model: AppModel) {
                 }
                 Text("Hold a place to rename or remove it.", fontSize = KType.subheadline, color = Vela.muted(dark), modifier = Modifier.padding(horizontal = 4.dp))
             }
+            if (s.recentPlaces.isNotEmpty()) {
+                Text("Recent places", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+                    modifier = Modifier.padding(horizontal = 2.dp))
+                Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Vela.surface(dark))) {
+                    s.recentPlaces.take(8).forEachIndexed { i, p ->
+                        if (i > 0) HorizontalDivider(Modifier.padding(start = 78.dp))
+                        SavedRow(p, Icons.Filled.Schedule, hex(0x64748B), distance(p), null, { recent ->
+                            model.tab = AppTab.MAP
+                            model.openSuggestion(recent)
+                        }) { recent ->
+                            model.tab = AppTab.MAP
+                            model.openDirections(recent)
+                        }
+                    }
+                }
+            }
         }
         undo?.let { (text, restore) ->
             Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp).padding(horizontal = 16.dp)

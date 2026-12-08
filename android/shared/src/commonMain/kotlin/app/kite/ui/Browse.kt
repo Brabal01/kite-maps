@@ -8,9 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -63,7 +60,7 @@ import app.kite.core.*
  * Aurora Home & Browse screen (References R01, R05, R10):
  * - Top Aurora atmospheric veil + Nova Maps brand header + Search capsule
  * - Right-edge floating map controls (layers, parking, 3D/2D/north-up, my location)
- * - Mode pills (Drive / Transit / Cycle / Walk) + draggable Home sheet (favorites & recents)
+ * - Mode pills (Drive / Transit / Cycle / Walk) + map bottom dock; saved places and history live in Saved
  * - Results / Place Detail sheets over live map
  */
 @Composable
@@ -74,7 +71,6 @@ fun BrowseOverlay(model: AppModel) {
     val focus = LocalFocusManager.current
     val hasSheet = model.selected != null || model.results.isNotEmpty()
     val idle = !hasSheet && !focused
-    var homeStage by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val full = maxHeight
@@ -90,26 +86,6 @@ fun BrowseOverlay(model: AppModel) {
         var sheetMeasuredDp by remember { mutableStateOf(0.dp) }
         var homeStackDp by remember { mutableStateOf(0.dp) }
         var topChromeDp by remember { mutableStateOf(statusTop) }
-        val homeSheetMin = if (wide) 104.dp else 96.dp
-        val capHeight = (full - 16.dp).coerceAtLeast(homeSheetMin)
-        val homeSheetCompact = (homeSheetMin + 64.dp).coerceAtMost(capHeight)
-        val homeSheetMedium = minOf(full * 0.40f, 320.dp, capHeight).coerceAtLeast(homeSheetCompact)
-        val homeSheetMax = minOf(full * 0.56f, 430.dp, capHeight).coerceAtLeast(homeSheetMedium)
-        val homeHeights = remember(full, wide) {
-            listOf(homeSheetMin, homeSheetCompact, homeSheetMedium, homeSheetMax)
-        }
-        val homeUsable = remember(homeHeights) {
-            PanelDetents.distinctIndices(homeHeights.map { it.value }, 24f).map { homeHeights[it] }
-        }
-        var homeHeightDp by remember(homeUsable) { mutableStateOf(homeUsable.first()) }
-        LaunchedEffect(homeUsable, homeStage) {
-            homeStage = homeStage.coerceIn(0, homeUsable.lastIndex)
-            homeHeightDp = homeUsable[homeStage]
-        }
-
-        // Static Aurora atmospheric glow across top ~20% (never intercepts map gestures).
-        AuroraTopVeil(height = statusTop + 118.dp)
-
         val tallSheet = hasSheet && sheetMeasuredDp >= full * 0.65f
         val bottomObstruction = when {
             hasSheet -> sheetMeasuredDp + 14.dp
@@ -120,6 +96,10 @@ fun BrowseOverlay(model: AppModel) {
         // height cannot hold the full column, the extras move into one accessible menu.
         val freeRailDp = (full - topChromeDp - bottomObstruction).coerceAtLeast(0.dp)
         val compactRail = freeRailDp < 252.dp
+
+        // Static Aurora atmospheric glow across top ~20% (never intercepts map gestures).
+        AuroraTopVeil(height = statusTop + 118.dp)
+
         // Right-edge map controls: layers, parking, 3D/2D/north-up, and my location.
         if (!tallSheet && !focused) {
             Column(
@@ -184,7 +164,8 @@ fun BrowseOverlay(model: AppModel) {
             }
         }
 
-        // Idle Aurora Home panel (R01): transport mode pills + draggable favorites/recents sheet + bottom bar.
+        // Idle Aurora map controls: transport mode pills + bottom bar. The old Favorites/recents
+        // home sheet is intentionally gone; saved places and history live in the Saved tab.
         AnimatedVisibility(
             visible = idle,
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -201,34 +182,6 @@ fun BrowseOverlay(model: AppModel) {
                         model.searchFocused = true
                     },
                     modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
-                )
-                AuroraHomeSheet(
-                    model = model,
-                    height = homeHeightDp,
-                    minHeight = homeSheetMin,
-                    maxHeight = homeSheetMax,
-                    expanded = homeStage > 0,
-                    onHeightDelta = { deltaPx ->
-                        val deltaDp = with(density) { deltaPx.toDp() }
-                        homeHeightDp = (homeHeightDp - deltaDp).coerceIn(homeUsable.first(), homeUsable.last())
-                    },
-                    onSettle = { velocity ->
-                        val nearest = PanelDetents.nearestIndex(homeUsable.map { it.value }, homeHeightDp.value)
-                        homeStage = when {
-                            velocity < -450f -> (homeStage + 1).coerceAtMost(homeUsable.lastIndex)
-                            velocity > 450f -> (homeStage - 1).coerceAtLeast(0)
-                            else -> nearest
-                        }
-                        homeHeightDp = homeUsable[homeStage]
-                    },
-                    onToggleExpand = { expand ->
-                        homeStage = if (expand) (homeStage + 1).coerceAtMost(homeUsable.lastIndex)
-                            else (homeStage - 1).coerceAtLeast(0)
-                        homeHeightDp = homeUsable[homeStage]
-                    },
-                    onSearchArea = {
-                        model.searchCurrentArea()
-                    },
                 )
                 KiteDock(model)
             }
@@ -367,264 +320,6 @@ private fun HomeTransportModeRow(
         pill(false, Icons.Filled.Tram, "Transit") { onTransitHint() }
         pill(selectedMode == TravelMode.BIKE, Icons.AutoMirrored.Filled.DirectionsBike, "Cycle") { onSelectMode(TravelMode.BIKE) }
         pill(selectedMode == TravelMode.WALK, Icons.AutoMirrored.Filled.DirectionsWalk, "Walk") { onSelectMode(TravelMode.WALK) }
-    }
-}
-
-/** R01 Home bottom sheet with Favorites horizontal cards, Recent places, and "Search this area". */
-@Composable
-private fun AuroraHomeSheet(
-    model: AppModel,
-    height: Dp,
-    minHeight: Dp,
-    maxHeight: Dp,
-    expanded: Boolean,
-    onHeightDelta: (Float) -> Unit,
-    onSettle: (Float) -> Unit,
-    onToggleExpand: (Boolean) -> Unit,
-    onSearchArea: () -> Unit,
-) {
-    val dark = LocalDark.current
-    val s = AppSettings
-    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    val favorites = remember(s.home, s.work, s.saved) {
-        buildList {
-            s.home?.let { add(Triple(it, Icons.Filled.Home, listOf(Color(0xFF2470F0), Color(0xFF573DD9)))) }
-            s.work?.let { add(Triple(it, Icons.Filled.Work, listOf(Color(0xFF148FB8), Color(0xFF0D57A3)))) }
-            s.saved.take(8).forEachIndexed { i, p ->
-                if (none { it.first.id == p.id }) {
-                    val palette = when (i % 3) {
-                        0 -> listOf(Color(0xFF3373E0), Color(0xFF1F428A))
-                        1 -> listOf(Color(0xFF7A42D6), Color(0xFF3D247A))
-                        else -> listOf(Color(0xFF1C9466), Color(0xFF125C40))
-                    }
-                    add(Triple(p, Icons.Filled.Bookmark, palette))
-                }
-            }
-        }
-    }
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .height(height)
-            .shadow(if (dark) 16.dp else 12.dp, shape)
-            .auroraPanel(shape)
-    ) {
-        // Dedicated drag handle area so sheet drag never collides with horizontal carousels or map.
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(28.dp)
-                .draggable(
-                    state = rememberDraggableState { onHeightDelta(it) },
-                    orientation = Orientation.Vertical,
-                    onDragStopped = { onSettle(it) },
-                )
-                .clickable { onToggleExpand(!expanded) }
-                .semantics {
-                    contentDescription = if (expanded) "Collapse home panel" else "Expand home panel"
-                    customActions = listOf(
-                        CustomAccessibilityAction("Expand") { onToggleExpand(true); true },
-                        CustomAccessibilityAction("Collapse") { onToggleExpand(false); true },
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(Modifier.size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.45f)))
-        }
-
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (!expanded) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { onToggleExpand(true) }
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Filled.Star, null, tint = Aurora.favoritePink(dark), modifier = Modifier.size(19.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Favorites and recents", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
-                        Text("Open saved places, or search this area", fontSize = 12.sp, color = secondaryText, maxLines = 1)
-                    }
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-                }
-            } else {
-            // Favorite places header + carousel
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.FavoriteBorder, null, tint = Aurora.favoritePink(dark), modifier = Modifier.size(20.dp))
-                    Text("Favorite places", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
-                    Row(
-                        Modifier
-                            .heightIn(min = 36.dp)
-                            .clip(CircleShape)
-                            .clickable { model.tab = AppTab.SAVED }
-                            .padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text("See all", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Aurora.accent(dark))
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
-                    }
-                }
-                if (favorites.isEmpty()) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .auroraCard(RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(Modifier.size(38.dp).clip(CircleShape).background(Aurora.favoritePink(dark).copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Star, null, tint = Aurora.favoritePink(dark), modifier = Modifier.size(20.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("No saved places yet", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
-                            Text("Set Home, Work or save favorites for one-tap routes.", fontSize = 13.sp, color = secondaryText, maxLines = 2)
-                        }
-                        Text(
-                            "Set",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Aurora.accent(dark),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Vela.tonal(dark))
-                                .clickable { model.picking = PickKind.HOME }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
-                } else {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        favorites.forEach { (place, icon, colors) ->
-                            val dist = model.userLatLng?.let { Fmt.distance(it.distanceTo(place.location)) }
-                            Box(
-                                Modifier
-                                    .size(width = 118.dp, height = 96.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Brush.linearGradient(colors))
-                                    .border(0.75.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
-                                    .clickable { model.openSaved(place) }
-                            ) {
-                                Icon(icon, null, tint = Color.White.copy(alpha = 0.26f), modifier = Modifier.padding(10.dp).size(30.dp))
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.65f)))
-                                )
-                                Box(
-                                    Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(7.dp)
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(Aurora.pinPink),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Filled.Star, null, tint = Color.White, modifier = Modifier.size(12.dp))
-                                }
-                                Column(
-                                    Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                ) {
-                                    Text(place.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
-                                    if (dist != null) Text(dist, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.86f), maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Recent places section
-            if (s.recentPlaces.isNotEmpty() || s.recents.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Schedule, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-                        Text("Recent places", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
-                    }
-                    s.recentPlaces.take(3).forEach { p ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .auroraCard(RoundedCornerShape(16.dp))
-                                .clickable { model.openSuggestion(p) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(Modifier.size(34.dp).clip(CircleShape).background(Vela.tonal(dark)), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.Place, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                (p.address ?: p.category)?.let {
-                                    Text(it, fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    if (s.recentPlaces.isEmpty()) {
-                        s.recents.take(2).forEach { q ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .auroraCard(RoundedCornerShape(16.dp))
-                                    .clickable { model.search(q) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(Icons.Filled.Search, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-                                Text(q, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-
-            // "Search this area" Aurora pill footer (R01)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            if (dark) listOf(Color(0xFF1C355C), Color(0xFF263064))
-                            else listOf(Color(0xFFE8F0FF), Color(0xFFEDE6FD))
-                        )
-                    )
-                    .border(1.dp, Aurora.border(dark), CircleShape)
-                    .clickable(onClick = onSearchArea)
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(Icons.Filled.Search, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
-                Text("Search this area", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(dark), modifier = Modifier.weight(1f))
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-            }
-        }
-        }
     }
 }
 

@@ -166,20 +166,23 @@ object Overpass {
 
     private suspend fun alongQuery(line: List<LatLng>, speed: Boolean, plate: Boolean, limits: Boolean): ByteArray? {
         val c = coords(thinTo(line, 400))
-        val parts = mutableListOf<String>()
-        if (speed) parts.addAll(speedCameraParts("(around:150,$c)"))
-        if (plate) parts.add("node[\"surveillance:type\"=\"ALPR\"](around:150,$c);")
-        if (limits) parts.add("way[\"highway\"][\"maxspeed\"](around:12,$c);")
-        if (speed) parts.add("relation[\"enforcement\"=\"average_speed\"](around:200,$c);")
+        val extra = mutableListOf<String>()
+        if (speed) extra.addAll(speedCameraParts("(around:150,$c)"))
+        if (plate) extra.add("node[\"surveillance:type\"=\"ALPR\"](around:150,$c);")
+        if (limits) extra.add("way[\"highway\"][\"maxspeed\"](around:12,$c);")
+        if (speed) extra.add("relation[\"enforcement\"=\"average_speed\"](around:200,$c);")
         // The signal itself carries the direction tag, but forward/backward is relative to its
-        // OSM way. Ask only for the ways that contain those signal nodes so the direction can be
-        // resolved instead of guessed.
-        parts.add("node[\"highway\"=\"traffic_signals\"](around:50,$c)->.kiteSignals;")
-        parts.add("node[\"railway\"=\"level_crossing\"](around:50,$c);")
-        parts.add("node[\"railway\"=\"crossing\"](around:50,$c);")
-        parts.add("node[\"railway\"=\"signal\"](around:50,$c);")
-        parts.add("way(bn.kiteSignals)[\"highway\"];")
-        val q = "[out:json][timeout:40];(" + parts.joinToString("") + ");out body geom 12000;"
+        // OSM way. Ask for the ways that contain every signal node: the direction can then be
+        // resolved instead of guessed, and a crossing is accepted only when its own road really
+        // runs along the route (a side branch or an overpass cannot pass that test). The set is
+        // assigned before the output union, so both the nodes and their ways come back together.
+        val signals = "(node[\"highway\"=\"traffic_signals\"](around:50,$c);" +
+            "node[\"railway\"=\"level_crossing\"](around:50,$c);" +
+            "node[\"railway\"=\"crossing\"](around:50,$c);" +
+            "node[\"railway\"=\"signal\"](around:50,$c);)->.kiteSignals;"
+        val q = "[out:json][timeout:40];" + signals +
+            "(.kiteSignals;way(bn.kiteSignals)[\"highway\"];" + extra.joinToString("") + ");" +
+            "out body geom 12000;"
         return firstAnswer(q) { parse(it) != null }
     }
 
@@ -356,20 +359,26 @@ object Overpass {
             // turn itself: a signal at a sharp corner still belongs to the road coming in.
             val heading = approachHeading(line, nearest.along, cum)
             if (!controlsOurWay(s, heading, wayBearings)) return@mapNotNull null
-            // A road light must belong to a road that actually runs along this route, not a side
-            // street, a bridge above it or a parallel carriageway that merely touches the line.
-            if (s.kind == RoadSignalKind.TRAFFIC_SIGNALS) {
+            // A road light or crossing must belong to a road that actually runs along this route,
+            // not a side street, a bridge above it or a parallel carriageway that merely touches
+            // the line. Topology is used when the provider returned the parent ways; with no way
+            // data the route projection above is the only evidence available.
+            if (s.kind == RoadSignalKind.TRAFFIC_SIGNALS ||
+                s.kind == RoadSignalKind.LEVEL_CROSSING ||
+                s.kind == RoadSignalKind.RAILWAY_CROSSING
+            ) {
                 val parents = wayLines[s.id].orEmpty()
                 if (parents.isNotEmpty() && parents.none { roadAlongRoute(it, line, cum, nearest.along, s.at, heading) }) {
                     return@mapNotNull null
                 }
             }
-            // Another distinct branch just as close: parallel road, bridge or self-crossing.
+            // Another distinct branch just as close: parallel road, bridge or self-crossing. This
+            // applies to railway crossings too, not only traffic lights.
             val ambiguous = branches.any { b ->
                 b !== nearest &&
                     (abs(b.along - nearest.along) > 40.0 || abs(b.offset - nearest.offset) > 5.0)
             }
-            if (ambiguous && s.kind == RoadSignalKind.TRAFFIC_SIGNALS) return@mapNotNull null
+            if (ambiguous) return@mapNotNull null
             Hit(nearest.along, nearest.offset, s)
         }
         val out = mutableListOf<RoadSignal>()

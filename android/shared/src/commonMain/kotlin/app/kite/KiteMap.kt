@@ -968,8 +968,11 @@ class KiteMap(private val model: AppModel) {
             center = m?.cameraPosition?.target,
             traveledMeters = model.nav?.let { it.progress?.alongMeters ?: 0.0 },
         )
-        val lights = if (model.searchActive) emptyList() else Signals.withoutNavigationOverlap(
-            selection.signals, model.glide.displayedCoord, model.nav?.nextManeuver?.location,
+        val lights = if (model.searchActive) emptyList() else Signals.forMode(
+            Signals.withoutNavigationOverlap(
+                selection.signals, model.glide.displayedCoord, model.nav?.nextManeuver?.location,
+            ),
+            model.nav?.route?.mode,
         )
         // A stable revision of the whole set: size + first point missed a changed second light.
         val revision = Signals.revision(lights)

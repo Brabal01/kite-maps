@@ -618,9 +618,13 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         averageCheck = null
         routeSignals = emptyList()
         camerasTick++
+        val line = route.polyline
+        val id = route.id
+        if (route.mode != TravelMode.DRIVE) {
+            loadWalkingCrossings(line, id)
+            return
+        }
         val s = AppSettings
-        if (route.mode != TravelMode.DRIVE) return
-        val line = route.polyline; val id = route.id
         val speed = s.speedCameras; val plate = s.plateCameras
         // Waze's speed cameras too, while Waze is switched on.
         WazeCameras.enabled = s.wazeOn
@@ -662,7 +666,12 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             if (known.second.isNotEmpty() && !matchedLimits) setLimits(known.second)
             routeCameras = onOurSide(known.first)
             zones = CameraAlerts.averageZones(known.first)
-            routeSignals = known.third
+            // The cache has no parent-way topology. Traffic lights may be shown immediately,
+            // but crossings wait for the route answer that checked their own road, branch and
+            // direction instead of being guessed from proximity alone.
+            routeSignals = known.third.filter {
+                it.kind != RoadSignalKind.LEVEL_CROSSING && it.kind != RoadSignalKind.RAILWAY_CROSSING
+            }
             camerasTick++
         }
         scope.launch { useKnown() }
@@ -693,6 +702,23 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             zones = CameraAlerts.merge(found.zones, CameraAlerts.averageZones(routeCameras))
             routeSignals = found.signals
             camerasTick++
+        }
+    }
+
+    /**
+     * Walking/cycling navigation: only the two railway-crossing kinds are route context, and only
+     * when the provider actually placed them on this route. No cameras or road-light query is run.
+     */
+    private fun loadWalkingCrossings(line: List<LatLng>, id: String) {
+        scope.launch {
+            val found = Overpass.alongRoute(line, speed = false, plate = false, limits = false)?.signals
+            if (route.id != id) return@launch
+            if (found != null) {
+                routeSignals = found.filter {
+                    it.kind == RoadSignalKind.LEVEL_CROSSING || it.kind == RoadSignalKind.RAILWAY_CROSSING
+                }
+                camerasTick++
+            }
         }
     }
 
