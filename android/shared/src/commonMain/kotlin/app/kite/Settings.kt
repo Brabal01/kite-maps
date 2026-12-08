@@ -18,8 +18,14 @@ enum class UnitsMode(val label: String) {
     AUTO("Automatic"), METRIC("Kilometers"), IMPERIAL("Miles and feet"), YARDS("Miles and yards (UK)")
 }
 
-/** Everything in Settings, kept between launches. Each value is Compose state, so screens redraw when it changes. */
+/**
+ * Everything in Settings, kept between launches. Each value is Compose state, so screens redraw
+ * when it changes. Keys and defaults are frozen by `SettingsPreferenceContract`: a redesign must
+ * never rename or migrate an existing preference.
+ */
 object AppSettings {
+    init { check(SettingsPreferenceContract.validate()) { "Settings preference contract is broken" } }
+
     private val d: PrefStore by lazy { PrefStore("settings") }
 
     private class Pref<T>(val key: String, val read: (PrefStore) -> T, val write: (PrefStore, T) -> Unit) :

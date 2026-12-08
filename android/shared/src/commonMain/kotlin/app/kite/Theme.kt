@@ -152,6 +152,13 @@ object Vela {
     fun primary(dark: Boolean) = Aurora.textPrimary(dark)
 }
 
+/** Shared Settings geometry; one card/row rhythm across every subpage and Layers. */
+object AuroraSettings {
+    val groupShape = RoundedCornerShape(18.dp)
+    val rowShape = RoundedCornerShape(16.dp)
+    val groupGap = 10.dp
+}
+
 /** Whether the screen is in dark colors right now. */
 val LocalDark = staticCompositionLocalOf { true }
 

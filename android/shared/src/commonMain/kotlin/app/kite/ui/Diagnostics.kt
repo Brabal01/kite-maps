@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,44 +30,62 @@ import kotlin.time.Clock
  */
 @Composable
 fun DiagnosticsSettings(model: AppModel) {
-    val dark = LocalDark.current
+    val lang = SettingsText.language
     val scope = rememberCoroutineScope()
     var includeMap by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Ready") }
+    var status by remember { mutableStateOf(SettingsText.pick("Připraveno", "Ready", lang)) }
     var report by remember { mutableStateOf<String?>(null) }
     // Each check with a tick or a cross once it's done (null while it runs).
     var checks by remember { mutableStateOf<List<Pair<String, Boolean?>>>(emptyList()) }
 
-    SettingsGroup(footer = "Checks that Waze and OpenStreetMap answer, and puts that with your Kite version, phone model and settings into a small file " +
-        "to send with a bug report. Nothing is sent until you share it. The map picture can show where you are, so leave it off unless it helps.") {
-        ToggleRow("Include a picture of the map", null, 0L, includeMap) { includeMap = it }
+    SettingsGroup(footer = SettingsText.pick(
+        "Ověří, že Waze a OpenStreetMap odpovídají, a uloží to spolu s verzí Kite, modelem telefonu a nastavením do malého souboru pro hlášení chyby. Nic se neodešle, dokud jej sami nesdílíte. Obrázek mapy může ukázat vaši polohu, proto jej nechte vypnutý, pokud nepomůže.",
+        "Checks that Waze and OpenStreetMap answer, and puts that with your Kite version, phone model and settings into a small file " +
+            "to send with a bug report. Nothing is sent until you share it. The map picture can show where you are, so leave it off unless it helps.",
+        lang,
+    )) {
+        ToggleRow(
+            SettingsText.pick("Přiložit obrázek mapy", "Include a picture of the map", lang),
+            FeatureRole.MAP_LAYERS, includeMap,
+        ) { includeMap = it }
         HorizontalDivider()
-        Text(if (running) "Testing…" else "Run tests", fontSize = KType.body, color = if (running) secondaryText else Vela.accentText(dark),
-            modifier = Modifier.fillMaxWidth().tap {
-                if (running) return@tap
-                running = true; report = null; checks = emptyList(); status = "Testing… this can take a minute."
+        SettingsActionRow(
+            title = if (running) SettingsText.pick("Testuji…", "Testing…", lang)
+            else SettingsText.pick("Spustit testy", "Run tests", lang),
+            role = FeatureRole.DIAGNOSTICS,
+            detail = if (running) SettingsText.pick("Testování může trvat minutu.", "Testing… this can take a minute.", lang) else null,
+            showChevron = false,
+            onClick = {
+                if (running) return@SettingsActionRow
+                running = true; report = null; checks = emptyList()
+                status = SettingsText.pick("Testuji… může to trvat minutu.", "Testing… this can take a minute.", lang)
                 scope.launch {
                     report = runDiagnostics(model, includeMap) { name, ok ->
                         checks = checks.filter { it.first != name } + (name to ok)
                     }
                     val failed = checks.count { it.second == false }
                     status = when {
-                        report == null -> "Couldn't make the file."
-                        failed == 0 -> "All checks passed. Ready to share."
-                        else -> "$failed of ${checks.size} checks failed. Share this with your bug report."
+                        report == null -> SettingsText.pick("Soubor se nepodařilo vytvořit.", "Couldn't make the file.", lang)
+                        failed == 0 -> SettingsText.pick("Všechny testy prošly. Připraveno ke sdílení.", "All checks passed. Ready to share.", lang)
+                        else -> SettingsText.pick(
+                            "$failed z ${checks.size} testů selhalo. Přiložte to k hlášení chyby.",
+                            "$failed of ${checks.size} checks failed. Share this with your bug report.",
+                            lang,
+                        )
                     }
                     running = false
                 }
-            }.padding(horizontal = 14.dp, vertical = 14.dp))
+            },
+        )
         for ((name, ok) in checks) {
             HorizontalDivider()
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (ok) {
                     null -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    true -> Icon(Icons.Filled.CheckCircle, "Passed", tint = Vela.open, modifier = Modifier.size(20.dp))
-                    false -> Icon(Icons.Filled.Cancel, "Failed", tint = Vela.closed, modifier = Modifier.size(20.dp))
+                    true -> Icon(Icons.Filled.CheckCircle, SettingsText.pick("Prošlo", "Passed", lang), tint = Vela.open, modifier = Modifier.size(20.dp))
+                    false -> Icon(Icons.Filled.Cancel, SettingsText.pick("Selhalo", "Failed", lang), tint = Vela.closed, modifier = Modifier.size(20.dp))
                 }
                 Text(name, fontSize = KType.body, color = primaryText, modifier = Modifier.weight(1f))
             }
@@ -77,11 +94,12 @@ fun DiagnosticsSettings(model: AppModel) {
         Text(status, fontSize = KType.footnote, color = secondaryText, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
         report?.let { file ->
             HorizontalDivider()
-            Row(Modifier.fillMaxWidth().tap { Phone.shareFile(file, "application/zip", "Share diagnostics") }.padding(horizontal = 14.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Filled.Share, null, tint = Vela.accentText(dark), modifier = Modifier.size(20.dp))
-                Text("Share diagnostics", fontSize = KType.body, color = Vela.accentText(dark))
-            }
+            SettingsActionRow(
+                title = SettingsText.pick("Sdílet diagnostiku", "Share diagnostics", lang),
+                role = FeatureRole.CREDITS,
+                showChevron = false,
+                onClick = { Phone.shareFile(file, "application/zip", "Share diagnostics") },
+            )
         }
     }    // Moved here from Road alerts: whether Waze is answering, for bug reports.
     if (AppSettings.wazeOn) WazeConnectionGroup()

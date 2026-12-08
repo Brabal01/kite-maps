@@ -5,10 +5,6 @@ package app.kite.ui
 import kotlinx.coroutines.IO
 
 import androidx.compose.ui.backhandler.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -25,14 +21,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -209,114 +203,170 @@ private fun SavedRow(p: Place, icon: ImageVector, color: Color, distance: String
 
 // Settings
 
-private enum class SettingsScreen(val title: String) {
-    MENU("Settings"), DRIVING("Driving"), TRANSIT("Public transport"), CAMERAS("Cameras"), WAZE("Road alerts"),
-    LIVECAMS("Live cameras"), MAP("Map"), PLACES("Home and work"), PRIVACY("Privacy"), ABOUT("About"),
-    DIAGNOSTICS("Diagnostics"), CREDITS("Credits and licences");
-
-    /** Where the back button goes. */
-    val parent: SettingsScreen get() = if (this == DIAGNOSTICS || this == CREDITS) ABOUT else MENU
-}
-
 /** The Settings page of the dock: a short menu like Waze's, each row opening a page with its switches. */
 @Composable
 fun SettingsPage(model: AppModel) {
     val dark = LocalDark.current
+    val lang = SettingsText.language
     var screen by rememberSaveable { mutableStateOf(when (DemoScript.step) {
-        "wazesettings" -> SettingsScreen.WAZE
-        "diagnostics" -> SettingsScreen.DIAGNOSTICS
-        "mapsettings" -> SettingsScreen.MAP
-        else -> SettingsScreen.MENU
+        "wazesettings" -> SettingsSection.WAZE
+        "diagnostics" -> SettingsSection.DIAGNOSTICS
+        "mapsettings" -> SettingsSection.MAP
+        else -> SettingsSection.MENU
     }) }
     var homeSeen by remember { mutableStateOf(model.settingsHome) }
-    if (model.settingsHome != homeSeen) { homeSeen = model.settingsHome; screen = SettingsScreen.MENU }
+    if (model.settingsHome != homeSeen) { homeSeen = model.settingsHome; screen = SettingsSection.MENU }
+    val summary = settingsSummaryInput(lang)
+    val scroll = rememberScrollState()
+    LaunchedEffect(screen) { scroll.scrollTo(0) }
     Box(Modifier.fillMaxSize().background(Aurora.canvas(dark))) {
         AuroraTopVeil(height = 156.dp)
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             NovaBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-            if (screen == SettingsScreen.MENU) {
+            if (screen == SettingsSection.MENU) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircleIconButton(Icons.AutoMirrored.Filled.ArrowBack) { model.reloadRoutes(); model.tab = AppTab.MAP }
-                    Text("Settings", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
+                    CircleIconButton(Icons.AutoMirrored.Filled.ArrowBack,
+                        Modifier.semantics { contentDescription = SettingsText.pick("Zpět na mapu", "Back to map", lang) }) {
+                        model.reloadRoutes(); model.tab = AppTab.MAP
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(SettingsCopy.title.text(lang), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
+                        Text(SettingsCopy.subtitle.text(lang), fontSize = KType.caption, color = secondaryText,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             } else {
-                Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp)) {
-                    Row(Modifier.align(Alignment.CenterStart).clip(CircleShape).tap { screen = screen.parent }
-                        .padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Aurora.accent(dark))
-                        Text(screen.parent.title, fontSize = KType.body, color = Aurora.accent(dark), modifier = Modifier.padding(start = 4.dp))
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircleIconButton(Icons.AutoMirrored.Filled.ArrowBack,
+                        Modifier.semantics {
+                            contentDescription = SettingsText.pick(
+                                "Zpět na ${screen.parent.title.cs}", "Back to ${screen.parent.title.en}", lang,
+                            )
+                        }) { screen = screen.parent }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(screen.title.text(lang), fontSize = KType.title2, fontWeight = FontWeight.ExtraBold, color = primaryText)
+                        Text(screen.parent.title.text(lang), fontSize = KType.caption, color = secondaryText)
                     }
-                    Text(screen.title, fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.align(Alignment.Center))
                 }
             }
-            AnimatedContent(screen, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "settings") { sc ->
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 120.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (sc) {
-                        SettingsScreen.MENU -> SettingsMenu { screen = it }
-                        SettingsScreen.DRIVING -> DrivingSettings()
-                        SettingsScreen.TRANSIT -> PublicTransportSettings()
-                        SettingsScreen.CAMERAS -> CameraSettings()
-                        SettingsScreen.WAZE -> WazeSettings()
-                        SettingsScreen.LIVECAMS -> LiveCamSettings()
-                        SettingsScreen.MAP -> MapSettings()
-                        SettingsScreen.PLACES -> PlacesSettings(model)
-                        SettingsScreen.PRIVACY -> PrivacySettings()
-                        SettingsScreen.ABOUT -> AboutSettings({ screen = SettingsScreen.DIAGNOSTICS }, { screen = SettingsScreen.CREDITS })
-                        SettingsScreen.CREDITS -> CreditsSettings()
-                        SettingsScreen.DIAGNOSTICS -> DiagnosticsSettings(model)
-                    }
+            Column(
+                Modifier.fillMaxSize().verticalScroll(scroll)
+                    .padding(horizontal = 16.dp).padding(bottom = 120.dp),
+                verticalArrangement = Arrangement.spacedBy(AuroraSettings.groupGap),
+            ) {
+                when (screen) {
+                    SettingsSection.MENU -> SettingsMenu(summary) { screen = it }
+                    SettingsSection.DRIVING -> DrivingSettings()
+                    SettingsSection.TRANSIT -> PublicTransportSettings()
+                    SettingsSection.CAMERAS -> CameraSettings()
+                    SettingsSection.WAZE -> WazeSettings()
+                    SettingsSection.LIVECAMS -> LiveCamSettings()
+                    SettingsSection.MAP -> MapSettings()
+                    SettingsSection.PLACES -> PlacesSettings(model)
+                    SettingsSection.PRIVACY -> PrivacySettings()
+                    SettingsSection.ABOUT -> AboutSettings(
+                        summary,
+                        { screen = SettingsSection.DIAGNOSTICS },
+                        { screen = SettingsSection.CREDITS },
+                    )
+                    SettingsSection.CREDITS -> CreditsSettings()
+                    SettingsSection.DIAGNOSTICS -> DiagnosticsSettings(model)
                 }
             }
         }
         KiteDock(model, Modifier.align(Alignment.BottomCenter))
     }
-    BackHandler { if (screen != SettingsScreen.MENU) screen = screen.parent else { model.reloadRoutes(); model.tab = AppTab.MAP } }
+    BackHandler {
+        if (screen != SettingsSection.MENU) screen = screen.parent
+        else { model.reloadRoutes(); model.tab = AppTab.MAP }
+    }
 }
 
-/** Aurora translucent grouped settings card matching Reference R07. */
+private fun settingsSummaryInput(lang: AppLanguage): SettingsSummaryInput {
+    val s = AppSettings
+    return SettingsSummaryInput(
+        defaultModeLabel = SettingsText.travelMode(s.defaultMode, lang),
+        themeLabel = SettingsText.theme(s.theme, lang),
+        mapEngineLabel = SettingsText.mapEngine(s.mapEngine, lang),
+        unitsLabel = SettingsText.units(s.units, lang),
+        transitProviderLabel = SettingsText.transitProvider(s.transitSource, lang),
+        version = Phone.appVersion.substringBefore(" ("),
+        homeSet = s.home != null,
+        workSet = s.work != null,
+        transitLines = s.transitLines,
+        transitStops = s.transitStops,
+        transitVehicles = s.transitVehicles,
+        speedCameras = s.speedCameras,
+        plateCameras = s.plateCameras,
+        surveillanceCameras = s.surveillanceCameras,
+        wazeOn = s.wazeOn,
+        liveCams = s.liveCams,
+        noGoogle = s.noGoogle,
+    )
+}
+
+/** Aurora grouped settings card with a compact header and readable footer. */
 @Composable
 fun SettingsGroup(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
     val dark = LocalDark.current
-    Column(Modifier.padding(top = 10.dp)) {
+    Column(Modifier.padding(top = AuroraSettings.groupGap)) {
         if (header != null) Text(
             header.uppercase(),
-            fontSize = KType.caption,
+            fontSize = KType.caption2,
             fontWeight = FontWeight.Bold,
             color = if (dark) Aurora.mintDark else Aurora.lightAccent,
-            modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
+            modifier = Modifier.padding(start = 4.dp, bottom = 7.dp),
         )
-        Column(Modifier.fillMaxWidth().auroraCard(RoundedCornerShape(20.dp))) { content() }
-        if (footer != null) Text(footer, fontSize = KType.caption, color = secondaryText, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp))
+        Column(Modifier.fillMaxWidth().auroraCard(AuroraSettings.groupShape)) { content() }
+        if (footer != null) Text(
+            footer, fontSize = KType.caption, color = secondaryText,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 7.dp),
+        )
     }
 }
 
-/** A settings row's name with a small coloured icon in front. */
+/** A settings row's title with the shared feature icon in its unified Aurora container. */
 @Composable
-fun SettingLabel(title: String, icon: ImageVector?, color: Long, modifier: Modifier = Modifier) {
+fun SettingLabel(title: String, role: FeatureRole?, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (icon != null) Box(Modifier.size(29.dp).clip(RoundedCornerShape(7.dp)).background(hex(color)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
-        }
-        Text(title, fontSize = KType.body, color = primaryText)
+        if (role != null) FeatureIconBox(role)
+        Text(title, fontSize = KType.body, fontWeight = FontWeight.Medium, color = primaryText)
     }
 }
 
 @Composable
-fun ToggleRow(title: String, icon: ImageVector?, color: Long, on: Boolean, enabled: Boolean = true, leading: (@Composable () -> Unit)? = null, set: (Boolean) -> Unit) {
+fun ToggleRow(
+    title: String,
+    role: FeatureRole? = null,
+    on: Boolean,
+    enabled: Boolean = true,
+    detail: String? = null,
+    set: (Boolean) -> Unit,
+) {
     val dark = LocalDark.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).tap { if (enabled) set(!on) }.padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (leading != null) { leading(); Spacer(Modifier.width(10.dp)); Text(title, fontSize = KType.body, color = primaryText, modifier = Modifier.weight(1f)) }
-        else SettingLabel(title, icon, color, Modifier.weight(1f))
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = SettingsLayout.MIN_TOUCH_TARGET_DP.dp)
+            .tap { if (enabled) set(!on) }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (role != null) {
+            FeatureIconBox(role); Spacer(Modifier.width(12.dp))
+        }
+        RowTitle(title, detail, Modifier.weight(1f))
         Switch(
             checked = on,
             onCheckedChange = { if (enabled) set(it) },
             enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = title },
             colors = SwitchDefaults.colors(
                 checkedTrackColor = if (dark) Aurora.mintBright else Aurora.lightAccent,
                 checkedThumbColor = Color.White,
@@ -329,98 +379,192 @@ fun ToggleRow(title: String, icon: ImageVector?, color: Long, on: Boolean, enabl
 }
 
 @Composable
-fun <T> PickRow(title: String, icon: ImageVector?, color: Long, value: T, options: List<T>, label: (T) -> String, set: (T) -> Unit) {
+private fun RowTitle(title: String, detail: String?, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, fontSize = KType.body, fontWeight = FontWeight.Medium, color = primaryText)
+        if (detail != null) Text(
+            detail, fontSize = KType.caption, color = secondaryText,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun <T> PickRow(
+    title: String,
+    role: FeatureRole? = null,
+    value: T,
+    options: List<T>,
+    label: (T) -> String,
+    detail: String? = null,
+    set: (T) -> Unit,
+) {
+    val lang = SettingsText.language
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).tap { open = true }.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        SettingLabel(title, icon, color, Modifier.weight(1f))
-        // The menu hangs off the value on the right, where the finger is, not the far left.
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = SettingsLayout.MIN_TOUCH_TARGET_DP.dp)
+            .tap { open = true }
+            .semantics { contentDescription = SettingsLayout.accessibilityLabel(title, label(value), lang) }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (role != null) { FeatureIconBox(role); Spacer(Modifier.width(12.dp)) }
+        RowTitle(title, detail, Modifier.weight(1f))
         Box {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label(value), fontSize = KType.body, color = secondaryText)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    label(value), fontSize = KType.subheadline, color = secondaryText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp),
+                )
                 Icon(Icons.Filled.UnfoldMore, null, tint = secondaryText, modifier = Modifier.size(18.dp))
             }
             DropdownMenu(open, { open = false }) {
                 options.forEach { o ->
-                    DropdownMenuItem(text = { Text(label(o)) }, trailingIcon = { if (o == value) Icon(Icons.Filled.Check, null) }, onClick = { set(o); open = false })
+                    DropdownMenuItem(
+                        text = { Text(label(o)) },
+                        trailingIcon = { if (o == value) Icon(Icons.Filled.Check, null) },
+                        onClick = { set(o); open = false },
+                    )
                 }
             }
         }
     }
 }
 
+/** Full-width navigation/action row: icon, title, optional detail, live value and chevron. */
 @Composable
-private fun RowDivider() = HorizontalDivider(Modifier.padding(start = 55.dp))
+fun SettingsActionRow(
+    title: String,
+    role: FeatureRole?,
+    detail: String? = null,
+    value: String? = null,
+    showChevron: Boolean = true,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val lang = SettingsText.language
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = SettingsLayout.MIN_TOUCH_TARGET_DP.dp)
+            .tap { if (enabled) onClick() }
+            .semantics {
+                contentDescription = SettingsLayout.accessibilityLabel(
+                    title, listOfNotNull(value, detail).joinToString(", ").takeIf { it.isNotBlank() }, lang,
+                )
+            }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (role != null) FeatureIconBox(role)
+        RowTitle(title, detail, Modifier.weight(1f))
+        if (!value.isNullOrBlank()) Text(
+            value, fontSize = KType.subheadline, color = secondaryText,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp),
+        )
+        if (showChevron) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText)
+    }
+}
+
+/** Read-only value row for About/Privacy status without a misleading tap target. */
+@Composable
+fun SettingsValueRow(title: String, role: FeatureRole?, value: String, detail: String? = null) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = SettingsLayout.MIN_TOUCH_TARGET_DP.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (role != null) FeatureIconBox(role)
+        RowTitle(title, detail, Modifier.weight(1f))
+        Text(
+            value, fontSize = KType.subheadline, color = secondaryText,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp),
+        )
+    }
+}
 
 @Composable
-private fun SettingsMenu(open: (SettingsScreen) -> Unit) {
-    val s = AppSettings
-    @Composable
-    fun item(sc: SettingsScreen, detail: String?, value: String?, icon: ImageVector, color: Long, last: Boolean = false) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).tap { open(sc) }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(hex(color)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
+private fun RowDivider() = HorizontalDivider(Modifier.padding(start = 62.dp))
+
+@Composable
+private fun SettingsMenu(summary: SettingsSummaryInput, open: (SettingsSection) -> Unit) {
+    val lang = SettingsText.language
+    SettingsMenuModel.groups.forEach { group ->
+        SettingsGroup(group.title.text(lang)) {
+            group.items.forEachIndexed { index, section ->
+                SettingsActionRow(
+                    title = section.title.text(lang),
+                    role = section.role,
+                    detail = SettingsCopy.detail(section, lang),
+                    value = SettingsSummaries.menuValue(section, summary, lang),
+                    onClick = { open(section) },
+                )
+                if (index != group.items.lastIndex) RowDivider()
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(sc.title, fontSize = KType.body, fontWeight = FontWeight.Bold, color = primaryText)
-                if (detail != null) Text(detail, fontSize = KType.subheadline, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (value != null) Text(value, fontSize = KType.subheadline, color = secondaryText)
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText)
         }
-        if (!last) HorizontalDivider(Modifier.padding(start = 64.dp))
-    }
-    // Things for the drive first, the app's own bits after.
-    SettingsGroup("While driving") {
-        item(SettingsScreen.DRIVING, "Routes, tolls, clean air", null, Icons.Filled.DirectionsCar, 0x0F766E)
-        item(SettingsScreen.TRANSIT, "Czech source, live vehicles", s.transitSource.label, Icons.Filled.Tram, 0x12B5A5)
-        item(SettingsScreen.CAMERAS, "Warnings and map", null, Icons.Filled.PhotoCamera, 0xDC2626)
-        item(SettingsScreen.WAZE, if (WazeAlert.Kind.POLICE in Waze.shares) "Police, crashes" else "Closures, aircraft",
-            if (s.wazeOn) "On" else "Off", Icons.Filled.Warning, 0x7C3AED)
-        item(SettingsScreen.LIVECAMS, "Road photos", if (s.liveCams) "On" else "Off", Icons.Filled.Videocam, 0x0284C7, last = true)
-    }
-    SettingsGroup("The app") {
-        item(SettingsScreen.MAP, "Theme, units, zoom", null, Icons.Filled.Map, 0x334155)
-        item(SettingsScreen.PLACES, null, null, Icons.Filled.Home, 0x16A34A)
-        item(SettingsScreen.PRIVACY, null, if (s.noGoogle) "No Google" else null, Icons.Filled.Lock, 0x475569)
-        item(SettingsScreen.ABOUT, Phone.appVersion.substringBefore(" ("), null, Icons.Filled.Info, 0x64748B, last = true)
     }
 }
 
 @Composable
 private fun DrivingSettings() {
     val s = AppSettings
+    val lang = SettingsText.language
     SettingsGroup {
-        PickRow("Default travel mode", Icons.Filled.DirectionsCar, 0x2563EB, s.defaultMode, TravelMode.entries.toList(), { it.label }) { s.defaultMode = it }
+        PickRow(
+            SettingsText.pick("Výchozí způsob dopravy", "Default travel mode", lang),
+            SettingsFeatureRoles.driving,
+            s.defaultMode, TravelMode.entries.toList(),
+            { SettingsText.travelMode(it, lang) },
+        ) { s.defaultMode = it }
     }
-    SettingsGroup("Routes") {
-        ToggleRow("Avoid tolls", Icons.Filled.Toll, 0xF59E0B, s.avoidTolls) { s.avoidTolls = it }
+    SettingsGroup(SettingsText.pick("Trasy", "Routes", lang)) {
+        ToggleRow(SettingsText.pick("Vyhnout se mýtnému", "Avoid tolls", lang), FeatureRole.TOLLS, s.avoidTolls) { s.avoidTolls = it }
         RowDivider()
-        ToggleRow("Avoid ${Fmt.motorways}", Icons.Filled.AddRoad, 0x1D4ED8, s.avoidHighways) { s.avoidHighways = it }
+        ToggleRow(
+            SettingsText.pick("Vyhnout se dálnicím", "Avoid ${Fmt.motorways}", lang),
+            FeatureRole.MOTORWAY, s.avoidHighways,
+        ) { s.avoidHighways = it }
         RowDivider()
-        ToggleRow("My car meets clean air zone rules", Icons.Filled.Eco, 0x16A34A, s.cleanCar) { s.cleanCar = it }
+        ToggleRow(
+            SettingsText.pick("Mé auto splňuje pravidla nízkoemisních zón", "My car meets clean air zone rules", lang),
+            FeatureRole.CLEAN_AIR, s.cleanCar,
+        ) { s.cleanCar = it }
     }
     SettingsGroup(
-        header = "Route provider",
-        footer = "Automatic keeps the existing Valhalla-first path, then Kite's OSRM/Google route. Apple Maps is an explicit " +
-            "choice: its geometry, steps, distance and duration all come from the same MKDirections result. Unsupported " +
-            "profiles or avoid options show a clear error instead of mixing another provider's data. The route card names the source.",
+        header = SettingsText.pick("Poskytovatel tras", "Route provider", lang),
+        footer = SettingsText.pick(
+            "Automaticky nejprve použije Valhalla a potom trasu Kite OSRM/Google. Apple Maps je výslovná volba: geometrie, kroky, vzdálenost i čas pocházejí ze stejného výsledku MKDirections. Nepodporované profily nebo omezení zobrazí jasnou chybu.",
+            "Automatic keeps the existing Valhalla-first path, then Kite's OSRM/Google route. Apple Maps is an explicit " +
+                "choice: its geometry, steps, distance and duration all come from the same MKDirections result. Unsupported " +
+                "profiles or avoid options show a clear error instead of mixing another provider's data. The route card names the source.",
+            lang,
+        ),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingLabel("Plan routes with", Icons.Filled.AltRoute, 0x007AFF)
+            SettingLabel(SettingsText.pick("Plánovat trasy pomocí", "Plan routes with", lang), SettingsFeatureRoles.map)
             val choices = RouterChoice.entries.filter {
                 it != RouterChoice.APPLE || NativeRouteProviders.appleAvailable(TravelMode.DRIVE)
             }
-            Segmented(choices, s.routeProvider, { it.label }) { s.routeProvider = it }
+            Segmented(choices, s.routeProvider, { SettingsText.router(it, lang) }) { s.routeProvider = it }
         }
     }
-    SettingsGroup(footer = "With Kite open and no route, the driving view comes up by itself once you're going faster than about 15 mph, " +
-        "with cameras, the speed limit and the road's name. It goes back to the map after a couple of minutes parked. " +
-        "Turn this off if you're often a passenger.") {
-        ToggleRow("Driving view when I set off", Icons.Filled.DirectionsCar, 0x0F766E, s.autoDrive) { s.autoDrive = it }
+    SettingsGroup(footer = SettingsText.pick(
+        "Když je Kite otevřený bez trasy a jedete rychleji než přibližně 15 mph, jízdní režim se spustí sám s radary, limitem a názvem silnice. Po několika minutách stání se vrátí na mapu. Vypněte, pokud jste často spolujezdec.",
+        "With Kite open and no route, the driving view comes up by itself once you're going faster than about 15 mph, " +
+            "with cameras, the speed limit and the road's name. It goes back to the map after a couple of minutes parked. " +
+            "Turn this off if you're often a passenger.",
+        lang,
+    )) {
+        ToggleRow(
+            SettingsText.pick("Jízdní režim při rozjezdu", "Driving view when I set off", lang),
+            FeatureRole.AUTO_DRIVE, s.autoDrive,
+        ) { s.autoDrive = it }
     }
-    SettingsGroup("Voice") {
-        ToggleRow("Voice guidance", Icons.AutoMirrored.Filled.VolumeUp, 0x0F766E, s.voice) {
+    SettingsGroup(SettingsText.pick("Hlas", "Voice", lang)) {
+        ToggleRow(
+            SettingsText.pick("Hlasová navigace", "Voice guidance", lang),
+            FeatureRole.VOICE, s.voice,
+            detail = SettingsText.pick("Vypnutím zde zrušíte i režim pouze upozornění.", "Turning it off here also clears alerts-only mode.", lang),
+        ) {
             // Switched here it means everything or nothing: "Alerts only" is the drive screen's button.
             s.voice = it; s.voiceAlertsOnly = false
         }
@@ -430,51 +574,94 @@ private fun DrivingSettings() {
 @Composable
 private fun PublicTransportSettings() {
     val s = AppSettings
+    val lang = SettingsText.language
     SettingsGroup(
-        header = "Source in Czechia",
-        footer = "A to B planning stays with Transitous in both choices; Oběhy has no public A→B planner. " +
-            "In Czechia, Oběhy supplies stop boards, whole service detail, exact trip enrichment and live vehicle positions. " +
-            "Outside Czechia Transitous remains the source. Every board and trip says which source answered.",
+        header = SettingsText.pick("Zdroj v Česku", "Source in Czechia", lang),
+        footer = SettingsText.pick(
+            "Plánování A→B zůstává v obou volbách na Transitous; Oběhy nemají veřejný plánovač. V Česku Oběhy dodávají odjezdové tabule, detail celé služby, přesné obohacení spojů a živé polohy vozidel. Mimo Česko zůstává zdrojem Transitous. Každá tabule a spoj uvádí, který zdroj odpověděl.",
+            "A to B planning stays with Transitous in both choices; Oběhy has no public A→B planner. " +
+                "In Czechia, Oběhy supplies stop boards, whole service detail, exact trip enrichment and live vehicle positions. " +
+                "Outside Czechia Transitous remains the source. Every board and trip says which source answered.",
+            lang,
+        ),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingLabel("Czech public transport", Icons.Filled.Tram, 0x12B5A5)
-            Segmented(TransitProvider.entries.toList(), s.transitSource, { it.label }) { s.transitSource = it }
+            SettingLabel(SettingsText.pick("Česká veřejná doprava", "Czech public transport", lang), SettingsFeatureRoles.transitProvider)
+            Segmented(TransitProvider.entries.toList(), s.transitSource, { SettingsText.transitProvider(it, lang) }) { s.transitSource = it }
             Text(
                 if (s.transitSource == TransitProvider.OBEHY)
-                    "Oběhy: Czech stops, departure boards, whole trips and live vehicles. Planner: Transitous."
+                    SettingsText.pick(
+                        "Oběhy: české zastávky, odjezdy, celé spoje a živá vozidla. Plánovač: Transitous.",
+                        "Oběhy: Czech stops, departure boards, whole trips and live vehicles. Planner: Transitous.", lang,
+                    )
                 else
-                    "Transitous: Europe-wide planning and boards where its feed has them. No live vehicle positions are published there.",
+                    SettingsText.pick(
+                        "Transitous: plánování po Evropě a tabule tam, kde je jeho feed má. Živé polohy vozidel nezveřejňuje.",
+                        "Transitous: Europe-wide planning and boards where its feed has them. No live vehicle positions are published there.", lang,
+                    ),
                 fontSize = KType.caption, color = secondaryText,
             )
         }
     }
     SettingsGroup(
-        header = "Map layers",
-        footer = "The three switches are independent in Layers: lines, stops and live vehicles. " +
-            "Stops ask only at a city zoom and live vehicles only at a usable map cell; a valid empty cell says so instead of pretending the feed failed.",
+        header = SettingsText.pick("Vrstvy mapy", "Map layers", lang),
+        footer = SettingsText.pick(
+            "Tři přepínače jsou ve Vrstvách nezávislé: linky, zastávky a živá vozidla. Zastávky se ptají až při zoomu města a živá vozidla jen v použitelné mapové buňce; prázdná buňka to řekne místo předstírání chyby feedu.",
+            "The three switches are independent in Layers: lines, stops and live vehicles. " +
+                "Stops ask only at a city zoom and live vehicles only at a usable map cell; a valid empty cell says so instead of pretending the feed failed.",
+            lang,
+        ),
     ) {
-        ToggleRow("Transit lines", Icons.Filled.Tram, 0x12B5A5, s.transitLines) { s.transitLines = it }
+        ToggleRow(SettingsText.pick("Linky MHD", "Transit lines", lang), SettingsFeatureRoles.transitLines, s.transitLines) { s.transitLines = it }
         RowDivider()
-        ToggleRow("Transit stops", Icons.Filled.Place, 0x0F766E, s.transitStops) { s.transitStops = it }
+        ToggleRow(SettingsText.pick("Zastávky MHD", "Transit stops", lang), SettingsFeatureRoles.transitStops, s.transitStops) { s.transitStops = it }
         RowDivider()
-        ToggleRow("Live transit vehicles", Icons.Filled.DirectionsBus, 0x0284C7, s.transitVehicles) { s.transitVehicles = it }
+        ToggleRow(
+            SettingsText.pick("Živá vozidla MHD", "Live transit vehicles", lang),
+            SettingsFeatureRoles.transitVehicles, s.transitVehicles,
+            detail = if (s.transitSource != TransitProvider.OBEHY)
+                SettingsText.pick("Vyžaduje Oběhy v Česku.", "Requires Oběhy in Czechia.", lang) else null,
+        ) { s.transitVehicles = it }
     }
 }
 
 @Composable
 private fun CameraSettings() {
     val s = AppSettings
-    SettingsGroup("Warnings") {
-        ToggleRow("Say when a speed camera is ahead", Icons.Filled.RecordVoiceOver, 0xDC2626, s.cameraWarnings) { s.cameraWarnings = it }
+    val lang = SettingsText.language
+    SettingsGroup(SettingsText.pick("Upozornění", "Warnings", lang)) {
+        ToggleRow(
+            SettingsText.pick("Říct, že je vpředu radar", "Say when a speed camera is ahead", lang),
+            FeatureRole.CAMERA_WARNING, s.cameraWarnings,
+            detail = if (AppSettings.camerasRestricted)
+                SettingsText.pick("V této zemi může být upozornění na radary omezeno.", "Speed-camera warnings may be restricted in this country.", lang)
+            else null,
+        ) { s.cameraWarnings = it }
         RowDivider()
-        ToggleRow("Say when I'm over the speed limit", Icons.Filled.Speed, 0xEA580C, s.speedingAlert) { s.speedingAlert = it }
+        ToggleRow(
+            SettingsText.pick("Říct, když překročím rychlost", "Say when I'm over the speed limit", lang),
+            FeatureRole.SPEED_LIMIT, s.speedingAlert,
+        ) { s.speedingAlert = it }
     }
-    SettingsGroup("Show on the map and route", "Camera locations come from OpenStreetMap, and speed cameras from Waze's map too while Road alerts are on. General surveillance cameras are not necessarily plate readers and are shown only on the map. Some countries, like France and Germany, don't allow warnings of speed cameras, so check before you turn the voice on there.") {
-        ToggleRow("Speed cameras", Icons.Filled.PhotoCamera, 0xDC2626, s.speedCameras) { s.speedCameras = it }
+    SettingsGroup(
+        SettingsText.pick("Zobrazit na mapě a trase", "Show on the map and route", lang),
+        SettingsText.pick(
+            "Polohy radarů pocházejí z OpenStreetMap, rychlostní radary také z mapy Waze, pokud jsou zapnutá Dopravní hlášení. Dohledové kamery nemusí číst značky a zobrazují se jen na mapě. Některé země, například Francie a Německo, upozornění na radary nepovolují.",
+            "Camera locations come from OpenStreetMap, and speed cameras from Waze's map too while Road alerts are on. General surveillance cameras are not necessarily plate readers and are shown only on the map. Some countries, like France and Germany, don't allow warnings of speed cameras, so check before you turn the voice on there.",
+            lang,
+        ),
+    ) {
+        ToggleRow(SettingsText.pick("Rychlostní radary", "Speed cameras", lang), SettingsFeatureRoles.speedCameras, s.speedCameras) { s.speedCameras = it }
         RowDivider()
-        ToggleRow("Surveillance cameras", Icons.Filled.Videocam, 0x16A34A, s.surveillanceCameras) { s.surveillanceCameras = it }
+        ToggleRow(
+            SettingsText.pick("Dohledové kamery", "Surveillance cameras", lang),
+            SettingsFeatureRoles.surveillance, s.surveillanceCameras,
+        ) { s.surveillanceCameras = it }
         RowDivider()
-        ToggleRow(if (Fmt.yards) "Number plate cameras" else "License plate cameras", Icons.Filled.Pin, 0x6B7280, s.plateCameras) { s.plateCameras = it }
+        ToggleRow(
+            SettingsText.pick("Kamery na registrační značky", "License plate cameras", lang),
+            SettingsFeatureRoles.plateCameras, s.plateCameras,
+        ) { s.plateCameras = it }
     }
 }
 
@@ -482,25 +669,48 @@ private fun CameraSettings() {
 @Composable
 private fun LiveCamSettings() {
     val s = AppSettings
-    SettingsGroup(footer = "See the latest photo from traffic cameras and webcams: tap a camera on the map, or look at the ones on your route before you go. Never shown while you're driving.") {
-        ToggleRow("Live cameras", Icons.Filled.Videocam, 0x0284C7, s.liveCams) { s.liveCams = it }
+    val lang = SettingsText.language
+    SettingsGroup(footer = SettingsText.pick(
+        "Prohlédněte si nejnovější snímek z dopravních kamer a webkamer: klepněte na kameru na mapě nebo se podívejte na kamery na trase před cestou. Během jízdy se nezobrazují.",
+        "See the latest photo from traffic cameras and webcams: tap a camera on the map, or look at the ones on your route before you go. Never shown while you're driving.",
+        lang,
+    )) {
+        ToggleRow(SettingsText.pick("Živé kamery", "Live cameras", lang), SettingsFeatureRoles.liveCameras, s.liveCams) { s.liveCams = it }
     }
     if (s.liveCams) {
-        SettingsGroup("Show", if (WindyKey.present)
-            "Road cameras: National Highways, Transport for London, Traffic Scotland, Traffic Wales and TrafficWatch NI, listed by OpenHighways. Webcams: Windy.com, worldwide."
-        else "Road cameras: National Highways, Transport for London, Traffic Scotland, Traffic Wales and TrafficWatch NI, listed by OpenHighways. Scenic webcams aren't set up in this version of Kite yet.") {
-            ToggleRow("Road cameras (UK)", Icons.Filled.DirectionsCar, 0x0284C7, s.liveRoadCams) { s.liveRoadCams = it }
+        SettingsGroup(
+            SettingsText.pick("Zobrazit", "Show", lang),
+            if (WindyKey.present)
+                SettingsText.pick(
+                    "Silniční kamery: National Highways, Transport for London, Traffic Scotland, Traffic Wales a TrafficWatch NI, podle OpenHighways. Webkamery: Windy.com, celosvětově.",
+                    "Road cameras: National Highways, Transport for London, Traffic Scotland, Traffic Wales and TrafficWatch NI, listed by OpenHighways. Webcams: Windy.com, worldwide.",
+                    lang,
+                )
+            else SettingsText.pick(
+                "Silniční kamery: National Highways, Transport for London, Traffic Scotland, Traffic Wales a TrafficWatch NI, podle OpenHighways. Scénické webkamery v této verzi Kite nejsou nastavené.",
+                "Road cameras: National Highways, Transport for London, Traffic Scotland, Traffic Wales and TrafficWatch NI, listed by OpenHighways. Scenic webcams aren't set up in this version of Kite yet.",
+                lang,
+            ),
+        ) {
+            ToggleRow(SettingsText.pick("Silniční kamery (UK)", "Road cameras (UK)", lang), FeatureRole.LIVE_ROAD_CAMERAS, s.liveRoadCams) { s.liveRoadCams = it }
             RowDivider()
-            ToggleRow("Scenic webcams", Icons.Filled.Landscape, 0x7C3AED, s.liveWebcams && WindyKey.present, enabled = WindyKey.present) { s.liveWebcams = it }
+            ToggleRow(
+                SettingsText.pick("Scénické webkamery", "Scenic webcams", lang),
+                FeatureRole.WEBCAMS, s.liveWebcams && WindyKey.present,
+                enabled = WindyKey.present,
+                detail = if (!WindyKey.present)
+                    SettingsText.pick("V této verzi chybí klíč Windy.com.", "This build has no Windy.com key.", lang)
+                else null,
+            ) { s.liveWebcams = it }
             RowDivider()
-            ToggleRow("Cameras on your route", Icons.Filled.Directions, 0x0F766E, s.liveCamsOnRoute) { s.liveCamsOnRoute = it }
+            ToggleRow(
+                SettingsText.pick("Kamery na trase", "Cameras on your route", lang),
+                FeatureRole.ROUTE_CAMERAS, s.liveCamsOnRoute,
+            ) { s.liveCamsOnRoute = it }
         }
         LiveCamStore.status?.let { st ->
             SettingsGroup {
-                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Camera list", fontSize = KType.body, color = primaryText, modifier = Modifier.weight(1f))
-                    Text(st, fontSize = KType.body, color = secondaryText)
-                }
+                SettingsValueRow(SettingsText.pick("Seznam kamer", "Camera list", lang), FeatureRole.CONNECTION, st)
             }
         }
     }
@@ -509,76 +719,134 @@ private fun LiveCamSettings() {
 @Composable
 private fun MapSettings() {
     val s = AppSettings
+    val lang = SettingsText.language
     if (appleMapsAvailable) {
         SettingsGroup(
-            header = "Map renderer",
-            footer = "Apple Maps renders the native iOS MKMapView basemap, satellite/hybrid imagery and attribution. Switch to MapLibre at any time without losing your active selection, route or navigation.",
+            header = SettingsText.pick("Vykreslování mapy", "Map renderer", lang),
+            footer = SettingsText.pick(
+                "Apple Maps vykresluje nativní iOS MKMapView, satelitní/hybridní snímky a atribuce. Na MapLibre lze kdykoli přepnout bez ztráty výběru, trasy nebo navigace.",
+                "Apple Maps renders the native iOS MKMapView basemap, satellite/hybrid imagery and attribution. Switch to MapLibre at any time without losing your active selection, route or navigation.",
+                lang,
+            ),
         ) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SettingLabel("Map engine", Icons.Filled.Layers, 0x0055FF)
-                Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { s.mapEngine = it }
+                SettingLabel(SettingsText.pick("Vykreslování mapy", "Map engine", lang), SettingsFeatureRoles.map)
+                Segmented(MapEngineKind.entries.toList(), s.mapEngine, { SettingsText.mapEngine(it, lang) }) { s.mapEngine = it }
             }
         }
     }
     val googleReady = googlePlacesMapLayerAvailable
     SettingsGroup(
-        header = "Places on the map",
+        header = SettingsText.pick("Místa na mapě", "Places on the map", lang),
         footer = when {
             s.mapEngine == MapEngineKind.MAPLIBRE ->
-                "MapLibre draws its own OpenStreetMap places. Apple Places applies to the Apple Map renderer; your choice is kept when you switch back. Search, saved places, cameras and alerts keep their own source."
+                SettingsText.pick(
+                    "MapLibre kreslí vlastní místa z OpenStreetMap. Apple Places platí pro vykreslování Apple Maps; volba zůstane při přepnutí zpět. Hledání, uložená místa, kamery a hlášení mají vlastní zdroj.",
+                    "MapLibre draws its own OpenStreetMap places. Apple Places applies to the Apple Map renderer; your choice is kept when you switch back. Search, saved places, cameras and alerts keep their own source.",
+                    lang,
+                )
             s.mapPlaces == MapPlaces.GOOGLE && !googleReady ->
-                "Google search keeps working with its configured key, but this build does not link an authorised Places UI Kit marker layer. The official GMSMarker UI is not an MKMapView marker source, and no Google Cloud map-layer authorization is configured here. Google therefore remains only a saved preference; Apple's real places stay visible and clickable. Search, saved places, cameras, alerts, transit and routes are unchanged."
+                SettingsText.pick(
+                    "Hledání Google funguje s nastaveným klíčem, ale tato verze neobsahuje autorizovanou vrstvu Places UI Kit. Google tak zůstává jen uloženou volbou; skutečná místa Apple zůstávají viditelná a klikatelná. Hledání, uložená místa, kamery, hlášení, MHD a trasy se nemění.",
+                    "Google search keeps working with its configured key, but this build does not link an authorised Places UI Kit marker layer. The official GMSMarker UI is not an MKMapView marker source, and no Google Cloud map-layer authorization is configured here. Google therefore remains only a saved preference; Apple's real places stay visible and clickable. Search, saved places, cameras, alerts, transit and routes are unchanged.",
+                    lang,
+                )
             s.mapPlaces == MapPlaces.GOOGLE ->
-                "Authorised Google Places are shown on the Apple map with Google attribution. Apple's own passive POIs are hidden; search, saved places, cameras and alerts keep their own source."
+                SettingsText.pick(
+                    "Autorizovaná místa Google se zobrazují na mapě Apple s atribucí Google. Vlastní pasivní body zájmu Apple jsou skryté; hledání, uložená místa, kamery a hlášení mají vlastní zdroj.",
+                    "Authorised Google Places are shown on the Apple map with Google attribution. Apple's own passive POIs are hidden; search, saved places, cameras and alerts keep their own source.",
+                    lang,
+                )
             else ->
-                "Apple's own points of interest are shown on the Apple map and can be tapped for their real Apple Maps detail. Google Places search is unaffected. On MapLibre, places come from OpenStreetMap."
+                SettingsText.pick(
+                    "Vlastní body zájmu Apple se zobrazují na mapě Apple a lze je otevřít v detailu Apple Maps. Hledání Google Places to neovlivní. Na MapLibre pocházejí místa z OpenStreetMap.",
+                    "Apple's own points of interest are shown on the Apple map and can be tapped for their real Apple Maps detail. Google Places search is unaffected. On MapLibre, places come from OpenStreetMap.",
+                    lang,
+                )
         },
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingLabel("Places on the map", Icons.Filled.Place, 0x16A34A)
-            Segmented(MapPlaces.entries.toList(), s.mapPlaces, { it.label }) { s.mapPlaces = it }
+            SettingLabel(SettingsText.pick("Místa na mapě", "Places on the map", lang), FeatureRole.PLACES)
+            Segmented(MapPlaces.entries.toList(), s.mapPlaces, { SettingsText.mapPlaces(it, lang) }) { s.mapPlaces = it }
             if (s.mapPlaces == MapPlaces.GOOGLE && !googleReady) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                    Icon(Icons.Filled.Info, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+                    FeatureIconBox(FeatureRole.PLACES, size = 28)
                     Text(
-                        "Google Places map layer unavailable in this build" +
-                            if (googlePlacesApiKey != null) " (a search key is configured, but a key alone does not authorise or implement a map layer)." else " (no Places API key is configured).",
+                        SettingsText.pick(
+                            "Vrstva míst Google není v této verzi dostupná",
+                            "Google Places map layer unavailable in this build",
+                            lang,
+                        ) + if (googlePlacesApiKey != null)
+                            SettingsText.pick(
+                                " (vyhledávací klíč je nastaven, ale samotný klíč vrstvu nezprovozní).",
+                                " (a search key is configured, but a key alone does not authorise or implement a map layer).",
+                                lang,
+                            )
+                        else SettingsText.pick(
+                            " (není nastaven žádný klíč Places API).",
+                            " (no Places API key is configured).",
+                            lang,
+                        ),
                         fontSize = KType.subheadline, color = secondaryText,
                     )
                 }
             }
         }
     }
-    SettingsGroup("Appearance & units") {
-        PickRow("Theme", Icons.Filled.Contrast, 0x4438FF, s.theme, ThemeMode.entries.toList(), { it.label }) { s.theme = it }
+    SettingsGroup(SettingsText.pick("Vzhled a jednotky", "Appearance & units", lang)) {
+        PickRow(SettingsText.pick("Motiv", "Theme", lang), FeatureRole.THEME,
+            s.theme, ThemeMode.entries.toList(), { SettingsText.theme(it, lang) }) { s.theme = it }
         RowDivider()
-        ToggleRow("Satellite / Hybrid map", Icons.Filled.Public, 0x0284C7, s.satellite) { s.satellite = it }
+        ToggleRow(SettingsText.pick("Satelitní / hybridní mapa", "Satellite / Hybrid map", lang),
+            FeatureRole.SATELLITE, s.satellite) { s.satellite = it }
         RowDivider()
-        PickRow("Distance units", Icons.Filled.Straighten, 0x0891B2, s.units, UnitsMode.entries.toList(), { it.label }) { s.units = it }
+        PickRow(SettingsText.pick("Jednotky vzdálenosti", "Distance units", lang), FeatureRole.UNITS,
+            s.units, UnitsMode.entries.toList(), { SettingsText.units(it, lang) }) { s.units = it }
         RowDivider()
-        ToggleRow("Parking button on the map", Icons.Filled.LocalParking, 0x2563EB, s.parkingButton) { s.parkingButton = it }
+        ToggleRow(SettingsText.pick("Tlačítko parkování na mapě", "Parking button on the map", lang),
+            FeatureRole.PARKING, s.parkingButton) { s.parkingButton = it }
     }
-    SettingsGroup(header = "While driving",
-        footer = "Kite still zooms in for turns and out on long roads. Closer shows the streets bigger; Wider shows more road ahead. Normal is how Kite has always been.") {
+    SettingsGroup(
+        header = SettingsText.pick("Při jízdě", "While driving", lang),
+        footer = SettingsText.pick(
+            "Kite se stále přibližuje v zatáčkách a oddaluje na dlouhých silnicích. Bližší ukazuje ulice větší; Širší ukazuje více silnice vpřed. Normální je původní chování Kite.",
+            "Kite still zooms in for turns and out on long roads. Closer shows the streets bigger; Wider shows more road ahead. Normal is how Kite has always been.",
+            lang,
+        ),
+    ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingLabel("Map zoom while driving", Icons.Filled.ZoomIn, 0x0F766E)
-            Segmented(MapZoom.entries.toList(), s.mapZoom, { it.title }) { s.mapZoom = it }
+            SettingLabel(SettingsText.pick("Přiblížení mapy při jízdě", "Map zoom while driving", lang), FeatureRole.ZOOM)
+            Segmented(MapZoom.entries.toList(), s.mapZoom, { SettingsText.mapZoom(it, lang) }) { s.mapZoom = it }
         }
     }
 }
 
-/** A row of choices like the iPhone's segmented control: the picked one lifted on a white tile. */
+/** A row of choices like the iPhone's segmented control: clear selected state, no heavy shadow. */
 @Composable
 fun <T> Segmented(options: List<T>, value: T, label: (T) -> String, set: (T) -> Unit) {
     val dark = LocalDark.current
-    Row(Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(10.dp)).background(Vela.chip(dark)).padding(2.dp)) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = SettingsLayout.MIN_TOUCH_TARGET_DP.dp)
+            .clip(RoundedCornerShape(12.dp)).background(Vela.chip(dark)).padding(3.dp),
+    ) {
         options.forEach { o ->
             val on = o == value
-            Box(Modifier.weight(1f).fillMaxHeight().then(if (on) Modifier.shadow(1.dp, RoundedCornerShape(8.dp)) else Modifier)
-                .clip(RoundedCornerShape(8.dp)).background(if (on) Vela.surface(dark) else Color.Transparent).tap { set(o) }
-                .semantics { selected = on; contentDescription = label(o) },
-                contentAlignment = Alignment.Center) {
-                Text(label(o), fontSize = 15.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = primaryText)
+            Box(
+                Modifier.weight(1f).fillMaxHeight()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (on) Vela.surface(dark) else Color.Transparent)
+                    .border(1.dp, if (on) Aurora.activeBorder(dark) else Color.Transparent, RoundedCornerShape(9.dp))
+                    .tap { set(o) }
+                    .semantics { selected = on; contentDescription = label(o) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label(o), fontSize = 14.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (on) primaryText else secondaryText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
         }
     }
@@ -587,129 +855,228 @@ fun <T> Segmented(options: List<T>, value: T, label: (T) -> String, set: (T) -> 
 @Composable
 private fun PlacesSettings(model: AppModel) {
     val s = AppSettings
-    SettingsGroup {
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).tap { model.picking = PickKind.HOME }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            SettingLabel("Home", Icons.Filled.Home, 0x16A34A, Modifier.weight(1f))
-            Text(s.home?.name ?: "Set", color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
-        }
+    val lang = SettingsText.language
+    SettingsGroup(footer = SettingsText.pick(
+        "Domov a práce se používají pro jednoklepnuté trasy.",
+        "Home and work are used for one-tap routes.",
+        lang,
+    )) {
+        SettingsActionRow(
+            SettingsText.pick("Domov", "Home", lang), FeatureRole.HOME,
+            value = s.home?.name ?: SettingsText.pick("Nastavit", "Set", lang),
+            onClick = { model.picking = PickKind.HOME },
+        )
         RowDivider()
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).tap { model.picking = PickKind.WORK }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            SettingLabel("Work", Icons.Filled.Work, 0x9333EA, Modifier.weight(1f))
-            Text(s.work?.name ?: "Set", color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
-        }
+        SettingsActionRow(
+            SettingsText.pick("Práce", "Work", lang), FeatureRole.WORK,
+            value = s.work?.name ?: SettingsText.pick("Nastavit", "Set", lang),
+            onClick = { model.picking = PickKind.WORK },
+        )
     }
 }
 
 @Composable
 private fun PrivacySettings() {
     val s = AppSettings
+    val lang = SettingsText.language
     val hasPlacesKey = googlePlacesApiKey != null
     val mapLayerReady = googlePlacesMapLayerAvailable
     SettingsGroup(
-        header = "Search & Places source",
+        header = SettingsText.pick("Hledání a zdroj míst", "Search & Places source", lang),
         footer = if (hasPlacesKey)
-            "Google Places API key detected in app configuration. Open-data fallback (OpenStreetMap/Photon) remains available whenever needed."
-        else
-            "Off (default): uses Kite's built-in Google search, photos and ratings with automatic OpenStreetMap/Photon fallback. On: strictly OpenStreetMap open data only. Official iOS Places UI Kit requires a Google Cloud project + GOOGLE_PLACES_API_KEY and a linked, authorised marker layer; a key alone is not enough.",
-    ) {
-        ToggleRow("Use open data only (without Google)", Icons.Filled.Lock, 0x475569, s.noGoogle) { s.noGoogle = it }
-        RowDivider()
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            SettingLabel("Official Places UI Kit", Icons.Filled.Place, 0x0055FF, Modifier.weight(1f))
-            Text(
-                when {
-                    mapLayerReady -> "Layer ready"
-                    hasPlacesKey -> "Key only · layer unavailable"
-                    else -> "Not configured"
-                },
-                fontSize = KType.subheadline,
-                fontWeight = FontWeight.SemiBold,
-                color = if (mapLayerReady) Aurora.mint(LocalDark.current) else secondaryText,
+            SettingsText.pick(
+                "V konfiguraci aplikace byl nalezen klíč Google Places API. Otevřený záložní zdroj (OpenStreetMap/Photon) zůstává dostupný.",
+                "Google Places API key detected in app configuration. Open-data fallback (OpenStreetMap/Photon) remains available whenever needed.",
+                lang,
             )
-        }
+        else SettingsText.pick(
+            "Vypnuto (výchozí): používá vestavěné hledání Google, fotografie a hodnocení s automatickým záložním zdrojem OpenStreetMap/Photon. Zapnuto: pouze otevřená data OpenStreetMap. Oficiální iOS Places UI Kit vyžaduje projekt Google Cloud, GOOGLE_PLACES_API_KEY a propojenou autorizovanou vrstvu; samotný klíč nestačí.",
+            "Off (default): uses Kite's built-in Google search, photos and ratings with automatic OpenStreetMap/Photon fallback. On: strictly OpenStreetMap open data only. Official iOS Places UI Kit requires a Google Cloud project + GOOGLE_PLACES_API_KEY and a linked, authorised marker layer; a key alone is not enough.",
+            lang,
+        ),
+    ) {
+        ToggleRow(
+            SettingsText.pick("Používat pouze otevřená data (bez Google)", "Use open data only (without Google)", lang),
+            FeatureRole.PRIVACY, s.noGoogle,
+            detail = if (s.noGoogle)
+                SettingsText.pick("Hledání a trasy používají otevřená data.", "Search and routes use open data only.", lang)
+            else null,
+        ) { s.noGoogle = it }
+        RowDivider()
+        SettingsValueRow(
+            SettingsText.pick("Oficiální Places UI Kit", "Official Places UI Kit", lang),
+            FeatureRole.PLACES,
+            when {
+                mapLayerReady -> SettingsText.pick("Vrstva připravena", "Layer ready", lang)
+                hasPlacesKey -> SettingsText.pick("Jen klíč · vrstva nedostupná", "Key only · layer unavailable", lang)
+                else -> SettingsText.pick("Nenastaveno", "Not configured", lang)
+            },
+        )
     }
 }
 
 @Composable
-private fun AboutSettings(openDiagnostics: () -> Unit, openCredits: () -> Unit) {
-    val dark = LocalDark.current
-    @Composable
-    fun next(title: String, icon: ImageVector, color: Long, go: () -> Unit) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).tap(go).padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            SettingLabel(title, icon, color, Modifier.weight(1f))
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText)
-        }
-    }
+private fun AboutSettings(summary: SettingsSummaryInput, openDiagnostics: () -> Unit, openCredits: () -> Unit) {
+    val lang = SettingsText.language
     SettingsGroup {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp)) {
-            Text("Version", fontSize = KType.body, color = primaryText, modifier = Modifier.weight(1f))
-            Text(Phone.appVersion.substringBefore(" ("), color = secondaryText)
-        }
-        HorizontalDivider()
-        Text("Kite Maps on GitHub", fontSize = KType.body, color = Vela.accentText(dark),
-            modifier = Modifier.fillMaxWidth().tap { Phone.open("https://github.com/matteofx1/kite-maps") }.padding(horizontal = 14.dp, vertical = 14.dp))
-    }
-    SettingsGroup(footer = "Diagnostics makes a small file to send with a bug report.") {
-        next("Share diagnostics", Icons.Filled.BugReport, 0x64748B, openDiagnostics)
+        SettingsValueRow(
+            SettingsText.pick("Verze", "Version", lang),
+            FeatureRole.ABOUT, Phone.appVersion.substringBefore(" ("),
+        )
         RowDivider()
-        next("Credits and licences", Icons.Filled.Info, 0x475569, openCredits)
+        SettingsActionRow(
+            "Kite Maps on GitHub", FeatureRole.CREDITS, value = "GitHub",
+            onClick = { Phone.open("https://github.com/matteofx1/kite-maps") },
+        )
+    }
+    SettingsGroup(footer = SettingsText.pick(
+        "Diagnostika vytvoří malý soubor pro hlášení chyby.",
+        "Diagnostics makes a small file to send with a bug report.",
+        lang,
+    )) {
+        SettingsActionRow(
+            SettingsText.pick("Sdílet diagnostiku", "Share diagnostics", lang),
+            FeatureRole.DIAGNOSTICS,
+            value = SettingsSummaries.menuValue(SettingsSection.DIAGNOSTICS, summary, lang),
+            onClick = openDiagnostics,
+        )
+        RowDivider()
+        SettingsActionRow(
+            SettingsText.pick("Zdroje a licence", "Credits and licences", lang),
+            FeatureRole.CREDITS,
+            value = SettingsSummaries.menuValue(SettingsSection.CREDITS, summary, lang),
+            onClick = openCredits,
+        )
     }
 }
 
 /** Settings › About › Credits and licences: who Kite's maps, data and code come from. */
 @Composable
 private fun CreditsSettings() {
-    val dark = LocalDark.current
-    @Composable
-    fun link(text: String, url: String) {
-        Text(text, fontSize = KType.body, color = Vela.accentText(dark), modifier = Modifier.fillMaxWidth().tap { Phone.open(url) }.padding(horizontal = 14.dp, vertical = 14.dp))
+    val lang = SettingsText.language
+    SettingsGroup(SettingsText.pick("Mapy a data", "Maps and data", lang)) {
+        Text(
+            SettingsText.pick(
+                "Nativní podklad iOS © Apple MapKit. Otevřená mapa © OpenFreeMap, OpenMapTiles, přispěvatelé OpenStreetMap. Trasy © FOSSGIS OSRM. Plánování MHD © Transitous; české zastávky, tabule, spoje a živá vozidla © Oběhy. Snímky © Esri.",
+                "Native iOS basemap © Apple MapKit. Open map © OpenFreeMap, OpenMapTiles, OpenStreetMap contributors. Routing © FOSSGIS OSRM. Transit planning © Transitous; Czech stops, boards, trips and live vehicles © Oběhy. Imagery © Esri.",
+                lang,
+            ),
+            fontSize = KType.subheadline, color = primaryText, modifier = Modifier.padding(14.dp),
+        )
+        HorizontalDivider()
+        SettingsActionRow(
+            SettingsText.pick("Seznam britských silničních kamer z OpenHighways (MIT)", "UK road camera list from OpenHighways (MIT)", lang),
+            FeatureRole.LIVE_ROAD_CAMERAS,
+            onClick = { Phone.open("https://github.com/JamesDillonDev/openhighways") },
+        )
+        RowDivider()
+        SettingsActionRow(
+            SettingsText.pick("Webkamery poskytuje Windy.com", "Webcams provided by Windy.com", lang),
+            FeatureRole.WEBCAMS,
+            onClick = { Phone.open("https://www.windy.com/webcams") },
+        )
     }
-    SettingsGroup("Maps and data") {
-        Text("Native iOS basemap © Apple MapKit. Open map © OpenFreeMap, OpenMapTiles, OpenStreetMap contributors. Routing © FOSSGIS OSRM. Transit planning © Transitous; Czech stops, boards, trips and live vehicles © Oběhy. Imagery © Esri.",
-            fontSize = KType.subheadline, color = primaryText, modifier = Modifier.padding(14.dp))
-        HorizontalDivider()
-        link("UK road camera list from OpenHighways (MIT)", "https://github.com/JamesDillonDev/openhighways")
-        HorizontalDivider()
-        link("Webcams provided by Windy.com", "https://www.windy.com/webcams")
-    }
-    SettingsGroup("Code", footer = "Kite is free software under the GPL-3.0.") {
-        link("Live Waze reports the way SABRE Plus gets them (MIT)", "https://github.com/nicglazkov/highway-radar-sabre-plus")
-        HorizontalDivider()
-        link("Ideas from Ausbloke's Kite fork", "https://github.com/NotDiscordOfficial/kite-maps")
-        HorizontalDivider()
-        link("Google search and route reading built on Vela Maps (GPL-3.0)", "https://github.com/PimpinPumpkin/Vela")
+    SettingsGroup(
+        SettingsText.pick("Kód", "Code", lang),
+        footer = SettingsText.pick("Kite je svobodný software pod GPL-3.0.", "Kite is free software under the GPL-3.0.", lang),
+    ) {
+        SettingsActionRow(
+            SettingsText.pick("Živá hlášení Waze stejně jako SABRE Plus (MIT)", "Live Waze reports the way SABRE Plus gets them (MIT)", lang),
+            FeatureRole.ROAD_ALERTS,
+            onClick = { Phone.open("https://github.com/nicglazkov/highway-radar-sabre-plus") },
+        )
+        RowDivider()
+        SettingsActionRow(
+            SettingsText.pick("Nápady z forku Kite od Ausbloka", "Ideas from Ausbloke's Kite fork", lang),
+            FeatureRole.CREDITS,
+            onClick = { Phone.open("https://github.com/NotDiscordOfficial/kite-maps") },
+        )
+        RowDivider()
+        SettingsActionRow(
+            SettingsText.pick("Hledání Google a čtení tras postavené na Vela Maps (GPL-3.0)", "Google search and route reading built on Vela Maps (GPL-3.0)", lang),
+            FeatureRole.OPEN_DATA,
+            onClick = { Phone.open("https://github.com/PimpinPumpkin/Vela") },
+        )
     }
 }
 
 /** Is Waze answering? Two coloured lines, shown on Settings › About › Diagnostics. */
 @Composable
 fun WazeConnectionGroup() {
-    fun whenText(at: Long): String { val m = ((nowMillis() - at) / 60_000).toInt(); return if (m < 1) "just now" else "$m min ago" }
+    val lang = SettingsText.language
+    fun whenText(at: Long): String {
+        val m = ((nowMillis() - at) / 60_000).toInt()
+        return if (m < 1) SettingsText.pick("právě teď", "just now", lang)
+        else SettingsText.pick("před $m min", "$m min ago", lang)
+    }
+    fun off(label: String, w: String) = "$label: ${SettingsText.pick("bez spojení", "no connection", lang)} ($w)"
     val connection: Pair<String, Color> = Waze.lastStatus?.let { st ->
         val w = whenText(st.atMillis)
         when (st.code) {
-            200 -> "Closures working: ${st.count} reports, $w" to hex(0x188038)
-            0 -> "Closures: no connection ($w)" to hex(0xF59E0B)
-            401, 403 -> "Closures: Waze turned Kite away ($w). It may work again later." to Color.Red
-            -1 -> "Closures: Waze sent something Kite can't read ($w)" to Color.Red
-            else -> "Closures: Waze error ${st.code} ($w)" to hex(0xF59E0B)
+            200 -> SettingsText.pick(
+                "Uzávěrky fungují: ${st.count} hlášení, $w",
+                "Closures working: ${st.count} reports, $w", lang,
+            ) to hex(0x188038)
+            0 -> off(SettingsText.pick("Uzávěrky", "Closures", lang), w) to hex(0xF59E0B)
+            401, 403 -> SettingsText.pick(
+                "Uzávěrky: Waze Kite odmítl ($w). Může to později fungovat.",
+                "Closures: Waze turned Kite away ($w). It may work again later.", lang,
+            ) to Color.Red
+            -1 -> SettingsText.pick(
+                "Uzávěrky: Waze poslal data, která Kite neumí přečíst ($w)",
+                "Closures: Waze sent something Kite can't read ($w)", lang,
+            ) to Color.Red
+            else -> SettingsText.pick(
+                "Uzávěrky: chyba Waze ${st.code} ($w)",
+                "Closures: Waze error ${st.code} ($w)", lang,
+            ) to hex(0xF59E0B)
         }
-    } ?: ("Closures: checked once you open the map at city zoom" to Color.Gray)
+    } ?: (SettingsText.pick(
+        "Uzávěrky: ověří se po otevření mapy ve zoomu města",
+        "Closures: checked once you open the map at city zoom", lang,
+    ) to Color.Gray)
     val live: Pair<String, Color> = WazeLive.lastStatus?.let { st ->
         val w = whenText(st.atMillis)
         when (st.code) {
-            200 -> "Driver reports working: ${st.summary}, $w" to hex(0x188038)
-            0 -> "Driver reports: no connection ($w)" to hex(0xF59E0B)
-            401 -> "Driver reports: Waze turned Kite away ($w). It may work again later." to Color.Red
-            440 -> "Driver reports: reconnecting to Waze ($w)" to hex(0xF59E0B)
-            -1 -> "Driver reports: Waze sent something Kite can't read ($w)" to Color.Red
-            else -> "Driver reports: Waze error ${st.code} ($w)" to hex(0xF59E0B)
+            200 -> SettingsText.pick(
+                "Hlášení řidičů fungují: ${st.summary}, $w",
+                "Driver reports working: ${st.summary}, $w", lang,
+            ) to hex(0x188038)
+            0 -> off(SettingsText.pick("Hlášení řidičů", "Driver reports", lang), w) to hex(0xF59E0B)
+            401 -> SettingsText.pick(
+                "Hlášení řidičů: Waze Kite odmítl ($w). Může to později fungovat.",
+                "Driver reports: Waze turned Kite away ($w). It may work again later.", lang,
+            ) to Color.Red
+            440 -> SettingsText.pick(
+                "Hlášení řidičů: připojuji se znovu k Waze ($w)",
+                "Driver reports: reconnecting to Waze ($w)", lang,
+            ) to hex(0xF59E0B)
+            -1 -> SettingsText.pick(
+                "Hlášení řidičů: Waze poslal data, která Kite neumí přečíst ($w)",
+                "Driver reports: Waze sent something Kite can't read ($w)", lang,
+            ) to Color.Red
+            else -> SettingsText.pick(
+                "Hlášení řidičů: chyba Waze ${st.code} ($w)",
+                "Driver reports: Waze error ${st.code} ($w)", lang,
+            ) to hex(0xF59E0B)
         }
-    } ?: ("Driver reports: checked once you open the map at city zoom" to Color.Gray)
+    } ?: (SettingsText.pick(
+        "Hlášení řidičů: ověří se po otevření mapy ve zoomu města",
+        "Driver reports: checked once you open the map at city zoom", lang,
+    ) to Color.Gray)
     // What the hidden live map page saw, to send to whoever looks into it.
-    SettingsGroup("Waze connection", footer = Waze.lastStatus?.takeIf { it.code != 200 }?.let { "Details: " + WazeWeb.note }) {
+    SettingsGroup(
+        SettingsText.pick("Připojení Waze", "Waze connection", lang),
+        footer = Waze.lastStatus?.takeIf { it.code != 200 }?.let {
+            SettingsText.pick("Podrobnosti: ${WazeWeb.note}", "Details: ${WazeWeb.note}", lang)
+        },
+    ) {
         for ((text, color) in listOf(connection, live)) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(color))
                 Text(text, fontSize = KType.subheadline, color = primaryText)
             }
@@ -717,7 +1084,10 @@ fun WazeConnectionGroup() {
         Waze.lastStatus?.takeIf { it.code == 200 }?.let { st ->
             // What Waze actually sent, so it's easy to see if a kind has gone missing.
             Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                Text("Closures, last answer", fontSize = KType.subheadline, color = primaryText, modifier = Modifier.weight(1f))
+                Text(
+                    SettingsText.pick("Uzávěrky, poslední odpověď", "Closures, last answer", lang),
+                    fontSize = KType.subheadline, color = primaryText, modifier = Modifier.weight(1f),
+                )
                 Text(st.summary, fontSize = KType.subheadline, color = secondaryText)
             }
         }
@@ -728,60 +1098,123 @@ fun WazeConnectionGroup() {
 @Composable
 private fun WazeSettings() {
     val s = AppSettings
+    val lang = SettingsText.language
     var remembered by remember { mutableIntStateOf(WazeHistory.all.size) }
     var confirmClear by remember { mutableStateOf(false) }
-    val kinds = listOf(
-        WazeAlert.Kind.POLICE to "Police and mobile speed traps", WazeAlert.Kind.ACCIDENT to "Crashes",
-        WazeAlert.Kind.HAZARD to "Hazards (stopped cars, objects, potholes)", WazeAlert.Kind.WEATHER to "Weather (fog, ice, flooding)",
-        WazeAlert.Kind.ROADWORKS to "Roadworks", WazeAlert.Kind.CLOSURE to "Road closures", WazeAlert.Kind.JAM to "Traffic jams reported by drivers",
-    )
-    val ages = listOf(30 to "30 minutes", 60 to "1 hour", 120 to "2 hours", 240 to "4 hours", 0 to "Keep them all")
-    SettingsGroup(footer = if (s.noGoogle) "Off while \"Use Kite without Google\" is on, since Waze belongs to Google."
-        else "Kite asks Waze for drivers' reports the way the Waze app does, for the map on screen and along your route, with an anonymous account Waze makes for it (no name, email or phone). Closures also come from the Waze live map. Waze sees roughly where you are, anonymously. It doesn't allow other apps to do this, so it may stop working one day.") {
-        ToggleRow("Use Waze reports", null, 0, s.waze, enabled = !s.noGoogle) { s.waze = it }
+    val ages = listOf(30, 60, 120, 240, 0)
+    SettingsGroup(footer = if (s.noGoogle)
+        SettingsText.pick(
+            "Vypnuto, dokud je zapnuté „Používat Kite bez Google“, protože Waze patří Googlu.",
+            "Off while \"Use Kite without Google\" is on, since Waze belongs to Google.",
+            lang,
+        )
+    else SettingsText.pick(
+        "Kite žádá Waze o hlášení řidičů stejně jako aplikace Waze, pro mapu na obrazovce a podél trasy, s anonymním účtem, který Waze vytvoří (bez jména, e-mailu a telefonu). Uzávěrky pocházejí také z živé mapy Waze. Waze přibližně vidí, kde jste, anonymně. Jiným aplikacím to neumožňuje, takže to může jednou přestat fungovat.",
+        "Kite asks Waze for drivers' reports the way the Waze app does, for the map on screen and along your route, with an anonymous account Waze makes for it (no name, email or phone). Closures also come from the Waze live map. Waze sees roughly where you are, anonymously. It doesn't allow other apps to do this, so it may stop working one day.",
+        lang,
+    )) {
+        ToggleRow(
+            SettingsText.pick("Používat hlášení Waze", "Use Waze reports", lang),
+            FeatureRole.ROAD_ALERTS, s.waze, enabled = !s.noGoogle,
+            detail = if (s.noGoogle)
+                SettingsText.pick("Vypnuto volbou „Používat Kite bez Google“.", "Disabled by \"Use Kite without Google\".", lang)
+            else null,
+        ) { s.waze = it }
     }
     if (s.wazeOn) {
-        SettingsGroup("Show and warn about") {
+        SettingsGroup(SettingsText.pick("Zobrazovat a varovat před", "Show and warn about", lang)) {
             // Only what Waze still shares: no switches that can't do anything.
-            kinds.filter { it.first in Waze.shares }.forEachIndexed { i, (k, label) ->
+            val kinds = WazeAlert.Kind.entries.filter { it in Waze.shares }
+            kinds.forEachIndexed { i, k ->
                 if (i > 0) HorizontalDivider(Modifier.padding(start = 50.dp))
-                ToggleRow(label, null, 0, k in s.wazeKinds, leading = { WazeBadge(k, 26.dp) }) { on ->
-                    s.wazeKinds = if (on) s.wazeKinds + k else s.wazeKinds - k
-                }
+                ToggleRow(
+                    SettingsText.wazeKind(k, lang),
+                    role = SettingsFeatureRoles.wazeKind(k),
+                    on = k in s.wazeKinds,
+                ) { on -> s.wazeKinds = if (on) s.wazeKinds + k else s.wazeKinds - k }
             }
         }
-        SettingsGroup("Alerts", "While navigating, a card pops up for reports on your route, only ones made by drivers going your way.") {
-            ToggleRow("Show reports on the map", null, 0, s.wazeOnMap) { s.wazeOnMap = it }
-            HorizontalDivider()
-            ToggleRow("Chime and say them while navigating", null, 0, s.wazeVoice) { s.wazeVoice = it }
-            HorizontalDivider()
-            PickRow("Ignore reports older than", null, 0, s.wazeMaxAge, ages.map { it.first }, { v -> ages.first { it.first == v }.second }) { s.wazeMaxAge = it }
+        SettingsGroup(
+            SettingsText.pick("Upozornění", "Alerts", lang),
+            SettingsText.pick(
+                "Během navigace se u hlášení na trase zobrazí karta, jen u hlášení od řidičů jedoucích stejným směrem.",
+                "While navigating, a card pops up for reports on your route, only ones made by drivers going your way.",
+                lang,
+            ),
+        ) {
+            ToggleRow(SettingsText.pick("Zobrazovat hlášení na mapě", "Show reports on the map", lang), FeatureRole.ROAD_ALERTS, s.wazeOnMap) { s.wazeOnMap = it }
+            RowDivider()
+            ToggleRow(
+                SettingsText.pick("Zvuk a hlas během navigace", "Chime and say them while navigating", lang),
+                FeatureRole.VOICE, s.wazeVoice,
+            ) { s.wazeVoice = it }
+            RowDivider()
+            PickRow(
+                SettingsText.pick("Ignorovat hlášení starší než", "Ignore reports older than", lang),
+                FeatureRole.CONNECTION, s.wazeMaxAge, ages,
+                { SettingsText.wazeAge(it, lang) },
+            ) { s.wazeMaxAge = it }
         }
         if (WazeAlert.Kind.POLICE in Waze.shares) {
-            SettingsGroup(footer = "Heat map: where police get reported most, across the whole UK, from Highway Radar's own map (built from its drivers' reports; it may stop working one day). Risk score: low, medium or high for the road ahead (counting reports made at this time of day most), from the Waze reports Kite remembers on this phone, for 90 days and never anywhere else.") {
-                ToggleRow("Police heat map", null, 0, s.wazeHeatmap) { s.wazeHeatmap = it }
-                HorizontalDivider()
-                ToggleRow("Police risk score while driving", null, 0, s.policeRisk) { s.policeRisk = it }
-                HorizontalDivider()
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    Text("Police reports remembered", fontSize = KType.body, color = primaryText, modifier = Modifier.weight(1f))
-                    Text("$remembered", color = secondaryText)
-                }
+            SettingsGroup(footer = SettingsText.pick(
+                "Heat mapa: kde se policie hlásí nejčastěji, v celém UK, z vlastní mapy Highway Radar (postavené z hlášení jejích řidičů; může jednou přestat fungovat). Rizikové skóre: nízké, střední nebo vysoké pro silnici vpřed (nejvíce počítá hlášení v této denní době) z hlášení Waze, která si Kite pamatuje v tomto telefonu, po dobu 90 dnů a nikde jinde.",
+                "Heat map: where police get reported most, across the whole UK, from Highway Radar's own map (built from its drivers' reports; it may stop working one day). Risk score: low, medium or high for the road ahead (counting reports made at this time of day most), from the Waze reports Kite remembers on this phone, for 90 days and never anywhere else.",
+                lang,
+            )) {
+                ToggleRow(SettingsText.pick("Heat mapa policie", "Police heat map", lang), FeatureRole.POLICE_HEATMAP, s.wazeHeatmap) { s.wazeHeatmap = it }
+                RowDivider()
+                ToggleRow(
+                    SettingsText.pick("Rizikové skóre policie při jízdě", "Police risk score while driving", lang),
+                    FeatureRole.POLICE_RISK, s.policeRisk,
+                ) { s.policeRisk = it }
+                RowDivider()
+                SettingsValueRow(
+                    SettingsText.pick("Zapamatovaná policejní hlášení", "Police reports remembered", lang),
+                    FeatureRole.CONNECTION, "$remembered",
+                )
                 if (remembered > 0) {
-                    HorizontalDivider()
-                    Text("Forget them all", fontSize = KType.body, color = Vela.closed, modifier = Modifier.fillMaxWidth().tap { confirmClear = true }.padding(14.dp))
+                    RowDivider()
+                    SettingsActionRow(
+                        SettingsText.pick("Zapomenout všechna", "Forget them all", lang),
+                        FeatureRole.PRIVACY, showChevron = false,
+                        onClick = { confirmClear = true },
+                    )
                 }
             }
         }
     }
-    SettingsGroup("Aircraft", "While navigating, warns when a police aircraft is within about 10 km, from open flight tracking (adsb.lol), not Waze. It spots them by their police callsign (like NPAS in the UK), and some don't broadcast at all, so no warning doesn't mean the sky is clear.") {
-        ToggleRow("Police planes and helicopters", null, 0, s.policeAircraft) { s.policeAircraft = it }
+    SettingsGroup(
+        SettingsText.pick("Letadla", "Aircraft", lang),
+        SettingsText.pick(
+            "Během navigace varuje, když je policejní letadlo do přibližně 10 km, z otevřeného sledování letů (adsb.lol), ne z Waze. Rozpoznává je podle policejního volacího znaku (například NPAS v UK), některá vůbec nevysílají, takže žádné varování neznamená čisté nebe.",
+            "While navigating, warns when a police aircraft is within about 10 km, from open flight tracking (adsb.lol), not Waze. It spots them by their police callsign (like NPAS in the UK), and some don't broadcast at all, so no warning doesn't mean the sky is clear.",
+            lang,
+        ),
+    ) {
+        ToggleRow(
+            SettingsText.pick("Policejní letadla a vrtulníky", "Police planes and helicopters", lang),
+            FeatureRole.POLICE_AIRCRAFT, s.policeAircraft,
+        ) { s.policeAircraft = it }
     }
     if (confirmClear) {
-        AlertDialog(onDismissRequest = { confirmClear = false },
-            text = { Text("Forget the $remembered police reports Kite remembered? The risk score starts again from nothing.") },
-            confirmButton = { TextButton({ WazeHistory.clear(); remembered = 0; confirmClear = false }) { Text("Forget them", color = Vela.closed) } },
-            dismissButton = { TextButton({ confirmClear = false }) { Text("Cancel") } })
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            text = {
+                Text(SettingsText.pick(
+                    "Zapomenout $remembered policejních hlášení, která si Kite pamatuje? Rizikové skóre začne znovu od nuly.",
+                    "Forget the $remembered police reports Kite remembered? The risk score starts again from nothing.",
+                    lang,
+                ))
+            },
+            confirmButton = {
+                TextButton({ WazeHistory.clear(); remembered = 0; confirmClear = false }) {
+                    Text(SettingsText.pick("Zapomenout", "Forget them", lang), color = Vela.closed)
+                }
+            },
+            dismissButton = {
+                TextButton({ confirmClear = false }) { Text(SettingsText.pick("Zrušit", "Cancel", lang)) }
+            },
+        )
     }
 }
 
@@ -832,14 +1265,12 @@ fun LayersSheet(
             val base = BasemapChoice.of(s.satellite)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.weight(1f)) {
-                    LayerTile(BasemapChoice.DEFAULT.label, base == BasemapChoice.DEFAULT,
-                        { Icon(Icons.Outlined.Map, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) {
+                    LayerTile(BasemapChoice.DEFAULT.label, base == BasemapChoice.DEFAULT, LayerFeatureRoles.basemap) {
                         s.satellite = BasemapChoice.DEFAULT.satellite
                     }
                 }
                 Box(Modifier.weight(1f)) {
-                    LayerTile(BasemapChoice.SATELLITE.label, base == BasemapChoice.SATELLITE,
-                        { Icon(Icons.Filled.Public, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) {
+                    LayerTile(BasemapChoice.SATELLITE.label, base == BasemapChoice.SATELLITE, LayerFeatureRoles.satellite) {
                         s.satellite = BasemapChoice.SATELLITE.satellite
                     }
                 }
@@ -847,13 +1278,12 @@ fun LayersSheet(
             Text("Display", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.weight(1f)) {
-                    LayerTile("3D view", model.browseLook == MapLook.TILTED,
-                        { Icon(Icons.Filled.Layers, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) {
+                    LayerTile("3D view", model.browseLook == MapLook.TILTED, LayerFeatureRoles.threeD) {
                         model.setBrowseLook(if (model.browseLook == MapLook.TILTED) MapLook.FLAT else MapLook.TILTED)
                     }
                 }
                 Box(Modifier.weight(1f)) {
-                    LayerTile("Terrain", s.terrain, { Icon(Icons.Filled.Terrain, null, tint = primaryText, modifier = Modifier.size(28.dp)) }) {
+                    LayerTile("Terrain", s.terrain, LayerFeatureRoles.terrain) {
                         s.terrain = !s.terrain
                     }
                 }
@@ -863,37 +1293,37 @@ fun LayersSheet(
                 !s.traffic -> "Off"
                 s.noGoogle -> "Open data only"
                 else -> "On"
-            }, Icons.Filled.Traffic, 0xF59E0B, s.traffic) { s.traffic = it }
+            }, LayerFeatureRoles.traffic, s.traffic) { s.traffic = it }
             DataLayerRow("Speed cameras", when {
                 !s.speedCameras -> "Off"
                 zoom != null && zoom < 12 -> "Zoom in"
                 else -> "On"
-            }, Icons.Filled.PhotoCamera, 0xDC2626, s.speedCameras) { s.speedCameras = it }
+            }, LayerFeatureRoles.speedCameras, s.speedCameras) { s.speedCameras = it }
             DataLayerRow("Plate cameras", when {
                 !s.plateCameras -> "Off"
                 zoom != null && zoom < 12 -> "Zoom in"
                 else -> "On"
-            }, Icons.Filled.PhotoCamera, 0x7B1FA2, s.plateCameras) { s.plateCameras = it }
+            }, LayerFeatureRoles.plateCameras, s.plateCameras) { s.plateCameras = it }
             DataLayerRow("Surveillance", when {
                 !s.surveillanceCameras -> "Off"
                 zoom != null && zoom < 12 -> "Zoom in"
                 else -> "On"
-            }, Icons.Filled.Videocam, 0x0284C7, s.surveillanceCameras) { s.surveillanceCameras = it }
+            }, LayerFeatureRoles.surveillance, s.surveillanceCameras) { s.surveillanceCameras = it }
             DataLayerRow("Live cameras", when {
                 !s.liveCams -> "Off"
                 zoom != null && zoom < 13 -> "Zoom in"
                 else -> "On"
-            }, Icons.Filled.Videocam, 0x0369A1, s.liveCams && (s.liveRoadCams || s.showsWebcams)) {
+            }, LayerFeatureRoles.liveCameras, s.liveCams && (s.liveRoadCams || s.showsWebcams)) {
                 if (it) { s.liveCams = true; s.liveRoadCams = true; s.liveWebcams = true }
                 else s.liveCams = false
             }
             DataLayerRow("Road alerts", if (s.wazeOn && s.wazeOnMap) "On" else "Off",
-                Icons.Filled.Warning, 0x7C3AED, s.wazeOn && s.wazeOnMap) {
+                LayerFeatureRoles.roadAlerts, s.wazeOn && s.wazeOnMap) {
                 if (it) { s.waze = true; s.wazeOnMap = true } else s.wazeOnMap = false
             }
             if (WazeAlert.Kind.POLICE in Waze.shares) {
                 DataLayerRow("Police heat map", if (s.wazeOn && s.wazeHeatmap) "On" else "Off",
-                    Icons.Filled.LocalFireDepartment, 0xEA580C, s.wazeOn && s.wazeHeatmap) {
+                    LayerFeatureRoles.policeHeatmap, s.wazeOn && s.wazeHeatmap) {
                     if (it) { s.waze = true; s.wazeHeatmap = true } else s.wazeHeatmap = false
                 }
             }
@@ -912,7 +1342,7 @@ fun LayersSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                LayerIcon(Icons.Filled.Tram, 0x12B5A5)
+                FeatureIconBox(LayerFeatureRoles.transit)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("MHD / Transit", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
                     Text(
@@ -930,11 +1360,11 @@ fun LayersSheet(
             }
             if (transitExpanded) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TransitToggleCard("Lines", lineStatus, Icons.Filled.Tram, 0x12B5A5, s.transitLines, Modifier.weight(1f)) {
+                    TransitToggleCard("Lines", lineStatus, LayerFeatureRoles.lines, s.transitLines, Modifier.weight(1f)) {
                         s.transitLines = it
                         if (it) model.transitFilterOpen = true
                     }
-                    TransitToggleCard("Live positions", liveStatus, Icons.Filled.DirectionsBus, 0x0284C7, s.transitVehicles, Modifier.weight(1f)) {
+                    TransitToggleCard("Live positions", liveStatus, LayerFeatureRoles.liveVehicles, s.transitVehicles, Modifier.weight(1f)) {
                         s.transitVehicles = it
                     }
                     TransitToggleCard("Stops", when {
@@ -943,7 +1373,7 @@ fun LayersSheet(
                         !s.transitStops -> "Off"
                         zoom != null && zoom < 14 -> "Zoom in"
                         else -> "On"
-                    }, Icons.Filled.Place, 0x0F766E, s.transitStops, Modifier.weight(1f)) {
+                    }, LayerFeatureRoles.stops, s.transitStops, Modifier.weight(1f)) {
                         s.transitStops = it
                     }
                 }
@@ -981,34 +1411,22 @@ fun LayersSheet(
 }
 
 @Composable
-private fun LayerIcon(icon: ImageVector, color: Long, size: Int = 38) {
-    val tint = Color(0xFF000000 or color)
-    Box(
-        Modifier.size(size.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.14f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size((size * 0.55f).dp))
-    }
-}
-
-@Composable
 private fun DataLayerRow(
     title: String,
     status: String,
-    icon: ImageVector,
-    color: Long,
+    role: FeatureRole,
     checked: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {
     val dark = LocalDark.current
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Vela.chip(dark))
+        Modifier.fillMaxWidth().clip(AuroraSettings.rowShape).background(Vela.chip(dark))
             .tap { onToggle(!checked) }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        LayerIcon(icon, color)
+        FeatureIconBox(role)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
             Text(status, fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1021,17 +1439,16 @@ private fun DataLayerRow(
 private fun TransitToggleCard(
     title: String,
     status: String,
-    icon: ImageVector,
-    color: Long,
+    role: FeatureRole,
     checked: Boolean,
     modifier: Modifier = Modifier,
     onToggle: (Boolean) -> Unit,
 ) {
     val dark = LocalDark.current
-    val tint = Color(0xFF000000 or color)
+    val tint = featureColor(role)
     Column(
-        modifier.heightIn(min = 108.dp).clip(RoundedCornerShape(16.dp)).background(Vela.chip(dark))
-            .border(if (checked) 2.dp else 1.dp, if (checked) tint else Aurora.border(dark), RoundedCornerShape(16.dp))
+        modifier.heightIn(min = 108.dp).clip(AuroraSettings.rowShape).background(Vela.chip(dark))
+            .border(if (checked) 2.dp else 1.dp, if (checked) tint else Aurora.border(dark), AuroraSettings.rowShape)
             .tap { onToggle(!checked) }
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1041,7 +1458,7 @@ private fun TransitToggleCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            LayerIcon(icon, color, 32)
+            FeatureIconBox(role, size = 32)
             Switch(checked = checked, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = title })
         }
         Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1050,14 +1467,30 @@ private fun TransitToggleCard(
 }
 
 @Composable
-private fun LayerTile(title: String, on: Boolean, icon: @Composable () -> Unit, onClick: () -> Unit) {
+private fun LayerTile(title: String, on: Boolean, role: FeatureRole, onClick: () -> Unit) {
     val dark = LocalDark.current
     // The whole cell wide, so a two-word name has room and every tile lines up with the ones above.
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).tap(onClick), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(74.dp, 64.dp).clip(RoundedCornerShape(14.dp)).background(Vela.chip(dark))
-            .border(3.dp, if (on) Vela.accent(dark) else Color.Transparent, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) { icon() }
-        Text(title, fontSize = KType.caption, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) Vela.accent(dark) else primaryText,
-            textAlign = TextAlign.Center, maxLines = 2)
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).tap(onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(74.dp, 64.dp).clip(RoundedCornerShape(14.dp)).background(Vela.chip(dark))
+                .border(3.dp, if (on) featureColor(role) else Color.Transparent, RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                featureIconVector(role), null, tint = featureColor(role),
+                modifier = Modifier.size(30.dp),
+            )
+        }
+        Text(
+            title, fontSize = KType.caption,
+            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (on) featureColor(role) else primaryText,
+            textAlign = TextAlign.Center, maxLines = 2,
+        )
     }
 }
 
