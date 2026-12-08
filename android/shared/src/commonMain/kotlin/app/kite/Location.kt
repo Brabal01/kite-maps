@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.kite.core.DeviceHeading
+import app.kite.core.GpsRejectReason
 import app.kite.core.GpsSample
 import app.kite.core.HeadingSmoother
 import app.kite.core.LatLng
@@ -70,7 +71,15 @@ expect object GpsHardware {
  * GPS for search bias and navigation. The map draws the dot from this too.
  */
 object LocationService {
+    /**
+     * The newest raw platform (Core Location) fix, even when the acceptance filter rejects it.
+     * Diagnostic/state input only: the map, routing and the navigation puck use [last].
+     */
+    var coreLocationLast by mutableStateOf<Fix?>(null); private set
+    /** The accepted session fix all consumers use. */
     var last by mutableStateOf<Fix?>(null); private set
+    /** Why the newest candidate did not become [last]; no personal coordinates. */
+    var lastRejection by mutableStateOf<GpsRejectReason?>(null); private set
     /** Smoothed compass heading for the browse cone. GPS course stays separate on the fix. */
     var heading by mutableStateOf<DeviceHeading?>(null); private set
     private val headingSmoother = HeadingSmoother()
@@ -99,6 +108,8 @@ object LocationService {
 
     fun inject(f: Fix) {
         intake.adopt(f)
+        coreLocationLast = f
+        lastRejection = null
         last = f
         onUpdate?.invoke(f)
     }
@@ -110,11 +121,32 @@ object LocationService {
 
     private fun handle(f: Fix, fromGps: Boolean) {
         if (simulating) return
-        if (elapsedRealtime() - f.elapsedMs > 120_000) return
-        val accepted = intake.offer(f, fromGps) ?: return
+        // Keep the newest raw platform fix for diagnosis, even when the acceptance rule rejects it.
+        val previousCore = coreLocationLast
+        if (previousCore == null || f.elapsedMs >= previousCore.elapsedMs) coreLocationLast = f
+        val age = elapsedRealtime() - f.elapsedMs
+        if (age > 120_000) {
+            intake.rejected(GpsRejectReason.TOO_OLD)
+            lastRejection = GpsRejectReason.TOO_OLD
+            debugRejection(GpsRejectReason.TOO_OLD, age, f.accuracy)
+            return
+        }
+        val accepted = intake.offer(f, fromGps)
+        lastRejection = intake.lastRejection
+        if (accepted == null) {
+            intake.lastRejection?.let { debugRejection(it, age, f.accuracy) }
+            return
+        }
         hardwareError = null
         last = accepted
         onUpdate?.invoke(accepted)
+    }
+
+    /** Degraded-state evidence only: age, accuracy and reason; never a coordinate. */
+    private fun debugRejection(reason: GpsRejectReason, ageMs: Long, accuracy: Double) {
+        if (isDebugBuild) {
+            klog("KiteGps", "rejected reason=${reason.name} age=${ageMs / 1000}s acc=${accuracy.toInt()}m")
+        }
     }
 
     fun refreshPermission() {
@@ -153,11 +185,16 @@ object LocationService {
         // real fix: publish it through the same path as a live one, or "waiting for location"
         // stays stuck and the first camera/plan never sees it.
         val best = GpsHardware.lastKnown()
+        coreLocationLast = best
         val seeded = intake.seedKnown(best)
+        lastRejection = intake.lastRejection
         if (seeded != null) {
             hardwareError = null
             last = seeded
             onUpdate?.invoke(seeded)
+        } else {
+            val reason = intake.lastRejection
+            if (best != null && reason != null) debugRejection(reason, best.ageMs, best.accuracy)
         }
     }
 
@@ -202,6 +239,8 @@ object LocationService {
         headingSmoother.reset()
         // Back later, perhaps somewhere else: the last fix isn't where the phone is any more.
         last = null
+        coreLocationLast = null
+        lastRejection = null
     }
 
     fun openSettings() = GpsHardware.openSettings()

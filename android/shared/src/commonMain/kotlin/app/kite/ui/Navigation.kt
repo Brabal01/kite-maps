@@ -127,6 +127,18 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
     val showRiskChip = risk != null && !nav.arrived && PoliceRisk.level(risk) != PoliceRisk.Level.LOW
     val previewing = model.previewIndex != null && model.previewRouteId == nav.route.id &&
         model.previewRouteGeneration == nav.routeGeneration
+    // One derived GPS state for the whole screen. Navigation's no-fix estimate/lost states take
+    // precedence; otherwise the same resolver as the browse card decides the single message.
+    val gpsStatus = GpsStatusRules.resolve(
+        authorized = LocationService.authorized,
+        denied = LocationService.denied,
+        systemOff = LocationService.systemOff,
+        reducedAccuracy = LocationService.reducedAccuracy,
+        hasFix = LocationService.last != null,
+        ageMs = LocationService.last?.ageMs,
+        accuracyMeters = LocationService.last?.accuracy,
+        waitingForFreshFix = model.recenterPending,
+    )
 
     fun etaText(): String {
         val left = nav.progress?.remainingSeconds ?: nav.route.durationSeconds
@@ -229,13 +241,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                         model.endNavigation()
                     }
                 } else InstructionBanner(model, nav)
-                if (model.notice == AppModel.WAITING_LOCATION_TEXT && !nav.arrived) {
-                    Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Icon(Icons.Filled.MyLocation, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
-                        Text("Waiting for a fresh GPS fix…", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1)
-                    }
-                }
+                if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
                 // On a short phone with a warning card up, the standstill line gives way like the other notes.
@@ -273,15 +279,26 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                     Row(Modifier.align(Alignment.CenterHorizontally).height(38.dp).glass(CircleShape).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.LocationOff, null, tint = primaryText)
-                        Text("No GPS · estimated", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                        Text(NavText.noGpsEstimated, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
                     }
                 } else if (nav.gpsLost && !nav.arrived) {
                     // In a tunnel the speed and the next turn stop moving: say why, so it doesn't look live.
                     Row(Modifier.align(Alignment.CenterHorizontally).height(38.dp).glass(CircleShape).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.LocationOff, null, tint = primaryText)
-                        Text("GPS signal lost", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                        Text(NavText.gpsSignalLost, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
                     }
+                } else if (gpsStatus.kind == GpsStatusKind.OFF || gpsStatus.kind == GpsStatusKind.SYSTEM_OFF) {
+                    GpsNavPill(Icons.Filled.LocationOff, NavText.offTitle)
+                } else if (gpsStatus.kind == GpsStatusKind.PRECISE_OFF) {
+                    GpsNavPill(Icons.Filled.MyLocation, NavText.preciseOffTitle)
+                } else if (gpsStatus.kind == GpsStatusKind.LAST_KNOWN) {
+                    GpsNavPill(Icons.Filled.History, NavText.lastKnownNav(gpsStatus.waitingForFreshFix))
+                } else if (gpsStatus.kind == GpsStatusKind.UNCERTAIN) {
+                    GpsNavPill(Icons.Filled.MyLocation,
+                        NavText.uncertainNav(gpsStatus.accuracyMeters?.toInt() ?: 0, gpsStatus.waitingForFreshFix))
+                } else if (gpsStatus.kind == GpsStatusKind.WAITING) {
+                    GpsNavPill(Icons.Filled.MyLocation, NavText.navWaiting)
                 } else if (nav.rerouting) {
                     Row(Modifier.align(Alignment.CenterHorizontally).height(38.dp).glass(CircleShape).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -812,6 +829,59 @@ private fun RowScope.TripAction(icon: ImageVector, title: String, onClick: () ->
     }
 }
 
+@Composable
+private fun ColumnScope.GpsNavPill(icon: ImageVector, text: String) {
+    Row(Modifier.align(Alignment.CenterHorizontally).glass(CircleShape).padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(icon, null, tint = primaryText, modifier = Modifier.size(19.dp))
+        Text(text, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Compact explicit stop context: opening it never changes the route; only Add stop may. */
+@Composable
+private fun NavPlaceCard(model: AppModel, nav: Navigator) {
+    val selection = model.navPlace ?: return
+    val dark = LocalDark.current
+    val place = selection.place
+    val title = if (selection.droppedPin) NavText.droppedPin else place.name
+    val subtitle = listOfNotNull(place.address, place.category).firstOrNull { it.isNotBlank() }
+    Row(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(38.dp).clip(CircleShape).background(Aurora.accent(dark).copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.AddLocationAlt, null, tint = Aurora.accent(dark), modifier = Modifier.size(21.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle ?: NavText.stopQuestion, fontSize = 13.sp, color = Vela.muted(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            when (nav.stopError) {
+                StopAddError.ROUTE_CHANGED -> Text(NavText.routeChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
+                StopAddError.ROUTING_FAILED -> Text(NavText.couldNotAddStop, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
+                null -> {}
+            }
+        }
+        if (nav.stopAdding) {
+            Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = Aurora.accent(dark))
+                Text(NavText.addingStop, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
+            }
+        } else {
+            Box(
+                Modifier.height(42.dp).clip(CircleShape).background(Aurora.ctaGradient)
+                    .tap { model.addNavStop() }.padding(horizontal = 15.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(NavText.addStop, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+            }
+        }
+        Box(Modifier.size(40.dp).clip(CircleShape).tap { model.closeNavPlace() }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Close, NavText.close, tint = Vela.muted(dark), modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
 object Banner {
     /** "At the end of the road, turn left onto Burgess Road" is "At the end of the road, turn left" and "Burgess Road". */
     fun split(text: String): Pair<String, String>? {
@@ -903,6 +973,14 @@ fun InstructionBanner(model: AppModel, nav: Navigator) {
     val distance = if (preview && m != null && p != null) max(0.0, m.alongMeters - p.alongMeters) else p?.distanceToNext
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 32.dp.toPx() }
+
+    // A closer provider straight-through intersection owns the banner while it is ahead. The next
+    // spoken turn stays visible in "Then"; once the lane point is passed this disappears by itself.
+    val laneAhead = if (!preview && isDriving) nav.laneAhead else null
+    if (laneAhead != null) {
+        StraightLaneBanner(model, nav, laneAhead, previewIndex, swipeThreshold)
+        return
+    }
 
     // Compact pill on very long highway stretches (> 3.2 km).
     if (!preview && isDriving && distance != null && distance > 3200 && m?.type != ManeuverType.ARRIVE) {
@@ -1048,13 +1126,96 @@ fun InstructionBanner(model: AppModel, nav: Navigator) {
     }
 }
 
+/**
+ * Provider lanes for a nearer straight-through intersection, before the next spoken turn. The
+ * lanes are exactly the provider's list; the "Then" row carries the actual upcoming instruction.
+ */
+@Composable
+private fun StraightLaneBanner(
+    model: AppModel,
+    nav: Navigator,
+    ahead: LaneAhead,
+    previewIndex: Int?,
+    swipeThreshold: Float,
+) {
+    val dark = LocalDark.current
+    val then = ahead.thenManeuver
+    Column(
+        Modifier.fillMaxWidth()
+            .maneuverSwipe(model, nav, previewIndex, swipeThreshold)
+            .semantics { contentDescription = "In ${Fmt.distance(ahead.distanceMeters)}, ${NavText.continueStraight}" },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .shadow(10.dp, RoundedCornerShape(24.dp), ambientColor = Aurora.ctaMid.copy(alpha = 0.35f))
+                .clip(RoundedCornerShape(24.dp))
+                .background(Aurora.ctaGradient)
+                .border(1.dp, Color.White.copy(alpha = if (dark) 0.30f else 0.24f), RoundedCornerShape(24.dp))
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                Icon(maneuverIcon(ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(46.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(NavText.continueStraight, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+                    color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+            }
+            Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
+            Text(Fmt.distance(ahead.distanceMeters), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold,
+                color = Color.White, maxLines = 1)
+        }
+        if (ahead.lanes.isNotEmpty()) {
+            Row(
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xE81C2B54))
+                    .border(1.dp, Aurora.cyanEdge.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                LaneStrip(ahead.lanes, ManeuverType.STRAIGHT, null)
+            }
+        }
+        if (then != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .glass(RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(NavText.then, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                if (then.type == ManeuverType.ROUNDABOUT) {
+                    RoundaboutDiagram(then.roundabout, then.exit ?: 1, Geo.drivesOnLeft(then.location), Modifier.size(34.dp), number = false)
+                } else {
+                    Icon(maneuverIcon(then.type), null, tint = primaryText, modifier = Modifier.size(32.dp))
+                }
+                Text(Banner.headline(then), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                ahead.thenGapMeters?.takeIf { it > 0 }?.let {
+                    Text(NavText.after(Fmt.distance(it)), fontSize = 17.sp, fontWeight = FontWeight.ExtraBold,
+                        color = primaryText, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+
 @Composable
 private fun ThenView(nav: Navigator) {
     val then = nav.thenManeuver ?: return
     val dark = LocalDark.current
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         // Big and bold, in the banner's main colour (white at night), so it reads at a glance.
-        Text("Then", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
+        Text(NavText.then, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
         // A roundabout drawn the way you'll really go round (clockwise in the UK, out at your exit),
         // not one fixed "loop left" picture.
         if (then.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(then.roundabout, then.exit ?: 1, Geo.drivesOnLeft(then.location), Modifier.size(34.dp), number = false)
@@ -1067,7 +1228,7 @@ private fun ThenView(nav: Navigator) {
             }
         }
         // How soon after this turn it comes, so there's time to pick the lane for it.
-        nav.thenGap?.let { Text("after ${Fmt.distance(it)}", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1, softWrap = false) }
+        nav.thenGap?.let { Text(NavText.after(Fmt.distance(it)), fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1, softWrap = false) }
     }
 }
 

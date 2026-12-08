@@ -97,6 +97,9 @@ data class DirectionsState(
 /** A road tapped on the planned route, waiting for "Avoid" or "Cancel". */
 data class AvoidAsk(val point: LatLng, val road: String?)
 
+/** A place picked during active navigation, waiting for an explicit "Add stop" or dismiss. */
+data class NavPlaceSelection(val place: Place, val droppedPin: Boolean = false)
+
 /** The whole app's state; the map and every sheet read it. */
 class AppModel {
     val settings = AppSettings
@@ -152,7 +155,6 @@ class AppModel {
     var measureFirst by mutableStateOf<LatLng?>(null); private set
     /** One-shot camera request waiting for a fresh fix: separate from GPS, routes and style. */
     private val recenterIntent = RecenterIntent()
-    private var recenterNoticeJob: Job? = null
     /** The full-service detail opened from a transit leg, line chip or departure. */
     var transitLine by mutableStateOf<TransitLineState?>(null)
     private var transitLineJob: Job? = null
@@ -182,6 +184,9 @@ class AppModel {
     var areaRisk by mutableStateOf<Int?>(null)
     /** A Waze report tapped on the map, shown in a small card. */
     var wazeInfo by mutableStateOf<WazeAlert?>(null)
+    /** A POI or long-pressed point picked during navigation; null = no compact stop context. */
+    var navPlace by mutableStateOf<NavPlaceSelection?>(null); private set
+    private var navPlaceToken = 0
     var surveillanceInfo by mutableStateOf<SurveillanceCamera?>(null)
     /** The live camera whose photo is open (tapped on the map or in a route's camera row). */
     var liveCam by mutableStateOf<LiveCam?>(null)
@@ -697,6 +702,68 @@ class AppModel {
             if (selected?.id != pin.id) return@launch
             selected = pin.copy(address = listOfNotNull(found.name, found.address).joinToString(", "))
         }
+    }
+
+    // A place picked while the drive is running: explicit Add stop, never a silent route change.
+
+    /** A native Apple POI tapped during navigation. Opening this context changes nothing yet. */
+    fun openNavPlace(place: Place) {
+        if (nav == null) {
+            select(place)
+            return
+        }
+        showNavPlace(NavPlaceSelection(place))
+    }
+
+    /** A long press on the live map during navigation: a real point, reverse-geocoded in place. */
+    fun openNavPlaceAt(point: LatLng) {
+        val n = nav
+        if (n == null) {
+            dropPin(point)
+            return
+        }
+        val candidate = Place(
+            id = "pin:${point.lat},${point.lng}",
+            name = "Dropped pin",
+            location = point,
+            source = "osm",
+            category = fmt("%.5f, %.5f", point.lat, point.lng),
+        )
+        showNavPlace(NavPlaceSelection(candidate, droppedPin = true))
+        val token = navPlaceToken
+        scope.launch {
+            val found = Photon.reverse(point) ?: return@launch
+            if (token != navPlaceToken || nav !== n) return@launch
+            val current = navPlace ?: return@launch
+            if (current.place.location != point) return@launch
+            val address = listOfNotNull(found.name, found.address).joinToString(", ")
+            navPlace = current.copy(place = current.place.copy(
+                address = address.ifBlank { current.place.address },
+            ))
+        }
+    }
+
+    private fun showNavPlace(selection: NavPlaceSelection) {
+        val n = nav ?: return
+        // A newer selection replaces an older in-flight add; the old answer may not commit.
+        n.cancelStopAdd()
+        navPlaceToken++
+        navPlace = selection
+    }
+
+    /** Dismissing the stop context never cancels navigation or changes the destination. */
+    fun closeNavPlace() {
+        nav?.cancelStopAdd()
+        navPlaceToken++
+        navPlace = null
+    }
+
+    /** Explicit "Add stop": the navigator commits the new waypoint only after routing succeeds. */
+    fun addNavStop() {
+        val n = nav ?: return
+        val selection = navPlace ?: return
+        if (n.stopAdding) return
+        n.addStop(selection.place)
     }
 
     // Directions
@@ -1432,6 +1499,9 @@ class AppModel {
         transitJourneyJob = null
         transitStatusJob?.cancel()
         transitStatusJob = null
+        nav?.cancelStopAdd()
+        navPlace = null
+        navPlaceToken++
         nav?.stop()
         nav = null
         glide.stop()
@@ -1646,6 +1716,8 @@ class AppModel {
         if (transitJourney != null) endTransitJourney()
         closeTransitLine()
         cancelPendingRecenter()
+        navPlace = null
+        navPlaceToken++
         if (!d.transit) lastMode = d.mode
         endCruise()
         clearPreview()
@@ -1655,6 +1727,12 @@ class AppModel {
         // Roads tapped away on the plan stay avoided when the way is worked out again on the drive.
         if (d.mode == TravelMode.DRIVE) n.avoid = d.avoid
         nav = n
+        n.onStopAdded = {
+            if (nav === n) {
+                navPlace = null
+                navPlaceToken++
+            }
+        }
         n.onFinished = { if (nav === n) endNavigation() }
         // A reroute or an accepted alternative is a new route identity: drop any in-flight fit and
         // end a preview that can no longer be matched to the new geometry.
@@ -1688,6 +1766,9 @@ class AppModel {
             return
         }
         cancelPendingRecenter()
+        nav?.cancelStopAdd()
+        navPlace = null
+        navPlaceToken++
         nav?.stop()
         glide.stop()
         nav = null
@@ -1777,15 +1858,7 @@ class AppModel {
     fun onPlanningGesture() {
         // The user's new view supersedes an old "waiting for location" tap. This happens before any
         // list/sheet state change, so a late fix cannot pull the map back.
-        if (recenterIntent.waiting) {
-            recenterNoticeJob?.cancel()
-            recenterIntent.onManualGesture()
-            clearWaitingNotice()
-        } else if (nav != null && notice == WAITING_LOCATION_TEXT) {
-            // A tap on "re-center" while the fix was stale showed a waiting state. The user's pan
-            // now owns the camera, so that state must disappear with the follow request.
-            notice = null
-        }
+        if (recenterIntent.waiting) recenterIntent.onManualGesture()
         if (nav == null) {
             plannerFitAllowed = false
             firstFixCenterAllowed = false
@@ -1872,12 +1945,8 @@ class AppModel {
     private fun followLatestFreshOrWait(n: Navigator) {
         n.following = true
         val f = location.last?.takeIf { recenterModel(it)?.fresh == true }
-        if (f != null) {
-            followCamera(n, f, animated = true)
-            clearWaitingNotice()
-        } else {
-            notice = WAITING_LOCATION_TEXT
-        }
+        // With no fresh fix the waiting intent stays armed; the one GPS status card explains it.
+        if (f != null) followCamera(n, f, animated = true)
     }
 
     /** Show the whole remaining trip; the camera stops following until re-centered. */
@@ -1890,6 +1959,9 @@ class AppModel {
     }
 
     private fun locationChanged(f: Fix) {
+        // An explicit "centre on me" may legitimately accept a fresh approximate fix even when the
+        // route planner must not use it. Consume that intent before the route-fix gate.
+        val recentered = tryApplyPendingRecenter()
         if (!f.usableForRoute) return
         if (transitJourney != null) {
             val current = nav
@@ -1900,7 +1972,6 @@ class AppModel {
             mapTick++
             return
         }
-        val recentered = nav == null && tryApplyPendingRecenter()
         if (location.reducedAccuracy || f.accuracy > 200) areaRisk = null
         val n = nav ?: run {
             cruiseCheck(f)
@@ -1919,7 +1990,6 @@ class AppModel {
             if (n.arrived || (next != null && next > pi)) endManeuverPreview(recenter = true)
         }
         followCamera(n, f, animated = true)
-        if (notice == WAITING_LOCATION_TEXT) notice = null
         debugPuck(n, f)
         tripCheck(n)
         driveNote(n)
@@ -2035,9 +2105,12 @@ class AppModel {
         val snap = n?.progress?.offsetMeters?.let { fmt("%.1f", it) } ?: "none"
         val look = if (n != null) settings.driveLook.name else browseLook.name
         val xy = screen?.let { fmt("%.0f,%.0f", it.x, it.y) } ?: "none"
+        val raw = location.coreLocationLast
         klog("KitePuck", "engine=${settings.mapEngine.name} look=$look source=${if (m.drawsOwnNavPuck) "native" else "compose"} " +
             "age=${fmt("%.1f", f.ageMs / 1000.0)}s acc=${fmt("%.0f", f.accuracy)}m auth=${location.authorized} " +
-            "reduced=${location.reducedAccuracy} snap=${snap}m camOffset=${fmt("%.0f", m.cameraPosition.target.distanceTo(shown))}m " +
+            "rawAge=${raw?.let { fmt("%.1f", it.ageMs / 1000.0) } ?: "-"}s rawAcc=${raw?.let { fmt("%.0f", it.accuracy) } ?: "-"}m " +
+            "reduced=${location.reducedAccuracy} reject=${location.lastRejection?.name ?: "-"} " +
+            "snap=${snap}m camOffset=${fmt("%.0f", m.cameraPosition.target.distanceTo(shown))}m " +
             "screen=$xy free=${fmt("%.0f..%.0f", top, bottom)} safe=$safe routePts=${n?.route?.polyline?.size ?: 0}")
     }
 
@@ -2125,13 +2198,11 @@ class AppModel {
     fun centerOnUser() {
         if (location.denied) {
             cancelPendingRecenter()
-            notice = LOCATION_OFF_TEXT
             LocationService.openSettings()
             return
         }
         if (location.systemOff) {
             cancelPendingRecenter()
-            notice = "Location is off on this phone. Turn it on in Settings."
             LocationService.openSettings()
             return
         }
@@ -2141,26 +2212,12 @@ class AppModel {
         val canApply = recenterIntent.request(recenterModel(fix), mapReady = mapReadyForCamera(), allowApproximate = allowApproximate)
         if (canApply && m != null && fix != null) {
             applyCenterOnFix(m, fix)
-            clearWaitingNotice()
             return
         }
-        // No map or no fresh fix yet: keep one explicit request and one visible status. A later
-        // manual pan cancels it; a slow fix still fulfils it instead of being discarded.
+        // No map or no fresh fix yet: keep one explicit request. The single GPS status card reads
+        // the same state; a manual pan cancels it instead of being overridden by a late fix.
         location.requestFresh()
-        notice = if (fix != null) LAST_KNOWN_LOCATION_TEXT else WAITING_LOCATION_TEXT
         mapTick++
-        val generation = recenterIntent.generation
-        recenterNoticeJob?.cancel()
-        recenterNoticeJob = scope.launch {
-            delay(20_000)
-            if (recenterIntent.waiting && recenterIntent.generation == generation) {
-                notice = location.hardwareError ?: if (location.last != null) {
-                    "Still showing your last known location. Check that Location Services is on."
-                } else {
-                    "Still waiting for a GPS fix. Check that Location Services is on."
-                }
-            }
-        }
     }
 
     /** True while "centre on me" waits for a fresh fix or a laid-out map. */
@@ -2180,7 +2237,6 @@ class AppModel {
         val model = recenterModel(fix) ?: return false
         if (!recenterIntent.onFix(model, allowApproximate = location.reducedAccuracy)) return false
         applyCenterOnFix(m, fix)
-        clearWaitingNotice()
         return true
     }
 
@@ -2188,7 +2244,6 @@ class AppModel {
         lastCameraIntentAt = elapsedRealtime()
         firstFixCenterAllowed = false
         val coarse = !RecenterFix(f.lat, f.lng, f.ageMs, f.accuracy).fresh
-        if (coarse) notice = "Approximate location · precise location is off in Settings."
         val n = nav
         if (n != null) {
             n.following = true
@@ -2209,13 +2264,7 @@ class AppModel {
     }
 
     private fun cancelPendingRecenter() {
-        recenterNoticeJob?.cancel()
         recenterIntent.cancel()
-        clearWaitingNotice()
-    }
-
-    private fun clearWaitingNotice() {
-        if (notice == WAITING_LOCATION_TEXT || notice == LAST_KNOWN_LOCATION_TEXT) notice = null
     }
 
 
@@ -2290,8 +2339,6 @@ class AppModel {
 
     companion object {
         const val LOCATION_OFF_TEXT = "Location is off for Kite. Turn it on in Settings to get directions from where you are."
-        const val WAITING_LOCATION_TEXT = "Waiting for your location…"
-        const val LAST_KNOWN_LOCATION_TEXT = "Last known location · waiting for a fresh GPS fix…"
     }
 }
 

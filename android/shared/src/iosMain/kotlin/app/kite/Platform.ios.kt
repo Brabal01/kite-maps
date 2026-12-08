@@ -33,6 +33,9 @@ actual fun klog(tag: String, message: String) { NSLog("$tag: $message".replace("
 
 actual fun systemCountry(): String = NSLocale.currentLocale.countryCode ?: ""
 
+actual fun systemLanguage(): String =
+    (NSLocale.preferredLanguages.firstOrNull() as? String)?.substringBefore("-")?.lowercase() ?: "en"
+
 actual val isIos: Boolean = true
 
 @OptIn(kotlin.experimental.ExperimentalNativeApi::class)

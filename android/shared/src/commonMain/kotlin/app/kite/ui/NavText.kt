@@ -1,0 +1,65 @@
+package app.kite.ui
+
+import app.kite.systemLanguage
+
+/**
+ * The Stage B strings that must exist in Czech and English. The rest of Kite's older UI is still
+ * English; this object centralizes the navigation-stop and lane wording so no screen invents a
+ * half-localized variant.
+ */
+object NavText {
+    private val czech: Boolean get() = systemLanguage().lowercase().startsWith("cs")
+
+    fun pick(cs: String, en: String): String = if (czech) cs else en
+
+    val addStop: String get() = pick("Přidat zastávku", "Add stop")
+    val addingStop: String get() = pick("Přidávám zastávku…", "Adding stop…")
+    val close: String get() = pick("Zavřít", "Close")
+    val stopQuestion: String get() = pick("Přidat jako zastávku na trase?", "Add this place as a stop on your route?")
+    val droppedPin: String get() = pick("Vybraný bod", "Dropped pin")
+    val couldNotAddStop: String get() = pick("Zastávku se nepodařilo přidat. Trasa zůstala beze změny.",
+        "Couldn't add the stop. Your route is unchanged.")
+    val routeChanged: String get() = pick("Trasa se mezitím změnila. Zkuste zastávku přidat znovu.",
+        "The route changed. Add the stop again.")
+    val continueStraight: String get() = pick("Pokračujte rovně", "Continue straight")
+    val then: String get() = pick("Poté", "Then")
+    fun after(distance: String): String = pick("za $distance", "after $distance")
+
+    val lastKnownTitle: String get() = pick("Poslední známá poloha", "Last known location")
+    fun lastKnownDetail(waiting: Boolean): String {
+        val base = pick("Používám poslední známou polohu, ne živý fix. Klepněte na Lokalizovat pro nový.",
+            "Using your last known fix, not a live position. Tap Locate for a fresh one.")
+        return if (waiting) "$base ${pick("Hledám novější fix.", "Still looking for a fresh one.")}" else base
+    }
+    val uncertainTitle: String get() = pick("Poloha je nejistá", "Location is uncertain")
+    fun uncertainDetail(accuracyMeters: Int, waiting: Boolean): String {
+        val base = pick(
+            "Přesnost GPS je přibližně $accuracyMeters m. Mapa zůstává na posledním zobrazení, dokud nepřijde spolehlivější fix.",
+            "GPS accuracy is about $accuracyMeters m. The map stays at its current view until a reliable fix arrives.",
+        )
+        return if (waiting) "$base ${pick("Hledám novější fix.", "Still looking for a fresh one.")}" else base
+    }
+    val waitingTitle: String get() = pick("Čekám na polohu", "Waiting for your location")
+    val waitingDetail: String get() = pick("Mapa zatím nezobrazuje vaši polohu.", "The map isn't showing your position yet.")
+    val preciseOffTitle: String get() = pick("Přesná poloha je vypnutá", "Precise location is off")
+    val preciseOffDetail: String get() = pick("Povolte přesnou polohu pro Kite v Nastavení.",
+        "Allow precise location for Kite in Settings to improve your position.")
+    val offTitle: String get() = pick("Poloha je vypnutá", "Location is off")
+    val offDetail: String get() = pick("Kite ji potřebuje, aby ukázal, kde jste, a vedl vás.",
+        "Kite needs it to show where you are and to guide you.")
+    val turnOn: String get() = pick("Zapnout", "Turn on")
+    val settings: String get() = pick("Nastavení", "Settings")
+    val locate: String get() = pick("Lokalizovat", "Locate")
+    val noGpsEstimated: String get() = pick("Bez GPS · odhad", "No GPS · estimated")
+    val gpsSignalLost: String get() = pick("Signál GPS ztracen", "GPS signal lost")
+    fun lastKnownNav(waiting: Boolean): String = if (waiting) {
+        pick("Poslední známá poloha · hledám nový fix…", "Last known location · finding a fresh fix…")
+    } else {
+        pick("Poslední známá poloha", "Last known location")
+    }
+    fun uncertainNav(accuracyMeters: Int, waiting: Boolean): String {
+        val base = pick("Poloha je nejistá · přesnost $accuracyMeters m", "Location is uncertain · accuracy $accuracyMeters m")
+        return if (waiting) "$base · ${pick("hledám nový fix…", "finding a fresh fix…")}" else base
+    }
+    val navWaiting: String get() = pick("Čekám na nový fix GPS…", "Waiting for a fresh GPS fix…")
+}

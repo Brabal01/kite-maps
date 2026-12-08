@@ -98,6 +98,7 @@ private suspend fun runDiagnostics(model: AppModel, includeMap: Boolean, progres
         "Phone: ${Phone.deviceName}",
         "Location allowed: ${LocationService.authorized}, precise: ${!model.location.reducedAccuracy}",
         "GPS accuracy now: ${model.location.last?.let { "${it.accuracy.toInt()} m" } ?: "no fix"}",
+        "GPS last rejection: ${model.location.lastRejection?.name ?: "none"}",
         "Road alerts: ${s.wazeOn}, on map: ${s.wazeOnMap}, heat map: ${s.wazeHeatmap}, no Google: ${s.noGoogle}",
         "Speed cameras: ${s.speedCameras}, plate cameras: ${s.plateCameras}, surveillance: ${s.surveillanceCameras}",
         "Live cameras: ${s.liveCams} (road ${s.liveRoadCams}, webcams ${s.liveWebcams}, route ${s.liveCamsOnRoute}), list: ${LiveCamStore.status ?: "not loaded"}",

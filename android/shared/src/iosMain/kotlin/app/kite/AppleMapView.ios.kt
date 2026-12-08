@@ -295,10 +295,13 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             }
 
             override fun onMapLongPressed(lat: Double, lng: Double) {
-                if (model.nav != null || model.directions != null) return
+                // During a real drive the first valid long press opens the explicit stop context.
+                // A route preview (no active navigator) keeps the baseline behaviour: no pin there.
+                if (model.nav == null && model.directions != null) return
                 if (!pressGate.longPress(LatLng(lat, lng), elapsedRealtime())) return
                 haptic(long = true)
-                model.dropPin(LatLng(lat, lng))
+                if (model.nav != null) model.openNavPlaceAt(LatLng(lat, lng))
+                else model.dropPin(LatLng(lat, lng))
             }
 
             override fun onApplePlaceSelected(
@@ -311,7 +314,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 phone: String?,
                 website: String?,
             ) {
-                if (model.nav != null || model.directions != null) return
+                if (model.nav == null && model.directions != null) return
                 if (name.isBlank() || !lat.isFinite() || !lng.isFinite()) return
                 val point = LatLng(lat, lng)
                 val place = Place(
@@ -326,7 +329,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                     distanceMeters = model.userLatLng?.distanceTo(point),
                 )
                 haptic()
-                model.select(place)
+                if (model.nav != null) model.openNavPlace(place) else model.select(place)
             }
 
             override fun onMeasurePoints(aLat: Double, aLng: Double, bLat: Double, bLng: Double) {

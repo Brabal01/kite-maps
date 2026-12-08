@@ -30,6 +30,9 @@ class FasterOffer(
 /** A lower speed limit coming up: what it is, and how far. */
 data class LimitDrop(val kmh: Double, val meters: Double)
 
+/** Why an explicit Add stop did not change the route. */
+enum class StopAddError { ROUTE_CHANGED, ROUTING_FAILED }
+
 /** How long the alternative card stays before it expires without changing the route. */
 const val FASTER_WAIT_MS = 20_000L
 
@@ -92,9 +95,16 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** The camera follows the user until they pan the map. */
     var following by mutableStateOf(true)
     var speedMps by mutableStateOf(0.0); private set
+    /** The newest fix accepted into this route session; [progress] is its snapped route state. */
     var lastFix by mutableStateOf<Fix?>(null); private set
     /** No GPS fix for a while (a tunnel, a car park): the screen says so instead of looking live. */
     var gpsLost by mutableStateOf(false); private set
+    /** A stop is being added; the current route/voice/progress stay untouched until it succeeds. */
+    var stopAdding by mutableStateOf(false); private set
+    var stopError by mutableStateOf<StopAddError?>(null); private set
+    /** Called only after a stop request succeeded and [route] was replaced transactionally. */
+    var onStopAdded: (() -> Unit)? = null
+    private var stopRequest = 0
     /**
      * GPS has gone (a tunnel) and Kite is carrying on along the route at the speed the car went in,
      * like Waze and Google do, so the arrow, the distance and the voice don't freeze.
@@ -300,6 +310,17 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             return route.maneuvers[i]
         }
 
+    /**
+     * A provider straight-ahead lane point before the next spoken turn. The standard banner owns
+     * the next turn; this is the "Continue straight" approach the driver reaches first.
+     */
+    val laneAhead: LaneAhead?
+        get() {
+            val p = progress ?: return null
+            if (arrived || p.offRoute) return null
+            return LaneGuidance.resolve(route.maneuvers, p.alongMeters, p.nextIndex, route.mode)
+        }
+
     /** The road being driven now, for the name under the arrow. */
     val currentRoad: String?
         get() {
@@ -329,8 +350,12 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             if (i >= route.maneuvers.size) return null
             val j = (i + 1 until route.maneuvers.size).firstOrNull { !route.maneuvers[it].silent } ?: return null
             val a = route.maneuvers[i]; val b = route.maneuvers[j]
-            if (b.leavesRoundabout) return null
-            return if (b.alongMeters - a.alongMeters < 300) b else null
+            if (b.leavesRoundabout || b.type == ManeuverType.ARRIVE) return null
+            val gap = b.alongMeters - a.alongMeters
+            // A straight-through approach with provider lanes keeps the real turn visible in "Then",
+            // even when it is farther than the old 300 m two-turns-close rule.
+            val straightWithLanes = a.type == ManeuverType.STRAIGHT && a.usableLanes.isNotEmpty()
+            return if (gap < 300 || (straightWithLanes && gap < 1_500)) b else null
         }
 
     /** How far after the next turn the "Then" one comes, for "Then ↰ after 40 yds". */
@@ -416,11 +441,71 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
     }
 
-    /** A stop picked on the way (search along the route): go there first, then on. */
+    /**
+     * Add a stop during navigation. The current route, voice state and progress are untouched until
+     * the provider returns a usable new route. Existing stops keep their order behind the new one.
+     * A newer request, an ended drive or any route change invalidates this answer.
+     */
     fun addStop(p: Place) {
-        stops = listOf(p) + stops
-        speak("Adding a stop at ${p.name}.")
-        lastFix?.let { reroute(it, quiet = true, adding = p) }
+        if (stopped) return
+        // A stop must be routed from the real current position, not a two-minute-old cache.
+        val originFix = lastFix?.takeIf { it.ageMs <= 15_000 }
+        val from = originFix?.coord ?: progress?.snapped ?: route.polyline.firstOrNull() ?: return
+        val proposed = listOf(p) + stops
+        val startStops = stops
+        stopRequest++
+        val req = stopRequest
+        val startGeneration = routeGeneration
+        stopAdding = true
+        stopError = null
+        val mode = route.mode
+        val course = originFix?.let { if (mode == TravelMode.DRIVE) heading(it) else null }
+        val avoid = if (mode == TravelMode.DRIVE) this.avoid else emptyList()
+        scope.launch {
+            var r = runCatching {
+                Directions.routes(
+                    from, destination.location, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    proposed.map { it.location }, course, router = AppSettings.routeProvider,
+                )
+            }.getOrNull()
+            val first = r?.routes?.firstOrNull()
+            if (avoid.isNotEmpty() && first != null && Directions.touches(first.polyline, avoid) && req == stopRequest) {
+                runCatching {
+                    Directions.avoiding(from, destination.location, proposed.map { it.location }, avoid)
+                }.getOrNull()?.let { r = r?.copy(routes = listOf(it)) }
+            }
+            if (stopped || req != stopRequest) return@launch
+            stopAdding = false
+            // A reroute/faster-route adoption happened while this request was in flight. Its route
+            // is newer than the one this stop answer was computed against.
+            if (routeGeneration != startGeneration) {
+                stopError = StopAddError.ROUTE_CHANGED
+                return@launch
+            }
+            // A reached/removed stop or another waypoint edit while the answer was in flight.
+            if (stops != startStops) {
+                stopError = StopAddError.ROUTE_CHANGED
+                return@launch
+            }
+            val fresh = r?.routes?.firstOrNull()
+            if (fresh == null) {
+                stopError = StopAddError.ROUTING_FAILED
+                speak("Couldn't add a stop at ${p.name}. Your route is unchanged.")
+                return@launch
+            }
+            stops = proposed
+            stopError = null
+            adopt(fresh)
+            onStopAdded?.invoke()
+            speak("Added a stop at ${p.name}. Continuing to ${stops.drop(1).firstOrNull()?.name ?: destination.name}.")
+        }
+    }
+
+    /** Dismissing the stop panel invalidates an in-flight add without touching the active route. */
+    fun cancelStopAdd() {
+        stopRequest++
+        stopAdding = false
+        stopError = null
     }
 
     private fun checkStops(p: RouteTracker.Progress) {
@@ -1046,7 +1131,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         recentFixes.removeAll { loc.timeMillis - it.timeMillis > 20_000 }
     }
 
-    private fun reroute(loc: Fix, quiet: Boolean = false, adding: Place? = null) {
+    private fun reroute(loc: Fix, quiet: Boolean = false) {
         if (this.quiet) return
         klog("KiteTrace", "reroute from ${loc.lat},${loc.lng}")
         rerouting = true
@@ -1084,13 +1169,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             if (arrived) return@launch
             val fresh = r?.routes?.firstOrNull()
             if (fresh == null) {
-                // The stop just added couldn't be routed to: say so, and don't keep it as if it were on the way.
-                val i = if (adding != null) stops.indexOfFirst { it.id == adding.id } else -1
-                if (adding != null && i >= 0) {
-                    // Only the one just added (at the front), not the same place planned earlier.
-                    stops = stops.toMutableList().also { it.removeAt(i) }
-                    speak("Couldn't add a stop at ${adding.name}. Carrying on to ${stops.firstOrNull()?.name ?: destination.name}.")
-                }
+                // Keep the active route, progress and voice untouched; the next fix may try again.
                 return@launch
             }
             toldNoSignal = false

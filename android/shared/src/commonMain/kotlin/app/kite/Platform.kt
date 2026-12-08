@@ -29,6 +29,9 @@ expect fun klog(tag: String, message: String)
 /** The phone's country, like "GB". */
 expect fun systemCountry(): String
 
+/** The phone's preferred language code, like "cs" or "en". */
+expect fun systemLanguage(): String
+
 /** Which phone this is. */
 expect val isIos: Boolean
 

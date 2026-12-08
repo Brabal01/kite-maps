@@ -306,7 +306,7 @@ fun BrowseOverlay(model: AppModel) {
                 kotlinx.coroutines.delay(if (n.startsWith("Saved") || n.startsWith("Parking spot saved")) 5_000 else 10_000)
                 if (model.notice == n && !n.startsWith("No internet")) model.notice = null
             }
-            if (!focused) StatusCards(offlineShown = n != null && n.startsWith("No internet")) { model.centerOnUser() }
+            if (!focused) StatusCards(model, offlineShown = n != null && n.startsWith("No internet")) { model.centerOnUser() }
             val trip = model.resumeOffer
             if (idle && trip != null) ResumeCard(trip, onGo = { model.resumeTrip() }, onClose = { model.dismissResume() })
         }

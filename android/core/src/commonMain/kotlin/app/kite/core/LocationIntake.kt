@@ -19,6 +19,10 @@ class LocationIntake<T>(
     var last: T? = null
         private set
 
+    /** Why the most recent candidate was rejected; cleared by an accepted sample. */
+    var lastRejection: GpsRejectReason? = null
+        private set
+
     /**
      * Cold start: the phone may already have a cached fix before the first delegate callback.
      * It is accepted only when it is the first sample, fresh enough, valid and plausible.
@@ -28,8 +32,15 @@ class LocationIntake<T>(
         if (cached == null || last != null) return null
         val s = sampleOf(cached)
         val age = nowElapsedMs() - s.elapsedMs
-        if (age !in 0..maxAgeMs) return null
-        if (!GpsFilter.accept(null, s, fromGps = false)) return null
+        if (age !in 0..maxAgeMs) {
+            lastRejection = GpsRejectReason.TOO_OLD
+            return null
+        }
+        GpsFilter.rejection(null, s, fromGps = false)?.let {
+            lastRejection = it
+            return null
+        }
+        lastRejection = null
         last = cached
         return cached
     }
@@ -37,18 +48,27 @@ class LocationIntake<T>(
     /** A live fix. Returns the accepted sample once, or null when the filter rejects it. */
     fun offer(f: T, fromGps: Boolean): T? {
         val prev = last?.let(sampleOf)
-        if (!GpsFilter.accept(prev, sampleOf(f), fromGps)) return null
+        val reason = GpsFilter.rejection(prev, sampleOf(f), fromGps)
+        lastRejection = reason
+        if (reason != null) return null
         last = f
         return f
+    }
+
+    /** A sample rejected before it reached the filter (for example, older than the session window). */
+    fun rejected(reason: GpsRejectReason) {
+        lastRejection = reason
     }
 
     /** GPS stopped (Kite went to the background or a drive ended): the old position is not "here". */
     fun clear() {
         last = null
+        lastRejection = null
     }
 
     /** A test drive injected a known position: keep the acceptance chain consistent afterwards. */
     fun adopt(f: T) {
         last = f
+        lastRejection = null
     }
 }

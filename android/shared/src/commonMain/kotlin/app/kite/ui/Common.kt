@@ -370,7 +370,7 @@ fun NoticeBanner(text: String, dismiss: () -> Unit) {
 
 /** Why the map can't do its job right now: location turned off, or no internet. */
 @Composable
-fun StatusCards(offlineShown: Boolean = false, onLocate: () -> Unit = {}) {
+fun StatusCards(model: AppModel, offlineShown: Boolean = false, onLocate: () -> Unit = {}) {
     val loc = LocationService
     val fix = loc.last
     var now by remember { mutableLongStateOf(elapsedRealtime()) }
@@ -382,19 +382,35 @@ fun StatusCards(offlineShown: Boolean = false, onLocate: () -> Unit = {}) {
         }
     }
     val age = fix?.let { now - it.elapsedMs }
+    // One decisive state: permission/precision first, then stale, then coarse, then an armed wait.
+    val gps = GpsStatusRules.resolve(
+        authorized = loc.authorized,
+        denied = loc.denied || DemoScript.step == "locationoff",
+        systemOff = loc.systemOff,
+        reducedAccuracy = loc.reducedAccuracy,
+        hasFix = fix != null,
+        ageMs = age,
+        accuracyMeters = fix?.accuracy,
+        waitingForFreshFix = model.recenterPending,
+    )
     when {
-        loc.denied || DemoScript.step == "locationoff" -> StatusCard(Icons.Filled.LocationOff, Vela.closed, "Location is off",
-            "Kite needs it to show where you are and to guide you.", "Turn on") { LocationService.openSettings() }
-        loc.authorized && loc.systemOff -> StatusCard(Icons.Filled.LocationOff, Vela.closed, "Location is off",
-            "Turn on Location on this phone to see where you are and get directions.", "Turn on") {
+        gps.kind == GpsStatusKind.OFF -> StatusCard(Icons.Filled.LocationOff, Vela.closed, NavText.offTitle,
+            NavText.offDetail, NavText.turnOn) { LocationService.openSettings() }
+        gps.kind == GpsStatusKind.SYSTEM_OFF -> StatusCard(Icons.Filled.LocationOff, Vela.closed,
+            NavText.pick("Poloha je vypnutá", "Location is off"),
+            NavText.pick("Zapněte polohu v telefonu, abyste viděli, kde jste, a mohli plánovat.",
+                "Turn on Location on this phone to see where you are and get directions."), NavText.turnOn) {
             Phone.openLocationSettings()
         }
-        loc.authorized && loc.reducedAccuracy -> StatusCard(Icons.Filled.MyLocation, Color(0xFFF59E0B), "Precise location is off",
-            "Allow precise location for Kite in Settings to improve your position.", "Settings") { LocationService.openSettings() }
-        loc.authorized && fix != null && age != null && age > 30_000L -> StatusCard(Icons.Filled.History, Color(0xFFF59E0B),
-            "Last known location", "Showing your last GPS fix. Tap Locate for a fresh one.", "Locate") { onLocate() }
-        loc.authorized && fix != null && fix.accuracy > 200 -> StatusCard(Icons.Filled.MyLocation, Color(0xFFF59E0B), "Location is uncertain",
-            "GPS accuracy is about ${fix.accuracy.toInt()} m. Move outdoors for a better fix.", null) {}
+        gps.kind == GpsStatusKind.PRECISE_OFF -> StatusCard(Icons.Filled.MyLocation, Color(0xFFF59E0B),
+            NavText.preciseOffTitle, NavText.preciseOffDetail, NavText.settings) { LocationService.openSettings() }
+        gps.kind == GpsStatusKind.LAST_KNOWN -> StatusCard(Icons.Filled.History, Color(0xFFF59E0B),
+            NavText.lastKnownTitle, NavText.lastKnownDetail(gps.waitingForFreshFix), NavText.locate) { onLocate() }
+        gps.kind == GpsStatusKind.UNCERTAIN -> StatusCard(Icons.Filled.MyLocation, Color(0xFFF59E0B),
+            NavText.uncertainTitle, NavText.uncertainDetail(gps.accuracyMeters?.toInt() ?: 0, gps.waitingForFreshFix),
+            NavText.locate) { onLocate() }
+        gps.kind == GpsStatusKind.WAITING -> StatusCard(Icons.Filled.MyLocation, Aurora.accent(LocalDark.current),
+            NavText.waitingTitle, NavText.waitingDetail, null) {}
         !Connectivity.online && !offlineShown -> StatusCard(Icons.Filled.WifiOff, Color(0xFFF59E0B), "No internet connection",
             "Search, routes and live traffic need one. The map you've already seen still works.", null) {}
     }

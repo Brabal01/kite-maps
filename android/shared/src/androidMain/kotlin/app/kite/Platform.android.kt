@@ -46,6 +46,8 @@ actual fun klog(tag: String, message: String) { Log.i(tag, message) }
 
 actual fun systemCountry(): String = Locale.getDefault().country
 
+actual fun systemLanguage(): String = Locale.getDefault().language
+
 actual val isIos: Boolean = false
 
 actual val isDebugBuild: Boolean = runCatching {

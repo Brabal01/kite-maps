@@ -1,0 +1,287 @@
+package app.kite.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Stage B: one consolidated GPS status and provider-only straight-ahead lane guidance. */
+class AuroraStageBGpsAndLaneTests {
+    private val base = LatLng(49.5930, 17.2510)
+
+    private fun lane(vararg indications: String, valid: Boolean = true, active: Boolean = false) =
+        Lane(indications.toList(), valid, active)
+
+    private fun step(
+        type: ManeuverType,
+        along: Double,
+        lanes: List<Lane> = emptyList(),
+        lanesAt: Double? = along,
+        instruction: String = "Continue",
+        silent: Boolean = false,
+    ) = Maneuver(
+        type = type,
+        instruction = instruction,
+        location = Geo.destination(base, 0.0, along),
+        alongMeters = along,
+        distanceMeters = 100.0,
+        lanes = lanes,
+        lanesAt = if (lanes.isEmpty()) null else lanesAt,
+        silent = silent,
+    )
+
+    // --- GPS: photo 7's two banners collapse to one decisive state ---------------------------
+
+    @Test
+    fun aRecentCoarseFixIsOnlyUncertainNotAlsoLastKnownOrWaiting() {
+        val status = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = 4_000L, accuracyMeters = 1_414.0, waitingForFreshFix = true,
+        )
+        assertEquals(GpsStatusKind.UNCERTAIN, status.kind)
+        assertFalse(status.lastKnown, "a recent coarse fix must not be labelled last-known")
+        assertTrue(status.uncertain)
+        assertFalse(status.freshAndPrecise)
+        assertTrue(status.visible)
+    }
+
+    @Test
+    fun aStaleCoarseFixIsOneLastKnownState() {
+        val status = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = 120_000L, accuracyMeters = 1_414.0, waitingForFreshFix = true,
+        )
+        assertEquals(GpsStatusKind.LAST_KNOWN, status.kind)
+        assertTrue(status.lastKnown)
+        assertFalse(status.uncertain, "never both last-known and uncertain")
+    }
+
+    @Test
+    fun noFixOnlyShowsWaitingWhenARequestIsActuallyWaiting() {
+        val idle = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = false, ageMs = null, accuracyMeters = null,
+        )
+        assertEquals(GpsStatusKind.OK, idle.kind, "the default London camera is not a user position")
+        assertFalse(idle.visible)
+
+        val waiting = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = false, ageMs = null, accuracyMeters = null, waitingForFreshFix = true,
+        )
+        assertEquals(GpsStatusKind.WAITING, waiting.kind)
+    }
+
+    @Test
+    fun aFreshPreciseFixEndsWaitingEvenBeforeTheCameraIntentIsConsumed() {
+        val status = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = 900L, accuracyMeters = 8.0, waitingForFreshFix = true,
+        )
+        assertEquals(GpsStatusKind.OK, status.kind)
+        assertFalse(status.visible)
+        assertTrue(status.freshAndPrecise)
+    }
+
+    @Test
+    fun approximatePermissionCanSatisfyAnExplicitRecenterWithoutPretendingItIsPrecise() {
+        val circa = RecenterFix(base.lat, base.lng, ageMs = 2_000L, accuracyMeters = 1_414.0)
+        val intent = RecenterIntent()
+        assertFalse(intent.request(circa, mapReady = true), "precise mode must wait for a better fix")
+        assertTrue(intent.waiting)
+        assertTrue(intent.onFix(circa, allowApproximate = true),
+            "the user explicitly allowed approximate location, so a fresh coarse fix may centre")
+        assertFalse(intent.waiting)
+
+        assertEquals(GpsStatusKind.PRECISE_OFF, GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = true,
+            hasFix = true, ageMs = 2_000L, accuracyMeters = 1_414.0,
+        ).kind, "approximate permission is one clear setting state, not a second GPS banner")
+    }
+
+    @Test
+    fun permissionAndPrecisionStatesWinOverFixText() {
+        assertEquals(GpsStatusKind.OFF, GpsStatusRules.resolve(
+            authorized = false, denied = true, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = 1_000L, accuracyMeters = 5.0,
+        ).kind)
+        assertEquals(GpsStatusKind.SYSTEM_OFF, GpsStatusRules.resolve(
+            authorized = false, denied = false, systemOff = true, reducedAccuracy = false,
+            hasFix = true, ageMs = 1_000L, accuracyMeters = 5.0,
+        ).kind)
+        assertEquals(GpsStatusKind.PRECISE_OFF, GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = true,
+            hasFix = true, ageMs = 1_000L, accuracyMeters = 1_414.0,
+        ).kind)
+    }
+
+    @Test
+    fun rejectionReasonsAreConcreteAndDoNotNeedCoordinatesInTheUi() {
+        val prev = GpsSample(base.lat, base.lng, 8.0, 20_000L)
+        assertEquals(GpsRejectReason.NON_FINITE, GpsFilter.rejection(
+            prev, GpsSample(Double.NaN, base.lng, 8.0, 21_000L), fromGps = true,
+        ))
+        assertEquals(GpsRejectReason.OLDER_THAN_ACCEPTED, GpsFilter.rejection(
+            prev, GpsSample(base.lat, base.lng, 8.0, 10_000L), fromGps = true,
+        ))
+        assertEquals(GpsRejectReason.WORSE_CACHED, GpsFilter.rejection(
+            prev, GpsSample(base.lat + 0.0001, base.lng, 30.0, 21_000L), fromGps = false,
+        ))
+        assertEquals(GpsRejectReason.IMPLAUSIBLE_JUMP, GpsFilter.rejection(
+            prev, GpsSample(base.lat + 0.0040, base.lng, 8.0, 21_000L), fromGps = true,
+        ))
+        assertNull(GpsFilter.rejection(
+            prev, GpsSample(base.lat + 0.0002, base.lng, 8.0, 21_000L), fromGps = true,
+        ))
+    }
+
+    private data class TestFix(val lat: Double, val lng: Double, val accuracy: Double, val elapsed: Long)
+
+    @Test
+    fun theIntakeExposesWhyAColdOrLiveSampleWasRejected() {
+        var now = 500_000L
+        val intake = LocationIntake<TestFix>(
+            sampleOf = { GpsSample(it.lat, it.lng, it.accuracy, it.elapsed) },
+            nowElapsedMs = { now },
+        )
+        assertNull(intake.seedKnown(TestFix(base.lat, base.lng, 8.0, now - 180_000L)))
+        assertEquals(GpsRejectReason.TOO_OLD, intake.lastRejection)
+
+        val accepted = TestFix(base.lat, base.lng, 8.0, now - 1_000L)
+        assertEquals(accepted, intake.seedKnown(accepted))
+        assertNull(intake.lastRejection)
+
+        val teleport = TestFix(base.lat + 0.0040, base.lng, 8.0, now)
+        assertNull(intake.offer(teleport, fromGps = true))
+        assertEquals(GpsRejectReason.IMPLAUSIBLE_JUMP, intake.lastRejection)
+        assertEquals(accepted, intake.last, "a rejected sample must not replace the accepted fix")
+
+        val next = TestFix(base.lat + 0.0002, base.lng, 8.0, now + 1_000L)
+        assertEquals(next, intake.offer(next, fromGps = true))
+        assertNull(intake.lastRejection)
+    }
+
+    // --- Lane guidance: provider straight lanes before the next spoken turn ------------------
+
+    @Test
+    fun aStraightLanePointBeforeTheNextTurnBecomesContinueStraight() {
+        val straightLanes = listOf(
+            lane("left", "straight", valid = true),
+            lane("straight", valid = true, active = true),
+            lane("right", valid = true),
+        )
+        val maneuvers = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 120.0, straightLanes),
+            step(ManeuverType.TURN_RIGHT, 600.0, instruction = "Turn right onto Main Street"),
+        )
+        val ahead = LaneGuidance.resolve(maneuvers, traveledMeters = 20.0, nextSpokenIndex = 2, mode = TravelMode.DRIVE)
+        assertNotNull(ahead)
+        assertEquals(1, ahead.laneIndex)
+        assertEquals(100.0, ahead.distanceMeters, 0.001)
+        assertEquals(straightLanes, ahead.lanes, "provider lane order and flags must be exact")
+        assertEquals(ManeuverType.TURN_RIGHT, ahead.thenManeuver?.type)
+        assertEquals(480.0, ahead.thenGapMeters ?: -1.0, 0.001)
+    }
+
+    @Test
+    fun missingOrMismatchedProviderLanesNeverProduceAGuess() {
+        val noLanes = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 120.0),
+            step(ManeuverType.TURN_RIGHT, 600.0),
+        )
+        assertNull(LaneGuidance.resolve(noLanes, 20.0, 2, TravelMode.DRIVE))
+
+        val mismatched = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 120.0, listOf(lane("straight")), lanesAt = 500.0),
+            step(ManeuverType.TURN_RIGHT, 900.0),
+        )
+        assertNull(LaneGuidance.resolve(mismatched, 20.0, 2, TravelMode.DRIVE),
+            "lanesAt more than 40 m from the maneuver are not its approach")
+    }
+
+    @Test
+    fun theCurrentStraightWithLanesBecomesContinueStraightAndShowsTheFollowingTurn() {
+        val maneuvers = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 120.0, listOf(lane("straight", active = true))),
+            step(ManeuverType.TURN_RIGHT, 600.0, instruction = "Turn right onto Main Street"),
+        )
+        val ahead = LaneGuidance.resolve(maneuvers, 20.0, nextSpokenIndex = 1, mode = TravelMode.DRIVE)
+        assertNotNull(ahead, "the current straight lane approach must own the explicit Continue straight card")
+        assertEquals(1, ahead.laneIndex)
+        assertEquals(100.0, ahead.distanceMeters, 0.001)
+        assertEquals(ManeuverType.TURN_RIGHT, ahead.thenManeuver?.type)
+        assertEquals(480.0, ahead.thenGapMeters ?: -1.0, 0.001)
+    }
+
+    @Test
+    fun afterPassingTheLanePointTheStandardBannerReturns() {
+        val maneuvers = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 120.0, listOf(lane("straight"))),
+            step(ManeuverType.TURN_RIGHT, 600.0),
+        )
+        assertNotNull(LaneGuidance.resolve(maneuvers, 20.0, 2, TravelMode.DRIVE))
+        assertNull(LaneGuidance.resolve(maneuvers, 125.0, 2, TravelMode.DRIVE),
+            "the lane point is behind the vehicle, so ordinary guidance owns the banner")
+    }
+
+    @Test
+    fun walkingAndRoundaboutsNeverUseDrivingLaneCards() {
+        val maneuvers = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 120.0, listOf(lane("straight"))),
+            step(ManeuverType.ROUNDABOUT, 600.0),
+        )
+        assertNull(LaneGuidance.resolve(maneuvers, 20.0, 2, TravelMode.WALK))
+        assertNull(LaneGuidance.resolve(maneuvers, 20.0, 2, TravelMode.BIKE))
+
+        val roundaboutOnly = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.ROUNDABOUT, 120.0, listOf(lane("left", "straight"))),
+            step(ManeuverType.TURN_RIGHT, 600.0),
+        )
+        assertNull(LaneGuidance.resolve(roundaboutOnly, 20.0, 2, TravelMode.DRIVE),
+            "a genuine roundabout keeps its own banner")
+    }
+
+    @Test
+    fun aSelfCrossingRouteChoosesTheForwardLanePointNotTheGeometryAcrossIt() {
+        // Two straight approaches at different kilometrages; the first one ahead is chosen in route
+        // order even if the polyline crosses itself geographically.
+        val first = listOf(lane("straight", active = true))
+        val second = listOf(lane("straight"))
+        val maneuvers = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 400.0, first),
+            step(ManeuverType.STRAIGHT, 800.0, second),
+            step(ManeuverType.TURN_LEFT, 1_200.0),
+        )
+        val ahead = LaneGuidance.resolve(maneuvers, traveledMeters = 350.0, nextSpokenIndex = 3, mode = TravelMode.DRIVE)
+        assertNotNull(ahead)
+        assertEquals(400.0, ahead.lanePointMeters, 0.001)
+        assertEquals(first, ahead.lanes)
+    }
+
+    @Test
+    fun aLanePointBeyondTheHeadsUpWindowOrBehindANearerTurnIsIgnored() {
+        val far = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 2_000.0, listOf(lane("straight"))),
+            step(ManeuverType.TURN_RIGHT, 2_500.0),
+        )
+        assertNull(LaneGuidance.resolve(far, 20.0, 2, TravelMode.DRIVE))
+
+        val turnFirst = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 400.0, listOf(lane("straight"))),
+            step(ManeuverType.TURN_RIGHT, 300.0),
+        )
+        assertNull(LaneGuidance.resolve(turnFirst, 20.0, 2, TravelMode.DRIVE))
+    }
+}
