@@ -386,13 +386,16 @@ private fun DrivingSettings() {
     }
     SettingsGroup(
         header = "Route provider",
-        footer = "Automatic tries the documented Valhalla route service first (real turn lanes and roundabout exit counts), " +
-            "then Kite's existing OSRM/Google route. The route card shows which one was used. Valhalla alone never quietly " +
-            "mixes its shape with another provider's steps.",
+        footer = "Automatic keeps the existing Valhalla-first path, then Kite's OSRM/Google route. Apple Maps is an explicit " +
+            "choice: its geometry, steps, distance and duration all come from the same MKDirections result. Unsupported " +
+            "profiles or avoid options show a clear error instead of mixing another provider's data. The route card names the source.",
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingLabel("Plan routes with", Icons.Filled.AltRoute, 0x0055FF)
-            Segmented(RouterChoice.entries.toList(), s.routeProvider, { it.label }) { s.routeProvider = it }
+            SettingLabel("Plan routes with", Icons.Filled.AltRoute, 0x007AFF)
+            val choices = RouterChoice.entries.filter {
+                it != RouterChoice.APPLE || NativeRouteProviders.appleAvailable(TravelMode.DRIVE)
+            }
+            Segmented(choices, s.routeProvider, { it.label }) { s.routeProvider = it }
         }
     }
     SettingsGroup(footer = "With Kite open and no route, the driving view comes up by itself once you're going faster than about 15 mph, " +

@@ -1,0 +1,101 @@
+import Foundation
+import KiteShared
+import MapKit
+
+/**
+ * Public MapKit `MKDirections` bridge for the explicit Apple Maps route provider.
+ *
+ * One `MKRoute` supplies its own polyline, steps, distance and expected travel time. Nothing from
+ * Valhalla/OSRM/Google is mixed in, and an unsupported profile returns a concrete error instead of
+ * silently borrowing another provider.
+ */
+final class AppleDirectionsHost: NSObject, AppleDirectionsBridge {
+    func route(
+        fromLat: Double,
+        fromLng: Double,
+        toLat: Double,
+        toLng: Double,
+        mode: String,
+        alternatives: Bool,
+        completion: @escaping (AppleDirectionsResponse) -> Void
+    ) {
+        let from = CLLocationCoordinate2D(latitude: fromLat, longitude: fromLng)
+        let to = CLLocationCoordinate2D(latitude: toLat, longitude: toLng)
+        guard CLLocationCoordinate2DIsValid(from), CLLocationCoordinate2DIsValid(to) else {
+            completion(AppleDirectionsResponse(routes: [], error: "Apple Maps needs two valid coordinates."))
+            return
+        }
+
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: from))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
+        request.requestsAlternateRoutes = alternatives
+
+        switch mode {
+        case "walk":
+            request.transportType = .walking
+        case "bike":
+            if #available(iOS 26.0, *) {
+                request.transportType = .cycling
+            } else {
+                completion(AppleDirectionsResponse(
+                    routes: [],
+                    error: "Cycling directions need iOS 26 or later. Choose Automatic, Valhalla or OSRM."
+                ))
+                return
+            }
+        case "drive":
+            request.transportType = .automobile
+        case "transit":
+            request.transportType = .transit
+        default:
+            completion(AppleDirectionsResponse(routes: [], error: "Apple Maps doesn't support this travel mode."))
+            return
+        }
+
+        let directions = MKDirections(request: request)
+        directions.calculate { response, error in
+            // MKDirections may complete off the main queue. The Kotlin continuation is resumed on
+            // main so every AppModel/Compose mutation keeps its single thread.
+            DispatchQueue.main.async {
+                guard let response else {
+                    completion(AppleDirectionsResponse(
+                        routes: [],
+                        error: error?.localizedDescription ?? "Apple Maps returned no route."
+                    ))
+                    return
+                }
+                let routes = response.routes.compactMap(Self.convert)
+                completion(AppleDirectionsResponse(
+                    routes: routes,
+                    error: routes.isEmpty ? (error?.localizedDescription ?? "Apple Maps returned no usable route.") : nil
+                ))
+            }
+        }
+    }
+
+    private static func convert(_ route: MKRoute) -> AppleDirectionsRoute? {
+        let pointCount = route.polyline.pointCount
+        guard pointCount >= 2 else { return nil }
+        let points = route.polyline.points()
+        var coords: [LatLng] = []
+        coords.reserveCapacity(pointCount)
+        for i in 0..<pointCount {
+            let coordinate = points[i].coordinate
+            guard CLLocationCoordinate2DIsValid(coordinate) else { continue }
+            coords.append(LatLng(lat: coordinate.latitude, lng: coordinate.longitude))
+        }
+        guard coords.count >= 2 else { return nil }
+
+        let steps = route.steps.map {
+            AppleDirectionsStep(instruction: $0.instructions, distanceMeters: $0.distance)
+        }
+        return AppleDirectionsRoute(
+            name: route.name,
+            distanceMeters: route.distance,
+            seconds: route.expectedTravelTime,
+            polyline: coords,
+            steps: steps
+        )
+    }
+}

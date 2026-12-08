@@ -52,6 +52,11 @@ object NavText {
     val locate: String get() = pick("Lokalizovat", "Locate")
     val noGpsEstimated: String get() = pick("Bez GPS · odhad", "No GPS · estimated")
     val gpsSignalLost: String get() = pick("Signál GPS ztracen", "GPS signal lost")
+    val chooseOnMap: String get() = pick("Vybrat na mapě", "Choose on map")
+    val useAsStart: String get() = pick("Použít jako start", "Use as start")
+    val useAsDestination: String get() = pick("Použít jako cíl", "Use as destination")
+    val cancel: String get() = pick("Zrušit", "Cancel")
+    val pickOnMapHint: String get() = pick("Klepněte nebo posuňte mapu pod špendlík.", "Tap or pan the map under the pin.")
     fun lastKnownNav(waiting: Boolean): String = if (waiting) {
         pick("Poslední známá poloha · hledám nový fix…", "Last known location · finding a fresh fix…")
     } else {

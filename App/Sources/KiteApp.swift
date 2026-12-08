@@ -13,6 +13,7 @@ struct KiteApp: App {
 
     init() {
         AppleMaps.shared.bridge = AppleMapHostBridge()
+        AppleDirections.shared.bridge = AppleDirectionsHost()
         if #available(iOS 16.2, *) { LiveTurns.shared.bridge = LiveTurn() }
     }
 

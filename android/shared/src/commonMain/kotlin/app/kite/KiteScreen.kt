@@ -183,14 +183,15 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 journey != null -> TransitJourneyOverlay(model, journey)
                 nav != null -> NavigationOverlay(model, nav)
                 model.cruise != null -> model.cruise?.let { CruiseOverlay(model, it) }
-                model.directions != null -> DirectionsOverlay(model)
-                else -> when (model.tab) {
+                model.directions != null && model.endpointPick == null -> DirectionsOverlay(model)
+                model.directions == null -> when (model.tab) {
                     AppTab.MAP -> BrowseOverlay(model)
                     AppTab.SAVED -> SavedPage(model)
                     AppTab.SETTINGS -> SettingsPage(model)
                 }
             }
         }
+        if (model.endpointPick != null) EndpointMapPickerOverlay(model)
         val info = model.wazeInfo
         if (info != null) {
             WazeInfoToast(model, info, aboveTripBar = nav != null)
@@ -222,7 +223,8 @@ fun KiteScreen(model: AppModel = Kite.model) {
         transitNote = model.kiteMap?.transitVehicleNote,
     ) { model.showLayers = false }
     if (model.addingStop) StopPicker(model)
-    if (model.pickingOrigin) StopPicker(model, origin = true)
+    if (model.pickingOrigin) StopPicker(model, EndpointPickTarget.ORIGIN)
+    if (model.pickingDestination) StopPicker(model, EndpointPickTarget.DESTINATION)
     model.picking?.let { PlacePicker(model, it) }
     model.streetView?.let { sv -> StreetViewScreen(sv) { model.streetView = null } }
     if (!s.welcomed || s.needsWazeChoice) {

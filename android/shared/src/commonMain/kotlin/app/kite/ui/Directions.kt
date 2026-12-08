@@ -214,7 +214,7 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
         }
         Column(Modifier.weight(1f)) {
-            if (state.reversed) Endpoint(Icons.Outlined.Circle, Vela.tealLight, state.destination.name) else OriginRow(model, state)
+            if (state.reversed) DestinationRow(model, state, "From ${state.destination.name}") else OriginRow(model, state)
             state.stops.forEachIndexed { i, stop ->
                 HorizontalDivider(Modifier.padding(start = 30.dp))
                 Row(Modifier.height(52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -227,7 +227,8 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
                 }
             }
             HorizontalDivider(Modifier.padding(start = 30.dp))
-            if (state.reversed) OriginRow(model, state) else Endpoint(Icons.Filled.Place, Aurora.pinPink, state.destination.name)
+            if (state.reversed) DestinationRow(model, state, "Your location")
+            else DestinationRow(model, state, state.destination.name)
             if (!state.transit && state.stops.size < 8) {
                 HorizontalDivider(Modifier.padding(start = 30.dp))
                 Row(Modifier.fillMaxWidth().height(44.dp).tap { model.addingStop = true }, verticalAlignment = Alignment.CenterVertically,
@@ -251,24 +252,38 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
 @Composable
 private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
     val dark = LocalDark.current
-    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 60.dp).glass(RoundedCornerShape(30.dp))
+    val fromValue = when {
+        state.reversed -> state.destination.name
+        state.origin != null -> state.origin.name
+        else -> "Your location"
+    }
+    val toValue = if (state.reversed) "Your location" else state.destination.name
+    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 72.dp).glass(RoundedCornerShape(30.dp))
         .padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
         }
-        Column(Modifier.weight(1f).tap { model.pickingOrigin = true }, verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            Text(if (state.reversed) "From ${state.destination.name}" else "From your location", fontSize = 14.sp,
-                fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (state.reversed) "Your location" else state.destination.name, fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
-                color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (!state.transit) {
-            Box(Modifier.size(48.dp).clip(CircleShape).tap { model.addingStop = true }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Add, "Add stop", tint = Vela.accentText(dark), modifier = Modifier.size(26.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.fillMaxWidth().tap {
+                if (state.reversed) model.pickingDestination = true else model.pickingOrigin = true
+            }, verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                Text("From", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = secondaryText)
+                Text(fromValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Column(Modifier.fillMaxWidth().tap { model.pickingDestination = true }, verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                Text("To", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = secondaryText)
+                Text(toValue, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Box(Modifier.size(48.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.reverseDirections() }, contentAlignment = Alignment.Center) {
+        if (!state.transit) {
+            Box(Modifier.size(44.dp).clip(CircleShape).tap { model.addingStop = true }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Add, "Add stop", tint = Vela.accentText(dark), modifier = Modifier.size(24.dp))
+            }
+        }
+        Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.reverseDirections() }, contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.SwapVert, "Swap start and end", tint = primaryText, modifier = Modifier.size(24.dp))
         }
     }
@@ -289,6 +304,15 @@ private fun OriginRow(model: AppModel, state: DirectionsState) {
             Icon(Icons.Filled.Close, "Start from your location", tint = secondaryText,
                 modifier = Modifier.size(20.dp).clip(CircleShape).tap { model.setOrigin(null) })
         }
+    }
+}
+
+@Composable
+private fun DestinationRow(model: AppModel, state: DirectionsState, label: String) {
+    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(Icons.Filled.Place, null, tint = Aurora.pinPink, modifier = Modifier.size(18.dp))
+        Text(label, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).tap { model.pickingDestination = true })
     }
 }
 
@@ -333,14 +357,6 @@ fun avoidNames(list: List<String>): String {
     return if (seen.size <= 2) seen.joinToString(" and ") else "${seen[0]} and ${seen.size - 1} more"
 }
 
-@Composable
-private fun Endpoint(icon: ImageVector, color: Color, text: String) {
-    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
-        Text(text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
 fun delayColor(r: Route, dark: Boolean): Color = when (r.delayLevel) {
     2 -> if (dark) Vela.closedDark else Vela.closed
     1 -> Color(0xFFE37400)
@@ -349,6 +365,7 @@ fun delayColor(r: Route, dark: Boolean): Color = when (r.delayLevel) {
 
 /** The route's actual provider, so a fallback is visible instead of silently changing data. */
 fun routeSourceLabel(r: Route): String = when (r.source) {
+    "apple" -> "Apple Maps"
     "valhalla" -> "Valhalla"
     "google" -> "Google"
     "osm" -> "OSRM"
@@ -557,7 +574,7 @@ fun TripHeader(model: AppModel) {
                 }
             }
             ClosingLine(d)
-            if (!d.previewOnly) GoButton(model) else PreviewLine(d)
+            if (!d.previewOnly) GoButton(model) else PreviewLine(model, d)
         }
         return
     }
@@ -626,17 +643,26 @@ fun TripHeader(model: AppModel) {
             if (!d.transit) RouteOptionsButton(model)
         }
         ClosingLine(d)
-        if (!d.transit && !d.previewOnly && d.route != null) GoButton(model) else if (d.route != null) PreviewLine(d)
+        if (!d.transit && !d.previewOnly && d.route != null) GoButton(model) else if (d.route != null) PreviewLine(model, d)
     }
 }
 
 /** Instead of Go when the trip doesn't start where you are. */
 @Composable
-private fun PreviewLine(d: DirectionsState) {
+private fun PreviewLine(model: AppModel, d: DirectionsState) {
     if (d.origin == null || d.transit) return
+    val dark = LocalDark.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Filled.Visibility, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-        Text("Just a preview: to drive it, start from your location", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
+        Text("Preview plan. Keep it, or navigate from where you are.", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            color = secondaryText, modifier = Modifier.weight(1f))
+        Box(
+            Modifier.height(38.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.navigateFromCurrentLocation() }
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Navigate from here", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+        }
     }
 }
 
@@ -644,6 +670,48 @@ fun modeIcon(m: TravelMode): ImageVector = when (m) {
     TravelMode.DRIVE -> Icons.Filled.DirectionsCar
     TravelMode.BIKE -> Icons.AutoMirrored.Filled.DirectionsBike
     TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
+}
+
+/** Map-first endpoint picker: a fixed centre pin, explicit use, or cancel with no change. */
+@Composable
+fun EndpointMapPickerOverlay(model: AppModel) {
+    val target = model.endpointPick ?: return
+    val dark = LocalDark.current
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.align(Alignment.Center).offset(y = (-28).dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Filled.Place, null, tint = Aurora.pinPink, modifier = Modifier.size(48.dp))
+            Box(Modifier.width(2.dp).height(12.dp).background(Aurora.pinPink.copy(alpha = 0.7f)))
+        }
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(16.dp)
+                .glass(RoundedCornerShape(24.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                if (target == EndpointPickTarget.ORIGIN) NavText.pick("Vyberte start", "Choose the start")
+                else NavText.pick("Vyberte cíl", "Choose the destination"),
+                fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+            )
+            Text(NavText.pickOnMapHint, fontSize = 14.sp, color = Vela.muted(dark))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.height(48.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.cancelEndpointPick() }
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(NavText.cancel, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText) }
+                Box(
+                    Modifier.weight(1f).height(48.dp).clip(CircleShape).background(Aurora.ctaGradient)
+                        .tap { model.confirmEndpointPick() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (target == EndpointPickTarget.ORIGIN) NavText.useAsStart else NavText.useAsDestination,
+                        fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1433,16 +1501,22 @@ fun ArrivalRows(model: AppModel, state: DirectionsState) {
     }
 }
 
-/** Search for a place to stop at on the way. Home, work and saved places are one tap. */
+/** Search for a place to stop at on the way, or choose either trip endpoint. */
 @Composable
-fun StopPicker(model: AppModel, origin: Boolean = false) {
+fun StopPicker(model: AppModel, target: EndpointPickTarget? = null) {
     val s = AppSettings
     var query by remember { mutableStateOf("") }
     var found by remember { mutableStateOf<List<Place>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    fun close() { if (origin) model.pickingOrigin = false else model.addingStop = false }
+    fun close() {
+        when (target) {
+            EndpointPickTarget.ORIGIN -> model.pickingOrigin = false
+            EndpointPickTarget.DESTINATION -> model.pickingDestination = false
+            null -> model.addingStop = false
+        }
+    }
     fun run() {
         val q = query.trim()
         if (q.isEmpty()) return
@@ -1467,10 +1541,47 @@ fun StopPicker(model: AppModel, origin: Boolean = false) {
         kotlinx.coroutines.delay(450)
         run()
     }
-    PickerPage(if (origin) "Start from" else "Add stop", ::close) {
-        PickerSearchField(query, { query = it }, if (origin) "Search for a place to start from" else "Search for a stop", ::run)
+    val title = when (target) {
+        EndpointPickTarget.ORIGIN -> "Start from"
+        EndpointPickTarget.DESTINATION -> "Destination"
+        null -> "Add stop"
+    }
+    PickerPage(title, ::close) {
+        PickerSearchField(
+            query, { query = it },
+            when (target) {
+                EndpointPickTarget.ORIGIN -> "Search for a place to start from"
+                EndpointPickTarget.DESTINATION -> "Search for a destination"
+                null -> "Search for a stop"
+            },
+            ::run,
+        )
         LazyColumn(Modifier.fillMaxSize()) {
-            fun pick(p: Place) { if (origin) model.setOrigin(p) else model.addStop(p); close() }
+            fun pick(p: Place) {
+                when (target) {
+                    EndpointPickTarget.ORIGIN -> model.setOrigin(p)
+                    EndpointPickTarget.DESTINATION -> model.setDestination(p)
+                    null -> model.addStop(p)
+                }
+                close()
+            }
+            if (target != null) {
+                item {
+                    IconRow(Icons.Filled.MyLocation, "Choose on map",
+                        if (target == EndpointPickTarget.ORIGIN) "Tap or pan, then use as start" else "Tap or pan, then use as destination") {
+                        model.startEndpointPick(target)
+                        close()
+                    }
+                }
+                if (target == EndpointPickTarget.ORIGIN) {
+                    item {
+                        IconRow(Icons.Filled.MyLocation, "My location", "Use the current GPS position when it is ready") {
+                            model.setOrigin(null)
+                            close()
+                        }
+                    }
+                }
+            }
             if (found.isNotEmpty()) {
                 item { SectionTitle("Results") }
                 items(found, key = { it.id }) { p ->
@@ -1491,7 +1602,7 @@ fun StopPicker(model: AppModel, origin: Boolean = false) {
                     IconRow(icon, p.name, p.address, model.userLatLng?.let { Fmt.distance(it.distanceTo(p.location)) }) { pick(p) }
                 }
             }
-            if (found.isEmpty() && !searching && !origin) {
+            if (found.isEmpty() && !searching && target == null) {
                 item { SectionTitle("Along the way") }
                 items(listOf(if (Fmt.yards) "Petrol stations" else "Gas stations", "Coffee", "Restaurants", "EV charging")) { c ->
                     IconRow(Icons.Filled.Search, c) { query = c; run() }

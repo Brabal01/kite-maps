@@ -351,6 +351,17 @@ class KiteMap(private val model: AppModel) {
     private fun line(id: String, src: String, color: Int, width: Float) = LineLayer(id, src).withProperties(
         lineColor(color), lineWidth(width), lineCap(Property.LINE_CAP_ROUND), lineJoin(Property.LINE_JOIN_ROUND))
 
+    /**
+     * One continuous camera-scale curve for every route line, shared with MapKit via [RouteLineScale].
+     * It is an expression, so a zoom change never rebuilds geometry or sends a new style pass.
+     */
+    private fun routeWidth(base: Float): Expression = interpolate(
+        linear(), zoom(),
+        stop(RouteLineScale.MIN_ZOOM.toFloat(), RouteLineScale.width(base.toDouble(), RouteLineScale.MIN_ZOOM).toFloat()),
+        stop(14f, RouteLineScale.width(base.toDouble(), 14.0).toFloat()),
+        stop(RouteLineScale.MAX_ZOOM.toFloat(), RouteLineScale.width(base.toDouble(), RouteLineScale.MAX_ZOOM).toFloat()),
+    )
+
     /** Icons close together join into one bubble up to zoom 13 (a whole town in view); closer in, every icon shows. */
     private fun Style.groupedSource(id: String) {
         if (getSource(id) == null) addSource(GeoJsonSource(id, emptyList(),
@@ -405,15 +416,19 @@ class KiteMap(private val model: AppModel) {
         style.addLayer(CircleLayer("vela-measure-b", "vela-measure").withProperties(
             circleRadius(7f), circleColor(c(0x0EA5E9)), circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(3f)).apply { setFilter(eq(get("end"), literal("b"))) })
 
-        val done = line("vela-route-done", "vela-route-done", c(0x64748B), 10f).withProperties(lineOpacity(0.5f))
-        // Routes you could take instead: grey and thinner, so the picked teal one stands out (Matteo, 2026-11-22).
-        val altEdge = line("vela-route-alt-edge", "vela-route-alt", c(0x334155), 9f).withProperties(lineOpacity(0.9f))
+        val done = line("vela-route-done", "vela-route-done", c(0x64748B), 10f)
+            .withProperties(lineOpacity(0.5f), lineWidth(routeWidth(10f)))
+        // Routes you could take instead: grey and thinner, so the picked blue one stands out.
+        val altEdge = line("vela-route-alt-edge", "vela-route-alt", c(0x334155), 9f)
+            .withProperties(lineOpacity(0.9f), lineWidth(routeWidth(9f)))
         val altFill = line("vela-route-alt", "vela-route-alt", c(0x8391A5), 6f)
-        // Aurora solid blue route line for driving and walking, day and night. #009FF5 is reserved
-        // for the maneuver highlight; the field test showed a cyan gradient where saturated blue
-        // was asked for.
-        val edge = line("vela-route-edge", "vela-route", c(0x002B88), 15f).withProperties(lineOpacity(0f))
-        val fill = line("vela-route-line", "vela-route", c(0x0055FF), 10f)
+            .withProperties(lineWidth(routeWidth(6f)))
+        // Apple Maps-like solid blue route line for driving and walking, day and night. The dark
+        // appearance uses UIColor.systemBlue's dark value; #009FF5 stays reserved for the highlight.
+        val edge = line("vela-route-edge", "vela-route", c(0x002B88), 12f)
+            .withProperties(lineOpacity(0f), lineWidth(routeWidth(12f)))
+        val fill = line("vela-route-line", "vela-route", c(MapLineStyle.activeColor(dark)), 10f)
+            .withProperties(lineWidth(routeWidth(10f)))
         val chevrons = SymbolLayer("vela-route-chevrons", "vela-route").withProperties(
             symbolPlacement(Property.SYMBOL_PLACEMENT_LINE), symbolSpacing(70f), iconImage("route-chevron"),
             iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true),
@@ -433,6 +448,7 @@ class KiteMap(private val model: AppModel) {
         listOf(walk, approx, rideEdge, ride).forEach { insert(it) }
         for ((level, col) in listOf(1 to 0xF59E0BL, 2 to 0xEF4444L, 3 to 0xB91C1CL)) {
             val l = line("vela-route-traffic-$level", "vela-route-traffic", c(col), 10f)
+                .withProperties(lineWidth(routeWidth(10f)))
             l.setFilter(eq(get("level"), literal(level)))
             insert(l)
         }
@@ -718,8 +734,8 @@ class KiteMap(private val model: AppModel) {
         if (styledDriving != driving) {
             MapStyler.drive(style, driving)
             styledDriving = driving
-            style.getLayer("vela-route-line")?.setProperties(lineWidth(if (navigating) 12f else 10f))
-            style.getLayer("vela-route-edge")?.setProperties(lineWidth(if (navigating) 22f else 15f))
+            style.getLayer("vela-route-line")?.setProperties(lineWidth(routeWidth(if (navigating) 12f else 10f)))
+            style.getLayer("vela-route-edge")?.setProperties(lineWidth(routeWidth(12f)))
         }
         for (id in listOf("building", "building-3d")) visible(style, id, !s.satellite && !driving)
         renderResults(style)
@@ -1518,11 +1534,14 @@ class KiteMap(private val model: AppModel) {
         lastRouteKey = key
         // A transit ride keeps its line colour; ordinary routes stay Aurora blue.
         style.getLayer("vela-route-line")?.setProperties(
-            lineColor(c(main?.colorHex ?: 0x0055FF)),
-            lineWidth(if (main?.colorHex != null) 8f else 10f),
+            lineColor(c(main?.colorHex ?: MapLineStyle.activeColor(dark))),
+            lineWidth(routeWidth(if (main?.colorHex != null) 8f else 10f)),
         )
-        // While choosing, the picked route gets a dark edge so it sits clearly on top; driving keeps the plain line.
-        style.getLayer("vela-route-edge")?.setProperties(lineOpacity(if (n == null && alts.isNotEmpty()) 1f else 0f))
+        // The active route keeps a subtle contrast edge; while choosing, the picked route is stronger.
+        style.getLayer("vela-route-edge")?.setProperties(
+            lineOpacity(if (n == null && alts.isNotEmpty()) 0.9f else 0.5f),
+            lineWidth(routeWidth(12f)),
+        )
         val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null
         setShape(style, "vela-route-alt", alts.map { polyline(it.polyline) } +
             if (optional != null && optional.size >= 2) listOf(polyline(optional)) else emptyList())
@@ -1669,6 +1688,10 @@ class KiteMap(private val model: AppModel) {
     fun tapped(at: LatLng) {
         val m = map ?: return
         if (!pressGate.tap(now())) return
+        if (model.endpointPick != null) {
+            model.onEndpointPickMapTap(at)
+            return
+        }
         if (model.completeMeasureWith(at)) return
         scope.launch { tapped(m, at) }
     }

@@ -486,6 +486,37 @@ object Directions {
         useGoogle: Boolean = true, via: List<LatLng> = emptyList(), heading: Double? = null,
         alternatives: Boolean = false, router: RouterChoice = RouterChoice.AUTO,
     ): Result = withContext(Dispatchers.Default) {
+        // Apple Maps is an explicit provider: its geometry, steps, duration and distance all come
+        // from the same MKDirections result. A failure never silently borrows another router.
+        if (router == RouterChoice.APPLE) {
+            val apple = NativeRouteProviders.apple
+            if (apple == null || !apple.supports(mode)) {
+                return@withContext Result(
+                    emptyList(),
+                    "Apple Maps routing isn't available for this trip.",
+                    "Apple Maps doesn't provide this profile on this device. Choose Automatic, Valhalla or OSRM in Settings.",
+                )
+            }
+            if (!apple.supportsAvoid(avoidHighways, avoidTolls)) {
+                return@withContext Result(
+                    emptyList(),
+                    "Apple Maps can't apply these avoid options.",
+                    "Apple Maps routing can't honour avoid-highways or avoid-tolls here. Choose Automatic, Valhalla or OSRM, or turn those options off.",
+                )
+            }
+            val native = try {
+                apple.routes(a, b, mode, via, alternatives, heading)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            return@withContext native ?: Result(
+                emptyList(),
+                "Apple Maps couldn't plan this route.",
+                "Apple Maps returned no usable route. Your active settings and other providers are unchanged.",
+            )
+        }
         // Off the main thread: fitting the open router's steps onto a long route (a drive across the
         // country) is millions of sums, enough to freeze the screen for seconds.
         if (router != RouterChoice.OSRM) {

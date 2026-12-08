@@ -288,6 +288,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
             override fun onMapTapped(lat: Double, lng: Double) {
                 if (!pressGate.tap(elapsedRealtime())) return
+                if (model.endpointPick != null) {
+                    model.onEndpointPickMapTap(LatLng(lat, lng))
+                    return
+                }
                 if (model.nav != null || model.directions != null) return
                 if (model.completeMeasureWith(LatLng(lat, lng))) return
                 if (model.selected != null) model.closePlace()

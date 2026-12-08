@@ -51,8 +51,10 @@ private final class AuroraAnnotation: NSObject, MKAnnotation {
 
 private final class AuroraPolyline: MKPolyline {
     var lineId: String = ""
-    var colorHex: Int64 = 0x0055FF
+    var colorHex: Int64 = 0x007AFF
+    var baseWidth: CGFloat = 6.2
     var lineWidth: CGFloat = 6.2
+    var casingWidth: CGFloat = 8.2
     var lineAlpha: CGFloat = 1.0
     var hasCasing: Bool = false
     var isDashed: Bool = false
@@ -148,9 +150,10 @@ private final class AuroraPolylineRenderer: MKPolylineRenderer {
             super.draw(mapRect, zoomScale: zoomScale, in: context)
             return
         }
-        // MKOverlayRenderer works in map points; dividing by zoomScale gives a constant 1 pt edge
-        // per side at every zoom. The core is drawn once, by super.draw below.
-        let casingWidth = poly.lineWidth + 2.0
+        // MKOverlayRenderer works in map points; dividing by zoomScale gives a constant screen edge.
+        // The casing width follows the same RouteLineScale curve as the core, so one zoom never has
+        // a thicker border on one segment than another.
+        let casingWidth = poly.casingWidth
         // MKOverlayPathRenderer's path can be nil before the first super.draw. Build it explicitly
         // for the casing so a first snapshot / style refresh cannot silently drop the edge.
         if path == nil { createPath() }
@@ -186,6 +189,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var appliedSnapshotGeneration: Int64 = -1
     private var lastOverlayDebug = ""
     private var lastSignalDebug = ""
+    /** Last zoom at which native route widths were recomputed; small jitter never redraws. */
+    private var lastRouteWidthZoom: Double = -1
     /** The one in-flight native map-item lookup; a newer POI tap cancels the older answer. */
     private var mapItemRequest: MKMapItemRequest?
     private var mapItemRequestToken = 0
@@ -539,7 +544,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let poly = AuroraPolyline(coordinates: &coords, count: coords.count)
             poly.lineId = item.id
             poly.colorHex = item.colorHex
-            poly.lineWidth = CGFloat(item.width)
+            poly.baseWidth = CGFloat(item.width)
+            applyRouteWidths(poly, zoom: routeZoom())
             poly.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
             poly.hasCasing = item.casing
             poly.isDashed = item.dashed
@@ -571,6 +577,33 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     /** Owned polylines all live in `.aboveLabels`; membership must be checked in that level. */
     private func isOverlayAttached(_ overlay: MKOverlay) -> Bool {
         mapView.overlays(in: .aboveLabels).contains { ($0 as AnyObject) === overlay }
+    }
+
+    /** The same MapLibre-equivalent zoom the camera math uses, for the shared width curve. */
+    private func routeZoom() -> Double {
+        let center = mapView.camera.centerCoordinate
+        return zoomForDistance(mapView.camera.centerCoordinateDistance, lat: center.latitude)
+    }
+
+    private func applyRouteWidths(_ poly: AuroraPolyline, zoom: Double, renderer: MKOverlayRenderer? = nil) {
+        let base = Double(poly.baseWidth)
+        poly.lineWidth = CGFloat(RouteLineScale.shared.width(base: base, zoom: zoom))
+        poly.casingWidth = CGFloat(RouteLineScale.shared.casingWidth(base: base, extra: 2.0, zoom: zoom))
+        if let r = renderer as? MKPolylineRenderer {
+            r.lineWidth = poly.lineWidth
+            r.setNeedsDisplay()
+        }
+    }
+
+    /** Zoom changes update widths only beyond a meaningful step; geometry is never rebuilt for them. */
+    private func updateRouteWidthsIfNeeded(force: Bool = false) {
+        guard !isDestroyed, !renderedPolylines.isEmpty else { return }
+        let zoom = routeZoom()
+        if !force, lastRouteWidthZoom >= 0, abs(zoom - lastRouteWidthZoom) < 0.08 { return }
+        lastRouteWidthZoom = zoom
+        for poly in renderedPolylines.values {
+            applyRouteWidths(poly, zoom: zoom, renderer: mapView.renderer(for: poly))
+        }
     }
 
     private func isAnnotationAttached(_ annotation: MKAnnotation) -> Bool {
@@ -1156,6 +1189,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+        updateRouteWidthsIfNeeded()
         // The arrow image does not rotate with the map by itself: keep it pointing along the road
         // as the camera heading changes between GPS fixes.
         if let puck = navPuckAnnotation, let v = mapView.view(for: puck) {

@@ -10,7 +10,11 @@ import kotlin.math.min
 
 /** The line roles actually drawn by both renderers. Widths are in MapKit points / MapLibre px. */
 object MapLineStyle {
-    const val ACTIVE_COLOR = 0x0055FFL
+    /** Public iOS UIColor.systemBlue reference: light and dark appearances. */
+    const val ACTIVE_COLOR_LIGHT = 0x007AFFL
+    const val ACTIVE_COLOR_DARK = 0x0A84FFL
+    /** Backwards-compatible default; the contract picks the theme-specific value. */
+    const val ACTIVE_COLOR = ACTIVE_COLOR_LIGHT
     const val ACTIVE_WIDTH = 6.2
     const val ACTIVE_ALPHA = 1.0
     const val PREVIEW_WIDTH = 5.8
@@ -24,6 +28,8 @@ object MapLineStyle {
     const val HIGHLIGHT_COLOR = 0x009FF5L
     const val HIGHLIGHT_WIDTH = 8.6
     const val CASING_TOTAL = 2.0
+
+    fun activeColor(dark: Boolean): Long = if (dark) ACTIVE_COLOR_DARK else ACTIVE_COLOR_LIGHT
 }
 
 /** Narrow pin descriptor shared between Kite's AppModel and native map renderers (Apple Maps / MapLibre). */
@@ -178,9 +184,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     val signalItems = mutableListOf<MapSignalItem>()
     var signalsRevision = 0L
 
-    // Aurora blue is the committed route core in both themes. The lighter #009FF5 stays reserved
-    // for the maneuver highlight; a dark/light gradient made the line look cyan in the field test.
-    val routeColor = MapLineStyle.ACTIVE_COLOR
+    // Apple Maps-like blue is the committed route core in both themes; dark uses the public
+    // UIColor.systemBlue dark appearance. The cyan token stays reserved for the maneuver highlight.
+    val routeColor = MapLineStyle.activeColor(dark)
     val altColor = if (dark) 0x64748BL else 0x8B97ADL
     val cameraZoom = model.map?.cameraPosition?.zoom ?: 0.0
     val viewport = model.map?.visibleBounds

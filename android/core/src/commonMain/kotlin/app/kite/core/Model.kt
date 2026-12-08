@@ -64,11 +64,12 @@ enum class TravelMode(val raw: Int, val label: String, val osrmBackend: String, 
     WALK(2, "Walk", "routed-foot", "foot"),
 }
 
-/** Which router plans a trip. Automatic tries the documented Valhalla endpoint, then OSRM/Google. */
+/** Which router plans a trip. Automatic uses the existing Valhalla/OSRM path; Apple Maps is explicit. */
 enum class RouterChoice(val label: String) {
     AUTO("Automatic"),
     VALHALLA("Valhalla"),
     OSRM("OSRM"),
+    APPLE("Apple Maps"),
 }
 
 enum class ManeuverType {

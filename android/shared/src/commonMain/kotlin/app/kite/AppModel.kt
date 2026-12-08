@@ -97,6 +97,9 @@ data class DirectionsState(
 /** A road tapped on the planned route, waiting for "Avoid" or "Cancel". */
 data class AvoidAsk(val point: LatLng, val road: String?)
 
+/** Which endpoint the map picker is editing. */
+enum class EndpointPickTarget { ORIGIN, DESTINATION }
+
 /** A place picked during active navigation, waiting for an explicit "Add stop" or dismiss. */
 data class NavPlaceSelection(val place: Place, val droppedPin: Boolean = false)
 
@@ -263,7 +266,7 @@ class AppModel {
     private var fitGeneration = 0
     /** Moves the nav arrow and camera every frame between GPS fixes. */
     val glide = NavGlide()
-    private var routesRequest = 0
+    private val routeRequests = LatestRequest()
     private var transitRequest = 0
     private var transitLoadedAt = 0L
     private var searchTask: Job? = null
@@ -772,6 +775,10 @@ class AppModel {
         if (resumeOffer != null) dismissResume()
         closeTransitLine()
         cancelPendingRecenter()
+        endpointPick = null
+        endpointPickToken++
+        pickingOrigin = false
+        pickingDestination = false
         autoStart = false
         directions = DirectionsState(destination = place, mode = settings.defaultMode)
         cancelRouteFrameIntent()
@@ -788,6 +795,10 @@ class AppModel {
         closeTransitLine()
         cancelPendingRecenter()
         cancelRouteFrameIntent()
+        endpointPick = null
+        endpointPickToken++
+        pickingOrigin = false
+        pickingDestination = false
         autoStart = false
         directions = null
         showSteps = false
@@ -799,8 +810,24 @@ class AppModel {
 
     fun reverseDirections() {
         cancelRouteFrameIntent()
-        edit { it.copy(reversed = !it.reversed, routes = emptyMap(), selected = 0, trips = null, trip = 0,
-            avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null) }
+        val d = directions ?: return
+        val o = d.origin
+        edit {
+            if (o != null) {
+                // Manual A -> B becomes B -> A; reverse the waypoint order so the corridor remains.
+                it.copy(
+                    origin = d.destination, destination = o, reversed = false,
+                    stops = it.stops.reversed(),
+                    original = null, endNote = null,
+                    routes = emptyMap(), selected = 0, trips = null, trip = 0,
+                    avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null,
+                )
+            } else {
+                it.copy(reversed = !it.reversed, original = null, endNote = null,
+                    routes = emptyMap(), selected = 0, trips = null, trip = 0,
+                    avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null)
+            }
+        }
         plannerFitAllowed = true
         loadAllModes()
     }
@@ -888,8 +915,99 @@ class AppModel {
     /** Start the trip from [p] instead of here; null goes back to your location. */
     fun setOrigin(p: Place?) {
         if (directions == null) return
-        edit { it.copy(origin = p) }
+        // A manual start always means a normal origin -> destination plan.
+        edit { it.copy(origin = p, reversed = false) }
         reloadRoutes()
+    }
+
+    /** Change the destination without touching the origin, waypoints, mode or route options. */
+    fun setDestination(p: Place) {
+        val d = directions ?: return
+        edit {
+            it.copy(
+                destination = p,
+                reversed = false,
+                original = null,
+                endNote = null,
+                routes = emptyMap(),
+                errors = emptyMap(),
+                selected = 0,
+                avoid = emptyList(),
+                avoidNames = emptyList(),
+                beforeAvoid = null,
+            )
+        }
+        plannerFitAllowed = true
+        loadAllModes()
+    }
+
+    /** An explicit "navigate from where I am" choice for an A -> B preview. */
+    fun navigateFromCurrentLocation() {
+        val d = directions ?: return
+        if (d.reversed) return
+        edit { it.copy(origin = null, routes = emptyMap(), selected = 0) }
+        plannerFitAllowed = true
+        loadAllModes()
+    }
+
+    fun startEndpointPick(target: EndpointPickTarget) {
+        if (directions == null) return
+        pickingOrigin = false
+        pickingDestination = false
+        addingStop = false
+        endpointPickToken++
+        endpointPick = target
+        mapTick++
+    }
+
+    fun cancelEndpointPick() {
+        endpointPickToken++
+        endpointPick = null
+        mapTick++
+    }
+
+    /** A tap while the endpoint picker is open moves the map under the fixed centre pin. */
+    fun onEndpointPickMapTap(point: LatLng) {
+        if (endpointPick == null) return
+        val m = map ?: return
+        MapCam.animate(
+            m,
+            CameraPosition.Builder().target(point).zoom(max(m.cameraPosition.zoom, 15.5)).tilt(0.0).bearing(0.0).build(),
+            ms = 300,
+        )
+        mapTick++
+    }
+
+    /** Confirmed coordinates are authoritative; the reverse-geocoded name is only a label. */
+    fun confirmEndpointPick() {
+        val target = endpointPick ?: return
+        val point = map?.cameraPosition?.target ?: return
+        endpointPickToken++
+        val token = endpointPickToken
+        endpointPick = null
+        val provisional = Place(
+            id = "map:${point.lat},${point.lng}",
+            name = if (target == EndpointPickTarget.ORIGIN) "Map start" else "Map destination",
+            location = point,
+            source = "map",
+            category = fmt("%.5f, %.5f", point.lat, point.lng),
+        )
+        if (target == EndpointPickTarget.ORIGIN) setOrigin(provisional) else setDestination(provisional)
+        scope.launch {
+            val found = Photon.reverse(point) ?: return@launch
+            if (token != endpointPickToken) return@launch
+            val name = found.name?.takeIf { it.isNotBlank() }
+            val address = listOfNotNull(found.name, found.address).joinToString(", ").ifBlank { null }
+            val d = directions ?: return@launch
+            if (target == EndpointPickTarget.ORIGIN) {
+                val current = d.origin ?: return@launch
+                if (current.id != provisional.id) return@launch
+                edit { it.copy(origin = current.copy(name = name ?: current.name, address = address ?: current.address)) }
+            } else {
+                if (d.destination.id != provisional.id) return@launch
+                edit { it.copy(destination = d.destination.copy(name = name ?: d.destination.name, address = address ?: d.destination.address)) }
+            }
+        }
     }
 
     /** "Avoid Bassett Avenue?" after tapping the planned route. */
@@ -900,6 +1018,10 @@ class AppModel {
     var routeReports by mutableStateOf<List<WazeAlert>>(emptyList())
     /** The place whose Reviews tab to open (its stars were tapped). */
     var showReviews by mutableStateOf<String?>(null)
+    var pickingDestination by mutableStateOf(false)
+    /** The map is showing a centre pin; confirm applies this endpoint, cancel changes nothing. */
+    var endpointPick by mutableStateOf<EndpointPickTarget?>(null); private set
+    private var endpointPickToken = 0
 
     /** The road under a tap on the planned route, to ask whether to avoid it. */
     fun askAvoid(tap: LatLng) {
@@ -1009,10 +1131,17 @@ class AppModel {
         pendingPlanJob?.cancel()
         pendingPlanJob = null
         pendingPlanIntent = null
-        val (from, to) = if (d.reversed) d.destination.location to me else me to d.destination.location
-        val via = (if (d.reversed) d.stops.reversed() else d.stops).map { it.location }
-        routesRequest++
-        val req = routesRequest
+        val plan = RoutePlanning.endpoints(
+            origin = d.origin?.location,
+            destination = d.destination.location,
+            current = me.takeIf { d.origin == null },
+            reversed = d.reversed,
+            stops = d.stops.map { it.location },
+        ) ?: return
+        val from = plan.from
+        val to = plan.to
+        val via = plan.via
+        val req = routeRequests.begin()
         val hw = settings.avoidHighways; val tolls = settings.avoidTolls; val google = !settings.noGoogle
         // Already driving (asked at a red light, say): no route that starts with a U-turn.
         val moving = location.last?.let { l -> if (l.speed >= 4 && l.courseKnown) l.course else null }
@@ -1023,7 +1152,7 @@ class AppModel {
                 val r = runCatching {
                     Directions.routes(from, to, m, hw, tolls, google, via, if (m == TravelMode.DRIVE) heading else null, alternatives = true, router = settings.routeProvider)
                 }.getOrElse { Directions.Result(emptyList(), it.message) }
-                if (directions?.destination?.id != d.destination.id || routesRequest != req) return@launch
+                if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
                 edit {
                     var e = it.errors
                     // Why, when Kite can tell (too far, no road all the way, offline); otherwise the plain words.
@@ -1061,7 +1190,15 @@ class AppModel {
             edit { it.copy(trips = emptyList(), tripsError = "Public transport can't go via stops. Remove the stops to see trains and buses.") }
             return
         }
-        val (from, to) = if (d.reversed) d.destination.location to me else me to d.destination.location
+        val plan = RoutePlanning.endpoints(
+            origin = d.origin?.location,
+            destination = d.destination.location,
+            current = me.takeIf { d.origin == null },
+            reversed = d.reversed,
+            stops = emptyList(),
+        ) ?: return
+        val from = plan.from
+        val to = plan.to
         val destId = d.destination.id
         val req = transitRequest
         edit { it.copy(trips = null, tripsError = null, trip = 0) }
@@ -1718,6 +1855,8 @@ class AppModel {
         cancelPendingRecenter()
         navPlace = null
         navPlaceToken++
+        endpointPick = null
+        endpointPickToken++
         if (!d.transit) lastMode = d.mode
         endCruise()
         clearPreview()
