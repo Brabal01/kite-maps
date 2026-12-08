@@ -407,11 +407,13 @@ object Transitous {
             val metro = rs.any { TransitLeg.Vehicle.of(it["mode"] as? String ?: "") in setOf(TransitLeg.Vehicle.METRO, TransitLeg.Vehicle.TRAM) }
             val names = rs.mapNotNull { it["transitRoutes"].asMaps()?.firstOrNull()?.get("shortName") as? String }
             val modes = rs.flatMap { r -> listOfNotNull(TransitFilterMode.fromRaw(r["mode"] as? String)) }.toSet()
-            // If any shared trip is timetable-only, split conservatively: a routed label on a
-            // sibling trip must not turn its sparse jumps into long straight connectors.
+            // If any shared trip lacks routed geometry, treat the whole shared shape as unrouted:
+            // a routed sibling label must not turn timetable stop-to-stop chords into a drawn line.
+            val sources = rs.mapNotNull { (it["pathSource"] as? String)?.uppercase() }
             val pathSource = when {
-                rs.any { it["pathSource"] as? String == "TIMETABLE" } -> "TIMETABLE"
-                rs.any { it["pathSource"] as? String == "ROUTED" } -> "ROUTED"
+                "TIMETABLE" in sources -> "TIMETABLE"
+                "NONE" in sources -> "NONE"
+                "ROUTED" in sources -> "ROUTED"
                 else -> ""
             }
             val primary = rs.minByOrNull { routePriority(it["mode"] as? String ?: "") } ?: continue

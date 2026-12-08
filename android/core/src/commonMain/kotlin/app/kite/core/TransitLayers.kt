@@ -116,11 +116,21 @@ object TransitLayers {
     fun splitParts(line: Transitous.Line): List<List<LatLng>> {
         val points = line.points
         if (points.size < 2) return emptyList()
+        val source = line.pathSource.uppercase()
+        // TIMETABLE/NONE means the provider supplied no street or track geometry. Drawing these
+        // points would connect stops with straight chords across buildings (Photo 2).
+        if (source == "TIMETABLE" || source == "NONE") return emptyList()
         val modes = modesOf(line)
+        val urban = modes.any {
+            it == TransitFilterMode.TRAM || it == TransitFilterMode.BUS ||
+                it == TransitFilterMode.TROLLEYBUS || it == TransitFilterMode.METRO
+        }
         val maxSegment = when {
-            line.pathSource.equals("TIMETABLE", ignoreCase = true) -> 1_800.0
-            modes.any { it == TransitFilterMode.TRAIN || it == TransitFilterMode.COACH } -> 2_500.0
-            else -> 1_200.0
+            urban -> 500.0
+            modes.any {
+                it == TransitFilterMode.TRAIN || it == TransitFilterMode.COACH || it == TransitFilterMode.FERRY
+            } -> 1_500.0
+            else -> 500.0
         }
         val out = mutableListOf<List<LatLng>>()
         var current = mutableListOf(points.first())
@@ -133,6 +143,13 @@ object TransitLayers {
             } else current.add(next)
         }
         if (current.size >= 2) out.add(current)
+        // Blank/unknown provenance is not a promise of street geometry: drop parts that are only
+        // sparse stop-to-stop chords even when each hop is under the hard split.
+        if (source != "ROUTED" && urban) {
+            out.removeAll { part ->
+                part.size >= 2 && Geo.length(part) / (part.size - 1) > 250.0
+            }
+        }
         return out
     }
 
@@ -165,7 +182,8 @@ object TransitLayers {
             zoom < 15.0 -> 260
             else -> 420
         }
-        val filtered = dedupeBranches(filterLines(lines, selected))
+        // Unrouted stops-only shapes have no drawable parts; do not let them consume the density cap.
+        val filtered = dedupeBranches(filterLines(lines, selected)).filter { parts(it).isNotEmpty() }
         val inView = if (bounds == null) filtered else filtered.filter { line ->
             boundsIntersects(line.points, bounds)
         }

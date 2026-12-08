@@ -28,9 +28,12 @@ class AuroraStageELayersTransitTests {
         key = "transitous:$name:$routeIdx:${Geo.revision(points)}",
     )
 
-    private val tram = line("tram", setOf(TransitFilterMode.TRAM), listOf(ll(49.59, 17.25), ll(49.60, 17.25)))
-    private val bus = line("bus", setOf(TransitFilterMode.BUS), listOf(ll(49.58, 17.24), ll(49.58, 17.26)))
-    private val metro = line("metro", setOf(TransitFilterMode.METRO), listOf(ll(49.57, 17.23), ll(49.57, 17.27)))
+    private val tram = line("tram", setOf(TransitFilterMode.TRAM),
+        listOf(ll(49.5900, 17.2500), ll(49.5904, 17.2500), ll(49.5908, 17.2500)))
+    private val bus = line("bus", setOf(TransitFilterMode.BUS),
+        listOf(ll(49.5800, 17.2400), ll(49.5800, 17.2405), ll(49.5800, 17.2410)))
+    private val metro = line("metro", setOf(TransitFilterMode.METRO),
+        listOf(ll(49.5700, 17.2300), ll(49.5704, 17.2300), ll(49.5708, 17.2300)))
     private val all = listOf(tram, bus, metro)
 
     private fun stop(id: String, parent: String, modes: List<String>, lat: Double = 49.59, lng: Double = 17.25) =
@@ -124,6 +127,62 @@ class AuroraStageELayersTransitTests {
             parts.mapIndexed { i, p -> TransitLayers.partKey(shape, i, p) },
             again.mapIndexed { i, p -> TransitLayers.partKey(shape, i, p) },
         )
+    }
+
+    // Olomouc-scale stop-to-stop hops: 445 m, 667 m and 890 m.
+    private val olomoucStopHops = listOf(
+        ll(49.5900, 17.2500), ll(49.5940, 17.2500), ll(49.6000, 17.2500), ll(49.6080, 17.2500),
+    )
+
+    @Test
+    fun unroutedStopToStopChordsAreNeverDrawnAsPhoto2Spiderweb() {
+        // TIMETABLE and NONE have no street/track geometry; 400-900 m chords must produce no line.
+        assertTrue(TransitLayers.parts(
+            line("ol-timetable", setOf(TransitFilterMode.BUS), olomoucStopHops, pathSource = "TIMETABLE"),
+        ).isEmpty())
+        assertTrue(TransitLayers.parts(
+            line("ol-none", setOf(TransitFilterMode.TRAM), olomoucStopHops, pathSource = "NONE"),
+        ).isEmpty())
+        // Blank/unknown provenance may not pass the same sparse chords off as local street geometry.
+        assertTrue(TransitLayers.parts(
+            line("ol-unknown", setOf(TransitFilterMode.BUS), olomoucStopHops, pathSource = ""),
+        ).isEmpty())
+    }
+
+    @Test
+    fun aDenseRoutedStreetPolylineRendersIntactAndSplitsAtAnImplausibleJump() {
+        val first = listOf(
+            ll(49.5900, 17.2500), ll(49.5901, 17.2502), ll(49.5902, 17.2504), ll(49.5903, 17.2506),
+        )
+        val second = listOf(
+            ll(49.5960, 17.2500), ll(49.5961, 17.2502), ll(49.5962, 17.2504), ll(49.5963, 17.2506),
+        )
+        val intact = TransitLayers.parts(
+            line("ol-dense", setOf(TransitFilterMode.TRAM), first, pathSource = "ROUTED"),
+        )
+        assertEquals(1, intact.size)
+        assertEquals(first, intact.single())
+        val split = TransitLayers.parts(
+            line("ol-two-branches", setOf(TransitFilterMode.TRAM), first + second, pathSource = "ROUTED"),
+        )
+        assertEquals(2, split.size)
+        assertEquals(first, split[0])
+        assertEquals(second, split[1])
+    }
+
+    @Test
+    fun providerParsingKeepsNoneAndSharedUnroutedGeometryUnrouted() {
+        val json = """
+        {"routes":[
+          {"mode":"BUS","transitRoutes":[{"id":"R1","shortName":"1"}],"pathSource":"ROUTED","routeIdx":1},
+          {"mode":"TRAM","transitRoutes":[{"id":"R2","shortName":"2"}],"pathSource":"NONE","routeIdx":2}
+        ],
+         "polylines":[{"polyline":{"points":"_p~iF~ps|U_ulLnnqC_mqNvxq`@","precision":5},"routeIndexes":[0,1]}]}
+        """
+        val parsed = Transitous.parseLines(json.encodeToByteArray())
+        assertEquals(1, parsed.size)
+        assertEquals("NONE", parsed.single().pathSource)
+        assertTrue(parsed.single().parts.isEmpty())
     }
 
     @Test
