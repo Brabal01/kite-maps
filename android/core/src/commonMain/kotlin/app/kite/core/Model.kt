@@ -1,5 +1,6 @@
 package app.kite.core
 
+import kotlin.math.abs
 
 data class AboutSection(val title: String, val items: List<String>)
 
@@ -98,6 +99,12 @@ data class Maneuver(
     var laneHint: String? = null,
     /** The lanes on the way into this maneuver, left to right, when OpenStreetMap maps them. */
     var lanes: List<Lane> = emptyList(),
+    /**
+     * Kilometrage of the maneuver whose approach produced [lanes]. A lane strip is only valid for
+     * that approach: a later, separate junction must not inherit the previous one's lanes. Null
+     * means the provider did not say (legacy fixtures) and the data is used as supplied.
+     */
+    var lanesAt: Double? = null,
     /** Which exit to take at a roundabout. */
     var exit: Int? = null,
     /** The roundabout's real layout, for drawing it. */
@@ -112,6 +119,17 @@ data class Maneuver(
     var bearingBefore: Double? = null,
     var bearingAfter: Double? = null,
 )
+
+/**
+ * Lane data only when it belongs to this maneuver's own approach. A strip copied from another
+ * junction, an opposite approach or a POI is not evidence for the turn being announced.
+ */
+val Maneuver.usableLanes: List<Lane>
+    get() {
+        if (lanes.isEmpty()) return emptyList()
+        val at = lanesAt ?: return lanes
+        return if (abs(alongMeters - at) <= 40.0) lanes else emptyList()
+    }
 
 /** The posted limit from [startMeters] on, in km/h; null where it isn't mapped. */
 data class SpeedLimit(val startMeters: Double, val kmh: Double?)

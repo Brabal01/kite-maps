@@ -434,7 +434,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     lat = cam.location.lat,
                     lng = cam.location.lng,
                     title = if (cam.kind == RoadCamera.Kind.SPEED) "Speed camera" else "Plate camera",
-                    subtitle = "OpenStreetMap" + (cam.maxspeedKmh?.let { " · ${it.toInt()} km/h" } ?: ""),
+                    subtitle = "OpenStreetMap" + (cam.maxspeedKmh?.let { " · ${it.toInt()} km/h" } ?: "") +
+                        (if (cam.active) "" else " · inactive"),
                     kind = if (cam.kind == RoadCamera.Kind.SPEED) "camera-speed" else "camera-plate",
                     colorHex = 0xF59E0BL,
                     selected = false,
@@ -495,6 +496,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         bounds = signalBounds,
         zoom = cameraZoom,
         center = center,
+        traveledMeters = nav?.let { it.progress?.alongMeters ?: 0.0 },
     )
     val puck = model.glide.displayedCoord
     val nextTurn = nav?.nextManeuver?.location
@@ -565,12 +567,14 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
         val kinds = shownSignals.groupingBy { it.kind.key }.eachCount().entries.sortedBy { it.key }
             .joinToString(",") { "${it.key}=${it.value}" }
-        val sig = "${signalSelection.total}/${signalSelection.inViewport}/${shownSignals.size}/${signalsRevision}/$kinds/${cameraZoom >= Signals.MIN_ZOOM}"
+        val sig = "${signalSelection.total}/${signalSelection.inViewport}/${shownSignals.size}/${signalSelection.dropped}/" +
+            "$signalsRevision/$kinds/${cameraZoom >= Signals.MIN_ZOOM}"
         if (sig != lastSignalLog) {
             lastSignalLog = sig
             klog("KiteSignal", "apple total=${signalSelection.total} viewport=${signalSelection.inViewport} " +
-                "shown=${shownSignals.size} revision=$signalsRevision zoom=${fmt("%.1f", cameraZoom)} " +
-                "route=${nav?.routeSignals?.size ?: 0} cache=${model.kiteMap?.knownSignals()?.size ?: 0} " +
+                "shown=${shownSignals.size} dropped=${signalSelection.dropped} revision=$signalsRevision zoom=${fmt("%.1f", cameraZoom)} " +
+                "cap=${Signals.limitForZoom(cameraZoom)} route=${nav?.routeSignals?.size ?: 0} " +
+                "traveled=${nav?.progress?.alongMeters?.toInt() ?: -1} cache=${model.kiteMap?.knownSignals()?.size ?: 0} " +
                 "kinds=$kinds source=osm")
         }
     }

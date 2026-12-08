@@ -233,8 +233,11 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                         if (cam != null) haptic()
                         model.notice = when {
                             cam == null -> null
-                            cam.kind == RoadCamera.Kind.PLATE -> "Plate camera${cam.maxspeedKmh?.let { " · ${it.toInt()} km/h" } ?: ""} · OpenStreetMap"
-                            else -> "Speed camera${cam.maxspeedKmh?.let { " · ${it.toInt()} km/h" } ?: ""} · OpenStreetMap"
+                            else -> {
+                                val kind = if (cam.kind == RoadCamera.Kind.PLATE) "Plate camera" else "Speed camera"
+                                kind + (cam.maxspeedKmh?.let { " · ${it.toInt()} km/h" } ?: "") +
+                                    (if (cam.active) "" else " · inactive") + " · OpenStreetMap"
+                            }
                         }
                     }
                     pinId.startsWith("waze:") -> {

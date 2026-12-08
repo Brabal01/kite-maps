@@ -574,21 +574,23 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 
     private fun checkCameras(p: RouteTracker.Progress) {
         if (demoAlerts) return
-        val meters = routeCameras.map { it.along }
+        // Inactive installations stay on the map and in the cache, but are outside all guidance.
+        val candidates = CameraAlerts.warnable(routeCameras)
+        val meters = candidates.map { it.along }
         // Keep the card up, counting down, until its own camera is passed.
         cameraAhead?.let { ahead ->
             val left = cameraAheadAt - p.alongMeters
             cameraAhead = if (left > 0 && left < CameraAlerts.maxLead) ahead.copy(meters = left) else null
         }
-        val spoken = routeCameras.indices.filter { spokenCameras.contains(routeCameras[it].camera.id) }.toSet()
+        val spoken = candidates.indices.filter { spokenCameras.contains(candidates[it].camera.id) }.toSet()
         val i = CameraAlerts.due(meters, p.alongMeters, speedMps, spoken) ?: return
-        val cam = routeCameras[i].camera
+        val cam = candidates[i].camera
         // A speed camera's card stays up until it's passed: a plate camera just after it waits its turn.
         if (cam.kind != RoadCamera.Kind.SPEED && cameraAhead?.kind == RoadCamera.Kind.SPEED) return
         if (cam.quiet) spokenCameras.add(cam.id)
         // Only the same kind, though: a number plate camera just before a speed camera mustn't use up its warning.
         else meters.forEachIndexed { j, m ->
-            if (m >= meters[i] && m - meters[i] < 200 && routeCameras[j].camera.kind == cam.kind) spokenCameras.add(routeCameras[j].camera.id)
+            if (m >= meters[i] && m - meters[i] < 200 && candidates[j].camera.kind == cam.kind) spokenCameras.add(candidates[j].camera.id)
         }
         val ahead = meters[i] - p.alongMeters
         val limit = if (cam.kind == RoadCamera.Kind.SPEED) (cam.maxspeedKmh ?: route.speedLimit(meters[i])) else null
@@ -1134,7 +1136,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 /** Which lanes to use for a step, and the words for them. */
 object LaneGuide {
     fun lanes(m: Maneuver, leftTraffic: Boolean): Pair<List<Lane>, String>? {
-        if (m.lanes.size > 1) return named(m.lanes)
+        // Routing lanes are bound to the approach that produced them; a strip from another
+        // junction is not used for this one.
+        if (m.usableLanes.size > 1) return named(m.usableLanes)
         val hint = m.laneHint
         if (hint != null && !hint.contains("any lane", ignoreCase = true) && m.type != ManeuverType.ROUNDABOUT) {
             val words = hint.replace("use the ", "", ignoreCase = true)

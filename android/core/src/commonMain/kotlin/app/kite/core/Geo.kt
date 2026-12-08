@@ -126,6 +126,45 @@ object Geo {
     }
 
     /**
+     * Every distinct branch of [line] within [maxOffset] of [p]. A self-crossing, a bridge and a
+     * parallel carriageway each produce more than one; a caller that must not guess (an active
+     * traffic-light approach) can then require a directional tag instead of taking the nearest.
+     */
+    fun projectBranches(p: LatLng, line: List<LatLng>, cum: DoubleArray? = null, maxOffset: Double = 25.0): List<Projection> {
+        if (line.size < 2) return emptyList()
+        val c = cum ?: cumulative(line)
+        val k = cos(p.lat * PI / 180) * 111_320.0
+        val raw = mutableListOf<Projection>()
+        for (i in 0 until line.size - 1) {
+            val a = line[i]
+            val b = line[i + 1]
+            val ax = (a.lng - p.lng) * k
+            val ay = (a.lat - p.lat) * 110_540
+            val bx = (b.lng - p.lng) * k
+            val by = (b.lat - p.lat) * 110_540
+            val dx = bx - ax
+            val dy = by - ay
+            val len2 = dx * dx + dy * dy
+            val t = if (len2 > 0) min(max(-(ax * dx + ay * dy) / len2, 0.0), 1.0) else 0.0
+            val x = ax + t * dx
+            val y = ay + t * dy
+            val d = sqrt(x * x + y * y)
+            if (d <= maxOffset) raw.add(Projection(c[i] + t * (c[i + 1] - c[i]), d))
+        }
+        if (raw.isEmpty()) return emptyList()
+        // Consecutive segments along one branch give nearly the same along and offset. Different
+        // carriageways at the same kilometrage keep separate offset clusters.
+        val out = mutableListOf<Projection>()
+        for (q in raw.sortedBy { it.along }) {
+            val last = out.lastOrNull()
+            if (last != null && abs(q.along - last.along) < 25.0 && abs(q.offset - last.offset) < 4.0) {
+                if (q.offset < last.offset) out[out.lastIndex] = Projection(last.along, q.offset)
+            } else out.add(q)
+        }
+        return out
+    }
+
+    /**
      * Where [p] falls on the part of [line] around [nearAlong]. A route that crosses itself, a bridge
      * or a parallel carriageway can have two geometrically nearby branches; previewing a maneuver
      * must follow the branch its own kilometrage identifies, never the globally nearest one.

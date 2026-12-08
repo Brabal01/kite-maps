@@ -287,6 +287,7 @@ object Roundabouts {
                 m.exit = n
                 m.roundabout = s.first
                 m.lanes = emptyList()
+                m.lanesAt = null
                 m.laneHint = null
                 m.instruction = OSRM.instruction("roundabout", null, road, n, TravelMode.DRIVE)
             } else {

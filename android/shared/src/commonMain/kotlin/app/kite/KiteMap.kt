@@ -75,12 +75,13 @@ class KiteMap(private val model: AppModel) {
     private val cameraCells = mutableSetOf<String>()
     private var cameraFetch: Job? = null
     private var cameraRetryAt = 0L
+    /** Monotonic id of the current viewport request; a late answer from an older one is ignored. */
+    private var cameraRequest = 0
     /** Bumped whenever the shared camera store changes, so the Apple snapshot redraws. */
     var cameraVersion by mutableIntStateOf(0); private set
     /** Viewport signals and the same one-in-flight route fetch as cameras; route signals live in Navigator. */
     private val viewportSignals = SignalViewportStore()
     private val signalCells = mutableSetOf<String>()
-    private var signalsSeeded = false
     /** Bumped when the viewport signal store changes; read by both renderer snapshot flows. */
     var signalVersion by mutableIntStateOf(0); private set
     /** Bumped whenever viewport Waze alerts change, so the Apple snapshot redraws. */
@@ -723,7 +724,7 @@ class KiteMap(private val model: AppModel) {
         val waze = s.speedCameras && s.wazeOn
         // While driving, only what's on your way stands out: everything off the route fades back.
         val driving = model.nav?.route?.mode == TravelMode.DRIVE
-        val key = "${s.speedCameras}${s.plateCameras}${s.surveillanceCameras}${surveillance.size}${cameras.size}${line.size}${line.firstOrNull()?.lat ?: 0}$waze${WazeCameras.shared.version}$driving"
+        val key = "${s.speedCameras}${s.plateCameras}${s.surveillanceCameras}${surveillance.size}${cameras.size}${cameraVersion}${line.size}${line.firstOrNull()?.lat ?: 0}$waze${WazeCameras.shared.version}$driving"
         if (key == lastCameraKey) return
         lastCameraKey = key
         val mapped = cameras.values.filter { if (it.kind == RoadCamera.Kind.SPEED) s.speedCameras else s.plateCameras }
@@ -733,7 +734,8 @@ class KiteMap(private val model: AppModel) {
         val features = shown.map { cam ->
             val onRoute = cum != null && Geo.project(cam.location, line, cum).offset < 40
             point(cam.location, mapOf("icon" to if (cam.kind == RoadCamera.Kind.SPEED) "cam-speed" else "cam-plate",
-                "big" to if (onRoute) 1 else 0, "op" to if (driving && !onRoute) OFF_ROUTE_OPACITY else 1.0,
+                "big" to if (onRoute) 1 else 0,
+                "op" to if (!cam.active) 0.35 else if (driving && !onRoute) OFF_ROUTE_OPACITY else 1.0,
                 "surveillanceId" to if (cam.kind == RoadCamera.Kind.PLATE) cam.id.toString() else ""))
         }.toMutableList()
         if (s.surveillanceCameras) {
@@ -773,6 +775,7 @@ class KiteMap(private val model: AppModel) {
             bounds = bounds,
             zoom = zoom,
             center = m?.cameraPosition?.target,
+            traveledMeters = model.nav?.let { it.progress?.alongMeters ?: 0.0 },
         )
         val lights = Signals.withoutNavigationOverlap(
             selection.signals, model.glide.displayedCoord, model.nav?.nextManeuver?.location,
@@ -792,8 +795,9 @@ class KiteMap(private val model: AppModel) {
         })
         if (isDebugBuild) {
             klog("KiteSignal", "maplibre total=${selection.total} viewport=${selection.inViewport} " +
-                "shown=${lights.size} revision=$revision zoom=${fmt("%.1f", zoom)} " +
-                "route=${model.nav?.routeSignals?.size ?: 0} cache=${viewportSignals.size()}")
+                "shown=${lights.size} dropped=${selection.dropped} revision=$revision zoom=${fmt("%.1f", zoom)} " +
+                "cap=${Signals.limitForZoom(zoom)} route=${model.nav?.routeSignals?.size ?: 0} " +
+                "traveled=${model.nav?.progress?.alongMeters?.toInt() ?: -1} cache=${viewportSignals.size()}")
         }
     }
 
@@ -945,34 +949,39 @@ class KiteMap(private val model: AppModel) {
         val wantSignals = zoom >= Signals.MIN_ZOOM
         if ((!wantCameras && !wantSignals) || zoom < 12 || cameraFetch != null || now() < cameraRetryAt) return
 
-        if (wantSignals && !signalsSeeded) {
-            signalsSeeded = true
-            val b = m.visibleBounds
-            if (b != null) scope.launch {
-                val cached = withContext(Dispatchers.Default) {
-                    RoadCache.shared.signalsIn(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
-                }
-                if (cached.isNotEmpty() && viewportSignals.merge(cached)) {
-                    signalVersion++
-                    render()
-                }
-            }
-        }
-
         val cameraMissing = if (wantCameras) cells(m, cameraCells) else null
         val signalMissing = if (wantSignals) cells(m, signalCells) else null
         val missing = ((cameraMissing ?: emptyList()) + (signalMissing ?: emptyList())).distinct()
         if (missing.isEmpty()) return
+
         val ys = missing.map { it.first }; val xs = missing.map { it.second }; val cell = 0.1
         val south = ys.min() * cell; val west = xs.min() * cell
         val north = (ys.max() + 1) * cell; val east = (xs.max() + 1) * cell
+        val request = ++cameraRequest
+        val cellsToSeed = signalMissing.orEmpty()
         cameraFetch = scope.launch {
+            // Show remembered signals for every new cell before the network answers and before
+            // this request can reconcile/remove anything. The same global OSM set serves
+            // Olomouc, Brno, Vienna or anywhere else; no city-specific source.
+            if (wantSignals && cellsToSeed.isNotEmpty()) {
+                val cached = withContext(Dispatchers.Default) {
+                    cellsToSeed.flatMap { (y, x) ->
+                        RoadCache.shared.signalsIn(y * cell, x * cell, (y + 1) * cell, (x + 1) * cell)
+                    }
+                }
+                if (request == cameraRequest && cached.isNotEmpty() && viewportSignals.merge(cached)) {
+                    signalVersion++
+                    render()
+                }
+            }
             val found = runCatching {
                 Overpass.roadside(
                     south, west, north, east,
                     speed = wantCameras, plate = wantCameras, signals = wantSignals,
                 )
             }.getOrNull()
+            // A late answer for an older request must not touch the store the new one owns.
+            if (request != cameraRequest) return@launch
             cameraFetch = null
             if (found == null) {
                 cameraRetryAt = now() + 30_000
@@ -987,10 +996,17 @@ class KiteMap(private val model: AppModel) {
             found.cameras.forEach { cameras[it.id] = it }
             if (wantSignals) {
                 val typed = found.signals.map(Signals::fromNode)
-                val changed = viewportSignals.reconcile(
-                    SignalBounds(north, east, south, west), typed,
-                )
-                RoadCache.shared.forgetSignals(south, west, north, east, found.signals.mapTo(HashSet()) { it.id })
+                var changed = false
+                // The request covers the bounding box of several missing cells, but only the
+                // cells actually asked for are authoritative. Reconcile them one by one so a
+                // hole inside that rectangle cannot erase another cell's signals.
+                for ((y, x) in missing) {
+                    val s = y * cell; val w = x * cell
+                    val n = s + cell; val e = w + cell
+                    val inCell = typed.filter { it.location.lat in s..n && it.location.lng in w..e }
+                    if (viewportSignals.reconcile(SignalBounds(n, e, s, w), inCell)) changed = true
+                    RoadCache.shared.forgetSignals(s, w, n, e, inCell.mapTo(HashSet()) { it.osmNodeId })
+                }
                 RoadCache.shared.add(emptyList(), emptyList(), found.signals)
                 if (changed) signalVersion++
             }

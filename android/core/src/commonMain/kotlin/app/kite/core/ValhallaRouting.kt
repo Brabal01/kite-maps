@@ -112,6 +112,7 @@ object ValhallaRouting {
                     distanceMeters = distance,
                     road = street?.takeIf { it.isNotBlank() },
                     lanes = lanes,
+                    lanesAt = if (lanes.isNotEmpty()) legStartMeters + legCum[begin] else null,
                     exit = exit,
                     silent = false,
                     bearingBefore = raw["bearing_before"]?.num(),

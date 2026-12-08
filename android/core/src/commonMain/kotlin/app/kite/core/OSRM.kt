@@ -162,11 +162,13 @@ object OSRM {
                     val man = Maneuver(mt, instruction(type, modifier, stepRoad, exit, mode, signs), at,
                         min(along, cum.last()), dist, stepRoad)
                     man.lanes = lanes(step)
+                    if (man.lanes.isNotEmpty()) man.lanesAt = man.alongMeters
                     man.exit = exit
                     if (type == "roundabout" || type == "rotary") {
                         if (man.lanes.isEmpty() && si > 0) {
                             steps[si - 1]["intersections"].asMaps()?.lastOrNull()?.let {
                                 man.lanes = approachLanes(it, at, modifier, Geo.drivesOnLeft(at))
+                                if (man.lanes.isNotEmpty()) man.lanesAt = man.alongMeters
                             }
                         }
                         man.roundabout = roundaboutSketch(step, steps.getOrNull(si + 1), Geo.drivesOnLeft(at))
@@ -174,6 +176,7 @@ object OSRM {
                     if (type == "exit roundabout" || type == "exit rotary") {
                         man.leavesRoundabout = true
                         man.lanes = emptyList()
+                        man.lanesAt = null
                         val prev = maneuvers.lastOrNull()
                         if (prev != null && prev.type == ManeuverType.ROUNDABOUT) {
                             man.exit = man.exit ?: prev.exit
@@ -264,7 +267,9 @@ object OSRM {
         val raw = first["lanes"].asMaps() ?: return emptyList()
         if (raw.size <= 1) return emptyList()
         val lanes = raw.map { l ->
-            Lane(l["indications"].asList()?.mapNotNull { it as? String } ?: listOf("none"), l["valid"] as? Boolean ?: false)
+            // No indication is unknown, not "straight": the strip draws a neutral box rather
+            // than inventing an arrow the routing data did not send.
+            Lane(l["indications"].asList()?.mapNotNull { it as? String } ?: emptyList(), l["valid"] as? Boolean ?: false)
         }
         return if (lanes.all { it.valid }) emptyList() else lanes
     }
@@ -298,6 +303,7 @@ object OSRM {
                 val exit = Lane(listOf(if (left) "slight left" else "slight right"), true)
                 val main = Lane(listOf("straight"), false)
                 m.lanes = if (left) listOf(exit, main) else listOf(main, exit)
+                m.lanesAt = m.alongMeters
             }
             dropped = false
             out.add(m)

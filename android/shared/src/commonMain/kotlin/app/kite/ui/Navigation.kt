@@ -945,8 +945,9 @@ fun InstructionBanner(model: AppModel, nav: Navigator) {
             }
         }
 
-        // Driving-only lane bar matching R03/R08
-        if (lanes != null && m != null) {
+        // Driving-only lane bar matching R03/R08. A hint without actual lane data leaves the
+        // ordinary instruction and traffic-light row; no empty lane strip is drawn.
+        if (lanes != null && m != null && lanes.first.isNotEmpty()) {
             Row(
                 Modifier
                     .align(Alignment.CenterHorizontally)

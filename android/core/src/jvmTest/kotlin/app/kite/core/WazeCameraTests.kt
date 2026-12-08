@@ -93,6 +93,12 @@ class WazeCameraTests {
         assertEquals(listOf(7L), WazeCameras.merge(listOf(osm), emptyList()).map { it.id })
     }
 
+    @Test fun anInactiveOsmCameraDoesNotSuppressALiveWazeOne() {
+        val off = RoadCamera(7, RoadCamera.Kind.SPEED, LatLng(50.9494996, -1.3803431), active = false)
+        val live = RoadCamera(-1, RoadCamera.Kind.SPEED, LatLng(50.949469, -1.380306))
+        assertEquals(listOf(7L, -1L), WazeCameras.merge(listOf(off), listOf(live)).map { it.id })
+    }
+
     @Test fun camerasAreKeptOnThePhoneForAWeek() {
         val store = WazeCameraStore(null)
         val now = 1_794_000_000_000L; val day = 86_400_000L

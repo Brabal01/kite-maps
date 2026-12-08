@@ -26,6 +26,15 @@ class RoadCache(private val file: String? = defaultFile) {
 
         /** About a county's worth of roads; past that the oldest-added half goes. */
         const val maxWays = 40_000
+
+        /**
+         * Camera records before this version were classified by "has coordinates and is not a
+         * traffic light", so railway signals and crossings were stored as speed cameras. The
+         * schema is part of the file, and an older camera list is discarded on load: it cannot be
+         * reclassified from its saved fields, so the next viewport/route request loads it again.
+         * Ways and signals have their own identity and are kept.
+         */
+        const val cameraSchema = 2
     }
 
     private fun loaded(): Store {
@@ -41,14 +50,22 @@ class RoadCache(private val file: String? = defaultFile) {
                     val id = w["id"].long() ?: continue
                     s.ways[id] = Overpass.LimitWay(id, w["kmh"].num(), line)
                 }
-                for (c in root?.get("cameras").asMaps() ?: emptyList()) {
-                    val id = c["id"].long() ?: continue
-                    s.cameras[id] = RoadCamera(
-                        id, if (c["kind"] == "plate") RoadCamera.Kind.PLATE else RoadCamera.Kind.SPEED,
-                        LatLng(c["lat"].num()!!, c["lng"].num()!!), c["operator"].text(), c["kmh"].num(),
-                        c["average"] == true, c["directions"].asList()?.mapNotNull { it.num() },
-                    )
+                // Only a camera list written with positive classification may be trusted.
+                if ((root?.get("cameraSchema").int() ?: 0) >= cameraSchema) {
+                    for (c in root?.get("cameras").asMaps() ?: emptyList()) {
+                        val id = c["id"].long() ?: continue
+                        val lat = c["lat"].num() ?: continue
+                        val lng = c["lng"].num() ?: continue
+                        s.cameras[id] = RoadCamera(
+                            id, if (c["kind"] == "plate") RoadCamera.Kind.PLATE else RoadCamera.Kind.SPEED,
+                            LatLng(lat, lng), c["operator"].text(), c["kmh"].num(),
+                            c["average"] == true, c["directions"].asList()?.mapNotNull { it.num() },
+                            active = c["active"] != false,
+                        )
+                    }
                 }
+                // An old camera list is simply not loaded: its ids cannot be reclassified, so
+                // dropping it forces a fresh viewport/route answer. Ways and signals stay.
                 for (g in root?.get("signals").asMaps() ?: emptyList()) {
                     val id = g["id"].long() ?: continue
                     val lat = g["lat"].num() ?: continue
@@ -63,6 +80,9 @@ class RoadCache(private val file: String? = defaultFile) {
             // A damaged file starts the cache over.
         }
         store = s
+        // The old file is not rewritten here: a concurrent save could race the first new answer.
+        // It is overwritten by the next normal add/flush, while this load already hides the old
+        // unverifiable camera list.
         return s
     }
 
@@ -143,11 +163,13 @@ class RoadCache(private val file: String? = defaultFile) {
             saving = false
             val s = store ?: return
             text = Json.write(mapOf(
+                "cameraSchema" to cameraSchema,
                 "ways" to s.ways.values.map { mapOf("id" to it.id, "kmh" to it.kmh, "line" to it.line.map { p -> listOf(p.lat, p.lng) }) },
                 "cameras" to s.cameras.values.map {
                     mapOf("id" to it.id, "kind" to if (it.kind == RoadCamera.Kind.PLATE) "plate" else "speed",
                         "lat" to it.location.lat, "lng" to it.location.lng, "operator" to it.operatorName,
-                        "kmh" to it.maxspeedKmh, "average" to it.average, "directions" to it.directions)
+                        "kmh" to it.maxspeedKmh, "average" to it.average, "directions" to it.directions,
+                        "active" to it.active)
                 },
                 "signals" to s.signals.map { (id, g) ->
                     mapOf("id" to id, "kind" to g.kind.key, "lat" to g.location.lat, "lng" to g.location.lng)

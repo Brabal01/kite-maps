@@ -294,6 +294,7 @@ fun StepMerge.addGoogleKinds(steps: MutableList<Maneuver>, google: List<Maneuver
             s.type = ManeuverType.ROUNDABOUT
             s.exit = n
             s.lanes = emptyList()
+            s.lanesAt = null
             s.instruction = OSRM.instruction("roundabout", null, s.road, n, TravelMode.DRIVE)
         } else if (side(s.type) != 0 && side(g.type) != 0 && side(g.type) != side(s.type) &&
             (bend(s.alongMeters)?.let { it * side(g.type) > 30 } == true)) {
@@ -302,6 +303,7 @@ fun StepMerge.addGoogleKinds(steps: MutableList<Maneuver>, google: List<Maneuver
             val verb = DirectionsParser.phrase(g.type).replace("Slight", "Turn slight").replace("Sharp", "Turn sharp")
             s.instruction = verb + (s.road?.let { " onto $it" } ?: "")
             s.lanes = emptyList()
+            s.lanesAt = null
         } else if (s.type == ManeuverType.STRAIGHT && g.type in plainTurns) {
             s.type = g.type
             val verb = DirectionsParser.phrase(g.type).replace("Slight", "Turn slight").replace("Sharp", "Turn sharp")
@@ -368,7 +370,7 @@ fun StepMerge.tidy(steps: MutableList<Maneuver>) {
                 // Google and one from the open router): the first, with whatever the second adds.
                 val a = steps[p]
                 if (!saysWhere(a.instruction) && saysWhere(w)) a.instruction = w
-                if (a.lanes.isEmpty()) a.lanes = s.lanes
+                if (a.lanes.isEmpty()) { a.lanes = s.lanes; a.lanesAt = s.lanesAt }
                 if (a.laneHint == null) a.laneHint = s.laneHint
                 s.silent = true
                 return@step
@@ -387,8 +389,8 @@ fun StepMerge.tidy(steps: MutableList<Maneuver>) {
                 }
                 if (a.type != ManeuverType.ROUNDABOUT && s.type != ManeuverType.ROUNDABOUT && s.alongMeters - a.alongMeters < 20 &&
                     side(a.type) != 0 && side(a.type) == side(s.type)) {
-                    // One turn told twice: the second, with the first's lanes.
-                    if (s.lanes.isEmpty()) s.lanes = a.lanes
+                    // One turn told twice: the second, with the first's lanes and their approach.
+                    if (s.lanes.isEmpty()) { s.lanes = a.lanes; s.lanesAt = a.lanesAt }
                     if (s.laneHint == null) s.laneHint = a.laneHint
                     a.silent = true
                     return@step

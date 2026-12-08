@@ -1,6 +1,7 @@
 package app.kite.core
 
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToLong
 
 /**
@@ -108,7 +109,21 @@ object Signals {
     const val MIN_ZOOM = 14.0
     const val MAX_MARKERS = 120
     const val ROUTE_JUNCTION_METERS = 60.0
-    const val ROUTE_OFFSET_METERS = 20.0
+    const val ROUTE_OFFSET_METERS = 16.0
+    /** Passed signals are dropped in active guidance with this much tolerance for projection noise. */
+    const val PASSED_TOLERANCE_METERS = 12.0
+
+    /**
+     * A controlled density by zoom: a city-wide view shows fewer context symbols than a junction
+     * approach, and zooming in reveals more instead of adding random points. The viewport filter
+     * and the stable distance ordering run before this cap, so every change stays explainable.
+     */
+    fun limitForZoom(zoom: Double): Int = when {
+        zoom < MIN_ZOOM -> 0
+        zoom < 14.5 -> 60
+        zoom < 15.5 -> 90
+        else -> MAX_MARKERS
+    }
 
     fun id(osmNodeId: Long, kind: RoadSignalKind, at: LatLng): String =
         if (osmNodeId != 0L) "osm:node:$osmNodeId"
@@ -139,11 +154,22 @@ object Signals {
         bounds: SignalBounds?,
         zoom: Double,
         center: LatLng? = null,
+        traveledMeters: Double? = null,
         limit: Int = MAX_MARKERS,
     ): SignalSelection {
         val merged = linkedMapOf<String, RoadSignal>()
-        for (s in route) if (!merged.containsKey(s.id)) merged[s.id] = s
-        for (s in viewport) if (!merged.containsKey(s.id)) merged[s.id] = s
+        if (traveledMeters != null) {
+            // Active drive: only the route feed, only the part still ahead. Viewport copies would
+            // bring back a passed junction without a kilometrage, and a parallel street's lights
+            // are not what the driver is approaching.
+            val passed = route.filter { s ->
+                s.alongMeters?.let { it < traveledMeters - PASSED_TOLERANCE_METERS } == true
+            }.mapTo(HashSet()) { it.id }
+            for (s in route) if (s.id !in passed && !merged.containsKey(s.id)) merged[s.id] = s
+        } else {
+            for (s in route) if (!merged.containsKey(s.id)) merged[s.id] = s
+            for (s in viewport) if (!merged.containsKey(s.id)) merged[s.id] = s
+        }
         val total = merged.size
         if (zoom < MIN_ZOOM) return SignalSelection(emptyList(), total, 0, 0, 0L)
         val inView = if (bounds == null) merged.values.toList()
@@ -151,7 +177,8 @@ object Signals {
         val sorted = inView.sortedWith(
             compareBy<RoadSignal>({ it.kind.priority }, { s -> center?.let { it.distanceTo(s.location) } ?: 0.0 }, { it.id }),
         )
-        val shown = if (limit <= 0) emptyList() else sorted.take(limit)
+        val cap = min(limit, limitForZoom(zoom))
+        val shown = if (cap <= 0) emptyList() else sorted.take(cap)
         return SignalSelection(shown, total, inView.size, inView.size - shown.size, revision(shown))
     }
 
@@ -161,8 +188,9 @@ object Signals {
         bounds: SignalBounds?,
         zoom: Double,
         center: LatLng? = null,
+        traveledMeters: Double? = null,
         limit: Int = MAX_MARKERS,
-    ): List<RoadSignal> = selection(route, viewport, bounds, zoom, center, limit).signals
+    ): List<RoadSignal> = selection(route, viewport, bounds, zoom, center, traveledMeters, limit).signals
 
     /**
      * The puck and the next maneuver win over a mapped signal. Both renderers apply this same

@@ -135,7 +135,8 @@ object WazeCameras {
         if (waze.isEmpty()) return base
         val out = base.toMutableList()
         val have = base.mapTo(HashSet()) { it.id }
-        val mapped = base.filter { it.kind == RoadCamera.Kind.SPEED && !isWaze(it) }
+        // A switched-off OSM installation must not suppress a live Waze camera at the same place.
+        val mapped = base.filter { it.kind == RoadCamera.Kind.SPEED && !isWaze(it) && it.active }
         val added = base.filter { isWaze(it) }.toMutableList()
         for (c in waze) {
             if (c.id in have) continue

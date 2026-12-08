@@ -33,8 +33,16 @@ class CameraTests {
     }
 
     @Test fun query() {
-        assertEquals("[out:json][timeout:25];(node[\"highway\"=\"speed_camera\"](1,2,3,4););out body 4000;",
-            Overpass.query("(1,2,3,4)", speed = true, plate = false))
+        assertEquals(
+            "[out:json][timeout:25];(" +
+                "node[\"highway\"=\"speed_camera\"](1,2,3,4);" +
+                "node[\"speed_camera\"=\"yes\"](1,2,3,4);" +
+                "node[\"enforcement\"=\"speed\"](1,2,3,4);" +
+                "node[\"enforcement\"=\"maxspeed\"](1,2,3,4);" +
+                "node[\"camera:type\"=\"speed_camera\"](1,2,3,4);" +
+                ");out body 4000;",
+            Overpass.query("(1,2,3,4)", speed = true, plate = false),
+        )
     }
 
     @Test fun due() {
@@ -177,7 +185,7 @@ class CameraTests {
         assertEquals(listOf(4L, 5L, 6L), cache.along(line).cameras.map { it.id }.sorted())
     }
 
-    @Test fun camerasMarkedNotWorkingAreLeftOut() {
+    @Test fun inactiveCamerasAreKeptButNotWarnedAbout() {
         val json = """
         {"elements":[
          {"type":"node","id":1,"lat":50.9,"lon":-1.3,"tags":{"highway":"speed_camera","active":"no","note":"Not currently operational"}},
@@ -186,7 +194,13 @@ class CameraTests {
          {"type":"node","id":4,"lat":50.9,"lon":-1.3,"tags":{"highway":"speed_camera","maxspeed":"70 mph"}},
          {"type":"node","id":5,"lat":50.9,"lon":-1.3,"tags":{"highway":"speed_camera","operational_status":"decommissioned"}}]}
         """
-        assertEquals(listOf(2L, 4L), Overpass.parse(b(json))?.map { it.id })
+        val cams = Overpass.parse(b(json)).orEmpty()
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), cams.map { it.id })
+        assertEquals(listOf(false, true, false, true, false), cams.map { it.active })
+        val line = listOf(ll(50.9, -1.31), ll(50.9, -1.29))
+        val placed = CameraAlerts.warnable(CameraAlerts.project(cams, line))
+        assertEquals(listOf(2L, 4L), placed.map { it.camera.id })
+        assertNull(CameraAlerts.due(placed.filter { !it.camera.active }.map { it.along }, 0.0, 20.0, emptySet()))
     }
 
     @Test fun nothingKnownFarAway() {

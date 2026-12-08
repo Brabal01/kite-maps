@@ -19,6 +19,8 @@ data class RoadCamera(
     val directions: List<Double>? = null,
     /** Along a route: likely the other side's camera, shown without a chime or voice. */
     val quiet: Boolean = false,
+    /** False when the map marks the installation as switched off or removed: kept, never warned about. */
+    val active: Boolean = true,
 ) {
     enum class Kind { SPEED, PLATE }
 
@@ -74,7 +76,15 @@ object Overpass {
     /** A mapped road with a posted limit (OSM `maxspeed`), in km/h, and its shape. */
     data class LimitWay(val id: Long = 0, val kmh: Double?, val line: List<LatLng>)
 
-    data class SignalNode(val id: Long, val at: LatLng, val kind: RoadSignalKind = RoadSignalKind.TRAFFIC_SIGNALS)
+    data class SignalNode(
+        val id: Long,
+        val at: LatLng,
+        val kind: RoadSignalKind = RoadSignalKind.TRAFFIC_SIGNALS,
+        /** Compass facing of a signal mapped beside the road (`direction=90`); null when unknown. */
+        val facing: Double? = null,
+        /** `traffic_signals:direction`/`railway:signal:direction` relative to its OSM way. */
+        val directionTag: String? = null,
+    )
 
     data class Roadside(val cameras: List<RoadCamera>, val signals: List<SignalNode>)
 
@@ -104,6 +114,8 @@ object Overpass {
         val ways = mutableListOf<LimitWay>()
         val zones = mutableListOf<AverageSpeedZone>()
         val signals = mutableListOf<SignalNode>()
+        val wayBearings = mutableMapOf<Long, List<Double>>()
+        val wayLines = mutableMapOf<Long, List<List<LatLng>>>()
         var answered = false
         for (piece in pieces(line, 40_000.0)) {
             val data = alongQuery(piece, speed, plate, limits) ?: continue
@@ -115,12 +127,16 @@ object Overpass {
             ways += w
             zones += averageZones(data, line)
             signals += lights
+            for ((node, bearings) in signalWayBearings(data)) wayBearings[node] = bearings
+            for ((node, lines) in signalWayLines(data)) {
+                wayLines[node] = wayLines[node].orEmpty() + lines
+            }
             RoadCache.shared.add(w, found, lights)
             // This stretch's answer is the whole truth about its cameras: one the map has dropped goes.
             RoadCache.shared.forgetCameras(piece, found.map { it.id }.toSet(), speed, plate)
         }
         if (!answered) return null
-        return AlongRoute(cams.values.toList(), ways, CameraAlerts.merge(zones, emptyList()), signalsOnRoute(signals, line))
+        return AlongRoute(cams.values.toList(), ways, CameraAlerts.merge(zones, emptyList()), signalsOnRoute(signals, line, wayBearings, wayLines))
     }
 
     /** [line] cut into runs of about [meters], each sharing its first point with the last run's end. */
@@ -151,12 +167,19 @@ object Overpass {
     private suspend fun alongQuery(line: List<LatLng>, speed: Boolean, plate: Boolean, limits: Boolean): ByteArray? {
         val c = coords(thinTo(line, 400))
         val parts = mutableListOf<String>()
-        if (speed) parts.add("node[\"highway\"=\"speed_camera\"](around:150,$c);")
+        if (speed) parts.addAll(speedCameraParts("(around:150,$c)"))
         if (plate) parts.add("node[\"surveillance:type\"=\"ALPR\"](around:150,$c);")
         if (limits) parts.add("way[\"highway\"][\"maxspeed\"](around:12,$c);")
         if (speed) parts.add("relation[\"enforcement\"=\"average_speed\"](around:200,$c);")
-        parts.addAll(signalParts("(around:50,$c)"))
-        val q = "[out:json][timeout:40];(" + parts.joinToString("") + ");out body geom 8000;"
+        // The signal itself carries the direction tag, but forward/backward is relative to its
+        // OSM way. Ask only for the ways that contain those signal nodes so the direction can be
+        // resolved instead of guessed.
+        parts.add("node[\"highway\"=\"traffic_signals\"](around:50,$c)->.kiteSignals;")
+        parts.add("node[\"railway\"=\"level_crossing\"](around:50,$c);")
+        parts.add("node[\"railway\"=\"crossing\"](around:50,$c);")
+        parts.add("node[\"railway\"=\"signal\"](around:50,$c);")
+        parts.add("way(bn.kiteSignals)[\"highway\"];")
+        val q = "[out:json][timeout:40];(" + parts.joinToString("") + ");out body geom 12000;"
         return firstAnswer(q) { parse(it) != null }
     }
 
@@ -237,28 +260,117 @@ object Overpass {
     fun parseSignalNodes(data: ByteArray): List<SignalNode> {
         val elements = Json.obj(data)?.get("elements").asMaps() ?: return emptyList()
         return elements.mapNotNull { e ->
+            if (e["type"] != null && e["type"] != "node") return@mapNotNull null
             val tags = e.tags()
             val kind = RoadSignalKind.fromTags(tags["highway"], tags["railway"]) ?: return@mapNotNull null
             val lat = e["lat"].num() ?: return@mapNotNull null
             val lon = e["lon"].num() ?: return@mapNotNull null
-            SignalNode(e["id"].long() ?: 0, LatLng(lat, lon), kind)
+            val direction = tags["direction"]?.lowercase()
+            // `direction=90` is a compass facing for a signal mapped beside the road. The
+            // namespaced forward/backward tags are relative to the OSM way and are resolved later.
+            val facing = RoadCamera.bearings(tags["direction"])?.firstOrNull()
+            val relative = tags["traffic_signals:direction"]
+                ?: tags["railway:signal:direction"]
+                ?: direction?.takeIf { it == "forward" || it == "backward" || it == "both" }
+            SignalNode(e["id"].long() ?: 0, LatLng(lat, lon), kind, facing, relative)
         }
     }
 
     /**
-     * The mapped signals for your own way through each junction, one per junction. A junction's
-     * lights are mapped once per road into it (yours, the side roads', the oncoming side's), and all
-     * of them lie near the route. Within 60 m along the route they're one junction, and the first
-     * one you reach is the one at your stop line. It's drawn on the route itself, on your road, rather
-     * than where it was mapped, which could be across the junction or up a side road.
+     * The bearing of the OSM way through each signal node, so `traffic_signals:direction=forward`
+     * and `backward` can be resolved. The route query asks for the ways containing those nodes; a
+     * node in more than one way keeps every bearing and is only accepted when one matches.
      */
-    fun signalsOnRoute(signals: List<SignalNode>, line: List<LatLng>): List<RoadSignal> {
+    fun signalWayBearings(data: ByteArray): Map<Long, List<Double>> {
+        val elements = Json.obj(data)?.get("elements").asMaps() ?: return emptyMap()
+        val out = mutableMapOf<Long, MutableList<Double>>()
+        for (e in elements) {
+            if (e["type"] != "way") continue
+            val ids = (e["nodes"] as? List<*>)?.mapNotNull { it.long() } ?: continue
+            val geometry = e["geometry"].asMaps() ?: continue
+            if (geometry.size != ids.size) continue
+            val pts = geometry.mapNotNull { g ->
+                val lat = g["lat"].num()
+                val lon = g["lon"].num()
+                if (lat != null && lon != null) LatLng(lat, lon) else null
+            }
+            if (pts.size != ids.size) continue
+            for (i in ids.indices) {
+                val a = pts[max(0, i - 1)]
+                val b = pts[min(pts.size - 1, i + 1)]
+                if (a.distanceTo(b) < 1.0) continue
+                val bearing = Geo.bearing(a, b)
+                val list = out.getOrPut(ids[i]) { mutableListOf() }
+                if (list.none { Geo.diff(it, bearing) < 1.0 }) list.add(bearing)
+            }
+        }
+        return out
+    }
+
+    /**
+     * The geometry of the OSM ways through each signal node. It lets active guidance check that
+     * the signal's own road runs along the route for a stretch, not merely that a side street or
+     * a parallel carriageway passes within a few metres of it.
+     */
+    fun signalWayLines(data: ByteArray): Map<Long, List<List<LatLng>>> {
+        val elements = Json.obj(data)?.get("elements").asMaps() ?: return emptyMap()
+        val out = mutableMapOf<Long, MutableList<List<LatLng>>>()
+        for (e in elements) {
+            if (e["type"] != "way") continue
+            val ids = (e["nodes"] as? List<*>)?.mapNotNull { it.long() } ?: continue
+            val geometry = e["geometry"].asMaps() ?: continue
+            if (geometry.size != ids.size) continue
+            val line = geometry.mapNotNull { g ->
+                val lat = g["lat"].num()
+                val lon = g["lon"].num()
+                if (lat != null && lon != null) LatLng(lat, lon) else null
+            }
+            if (line.size != ids.size || line.size < 2) continue
+            for (id in ids) out.getOrPut(id) { mutableListOf() }.add(line)
+        }
+        return out
+    }
+
+    /**
+     * The mapped signals for your own way through each junction, one road-light object per
+     * junction. A junction is mapped once per approach (ours, the side roads', the oncoming
+     * side's). Only an object on this route, with a directional tag that agrees with the local
+     * route bearing or no directional claim at all, is accepted. A point that is equally close to
+     * another branch of the route (a parallel carriageway, a bridge or a self-crossing) is left
+     * out: distance from the line alone cannot say which approach it belongs to.
+     */
+    fun signalsOnRoute(
+        signals: List<SignalNode>,
+        line: List<LatLng>,
+        wayBearings: Map<Long, List<Double>> = emptyMap(),
+        wayLines: Map<Long, List<List<LatLng>>> = emptyMap(),
+    ): List<RoadSignal> {
         if (line.size < 2) return emptyList()
         val cum = Geo.cumulative(line)
         data class Hit(val along: Double, val offset: Double, val node: SignalNode)
         val hits = signals.mapNotNull { s ->
-            val p = Geo.project(s.at, line, cum)
-            if (p.offset >= Signals.ROUTE_OFFSET_METERS) null else Hit(p.along, p.offset, s)
+            val branches = Geo.projectBranches(s.at, line, cum, Signals.ROUTE_OFFSET_METERS)
+            val nearest = branches.minByOrNull { it.offset } ?: return@mapNotNull null
+            if (nearest.offset >= Signals.ROUTE_OFFSET_METERS) return@mapNotNull null
+            // What matters is the approach into the stop line, not a bearing averaged across the
+            // turn itself: a signal at a sharp corner still belongs to the road coming in.
+            val heading = approachHeading(line, nearest.along, cum)
+            if (!controlsOurWay(s, heading, wayBearings)) return@mapNotNull null
+            // A road light must belong to a road that actually runs along this route, not a side
+            // street, a bridge above it or a parallel carriageway that merely touches the line.
+            if (s.kind == RoadSignalKind.TRAFFIC_SIGNALS) {
+                val parents = wayLines[s.id].orEmpty()
+                if (parents.isNotEmpty() && parents.none { roadAlongRoute(it, line, cum, nearest.along, s.at, heading) }) {
+                    return@mapNotNull null
+                }
+            }
+            // Another distinct branch just as close: parallel road, bridge or self-crossing.
+            val ambiguous = branches.any { b ->
+                b !== nearest &&
+                    (abs(b.along - nearest.along) > 40.0 || abs(b.offset - nearest.offset) > 5.0)
+            }
+            if (ambiguous && s.kind == RoadSignalKind.TRAFFIC_SIGNALS) return@mapNotNull null
+            Hit(nearest.along, nearest.offset, s)
         }
         val out = mutableListOf<RoadSignal>()
         val seen = mutableSetOf<String>()
@@ -274,19 +386,86 @@ object Overpass {
             )
             return true
         }
-        // Road lights at one junction are mapped once per approach. Keep the first one reached as
-        // the stop line and never merge a railway object into that road-light group.
-        var lastLightAlong = Double.NEGATIVE_INFINITY
-        for (h in hits.filter { it.node.kind == RoadSignalKind.TRAFFIC_SIGNALS }.sortedWith(compareBy({ it.along }, { it.offset }))) {
-            if (h.along - lastLightAlong < Signals.ROUTE_JUNCTION_METERS) continue
-            lastLightAlong = h.along
-            add(h)
+        // Road lights at one junction are mapped once per approach. The first one reached is the
+        // stop line; never merge a railway object into that road-light group.
+        val road = hits.filter { it.node.kind == RoadSignalKind.TRAFFIC_SIGNALS }.sortedWith(compareBy({ it.along }, { it.offset }))
+        var i = 0
+        while (i < road.size) {
+            val first = road[i]
+            var j = i + 1
+            while (j < road.size && road[j].along - first.along < Signals.ROUTE_JUNCTION_METERS) j++
+            add(first)
+            i = j
         }
         // A level crossing, pedestrian crossing and railway signal are separate mapped objects.
         for (h in hits.filter { it.node.kind != RoadSignalKind.TRAFFIC_SIGNALS }.sortedWith(compareBy({ it.along }, { it.offset }))) {
             add(h)
         }
         return out.sortedBy { it.alongMeters ?: 0.0 }
+    }
+
+    /** The route's local travel bearing at a signal, short enough not to average a whole turn. */
+    private fun approachHeading(line: List<LatLng>, along: Double, cum: DoubleArray): Double {
+        val total = cum.last()
+        val a = Geo.point(line, max(0.0, along - 8.0), cum)
+        val b = Geo.point(line, min(total, along + 8.0), cum)
+        return if (a.distanceTo(b) > 2.0) Geo.bearing(a, b) else CameraAlerts.heading(line, along, cum)
+    }
+
+    /**
+     * Whether [road] runs along this route around [nearAlong], not just touches it at a junction.
+     * A side street shares one node and leaves; a parallel road stays at its own offset; an
+     * overpass crosses at one point. Requiring a real stretch of the parent way within 8 m of the
+     * route is local road geometry, not proximity of the signal to the puck.
+     */
+    private fun roadAlongRoute(
+        road: List<LatLng>,
+        route: List<LatLng>,
+        cum: DoubleArray,
+        nearAlong: Double,
+        at: LatLng,
+        heading: Double,
+    ): Boolean {
+        if (road.size < 2) return false
+        val roadCum = Geo.cumulative(road)
+        val total = roadCum.last()
+        val onRoad = Geo.project(at, road, roadCum)
+        val a = Geo.point(road, max(0.0, onRoad.along - 20.0), roadCum)
+        val b = Geo.point(road, min(total, onRoad.along + 20.0), roadCum)
+        if (a.distanceTo(b) < 2.0) return false
+        val wayHeading = Geo.bearing(a, b)
+        // A cross street at right angles is not our road even when its node and a few metres
+        // of its geometry sit inside the corridor.
+        if (min(Geo.diff(wayHeading, heading), Geo.diff(wayHeading + 180.0, heading)) > 50.0) return false
+        val from = max(0.0, onRoad.along - 130.0)
+        val to = min(total, onRoad.along + 130.0)
+        val pts = mutableListOf<LatLng>()
+        var m = from
+        while (m <= to) {
+            pts.add(Geo.point(road, m, roadCum))
+            m += 10.0
+        }
+        val near = pts.map { Geo.project(it, route, cum) }
+            .filter { abs(it.along - nearAlong) <= 80.0 && it.offset <= 8.0 }
+            .map { it.along }
+        if (near.isEmpty()) return false
+        return (near.max() - near.min()) >= 8.0
+    }
+
+    /**
+     * Whether the signal's directional evidence matches this route's local heading. A compass
+     * facing is the direction the head looks (opposite the traffic it controls). `forward` and
+     * `backward` are relative to the OSM way, so without a way bearing they are not proof and the
+     * object is skipped in active guidance rather than shown for the wrong approach.
+     */
+    private fun controlsOurWay(s: SignalNode, heading: Double, wayBearings: Map<Long, List<Double>>): Boolean {
+        s.facing?.let { if (Geo.diff(heading, it + 180.0) > 80.0) return false }
+        return when (s.directionTag?.lowercase()) {
+            null, "", "both" -> true
+            "forward" -> wayBearings[s.id].orEmpty().any { Geo.diff(it, heading) <= 80.0 }
+            "backward" -> wayBearings[s.id].orEmpty().any { Geo.diff(it + 180.0, heading) <= 80.0 }
+            else -> true
+        }
     }
 
     /** Compatibility for the original traffic-light-only callers and tests. */
@@ -299,6 +478,9 @@ object Overpass {
             if (e["type"] != "way") return@mapNotNull null
             val geom = e["geometry"].asMaps() ?: return@mapNotNull null
             val tags = e.tags()
+            // The route query also asks for the ways that contain signal nodes; those are not
+            // speed-limit evidence unless they actually carry maxspeed.
+            if (!tags.containsKey("maxspeed")) return@mapNotNull null
             val line = geom.mapNotNull { g ->
                 val lat = g["lat"].num()
                 val lon = g["lon"].num()
@@ -365,9 +547,22 @@ object Overpass {
         return out
     }
 
+    /**
+     * Positive speed-camera evidence only. A coordinate and "not an ALPR" is not enough: traffic
+     * lights, railway signals, crossings and ordinary maxspeed ways all answer the old union query
+     * and must never become a camera.
+     */
+    private fun speedCameraParts(filter: String): List<String> = listOf(
+        "node[\"highway\"=\"speed_camera\"]$filter;",
+        "node[\"speed_camera\"=\"yes\"]$filter;",
+        "node[\"enforcement\"=\"speed\"]$filter;",
+        "node[\"enforcement\"=\"maxspeed\"]$filter;",
+        "node[\"camera:type\"=\"speed_camera\"]$filter;",
+    )
+
     fun query(filter: String, speed: Boolean, plate: Boolean, signals: Boolean = false): String {
         val parts = mutableListOf<String>()
-        if (speed) parts.add("node[\"highway\"=\"speed_camera\"]$filter;")
+        if (speed) parts.addAll(speedCameraParts(filter))
         if (plate) parts.add("node[\"surveillance:type\"=\"ALPR\"]$filter;")
         if (signals) parts.addAll(signalParts(filter))
         return "[out:json][timeout:25];(" + parts.joinToString("") + ");out body 4000;"
@@ -407,26 +602,62 @@ object Overpass {
             setOf("closed", "disused", "abandoned", "decommissioned", "removed", "inactive", "non-operational")
     }
 
+    /**
+     * Cameras from one Overpass answer. Only a node with positive evidence of measuring speed, or
+     * an explicit ALPR, is a camera. Traffic lights, railway signals, crossings, give-way nodes and
+     * maxspeed ways share the same answer but are signal/road objects, never cameras.
+     */
     fun parse(data: ByteArray): List<RoadCamera>? {
         val elements = Json.obj(data)?.get("elements").asMaps() ?: return null
-        return elements.mapNotNull { e ->
-            val lat = e["lat"].num() ?: return@mapNotNull null
-            val lon = e["lon"].num() ?: return@mapNotNull null
+        val out = LinkedHashMap<Long, RoadCamera>()
+        for (e in elements) {
+            // A way can carry maxspeed and tags but is not a point camera, even if a malformed
+            // answer gives it coordinates.
+            if (e["type"] != null && e["type"] != "node") continue
+            val lat = e["lat"].num() ?: continue
+            val lon = e["lon"].num() ?: continue
             val tags = e.tags()
-            if (tags["highway"] == "traffic_signals") return@mapNotNull null
-            val id = e["id"].long() ?: 0
-            val plate = tags["surveillance:type"] == "ALPR"
-            // The map marks a camera that's switched off or taken away without deleting it.
-            if (!plate && notWorking(tags)) return@mapNotNull null
+            val id = e["id"].long() ?: continue
+            val speed = speedCameraProof(tags)
+            val plate = tags["surveillance:type"]?.uppercase() == "ALPR"
+            val rail = tags["railway"]?.lowercase()
+            val signalObject = tags["highway"] == "traffic_signals" ||
+                rail == "signal" || rail == "level_crossing" || rail == "crossing"
+            // A combined speed/plate installation is a speed camera for warnings; plain ALPR is
+            // a plate one. A traffic light, railway signal or crossing never becomes a camera just
+            // because another surveillance tag sits on the same node.
+            val kind = when {
+                speed -> RoadCamera.Kind.SPEED
+                signalObject -> continue
+                plate -> RoadCamera.Kind.PLATE
+                else -> continue
+            }
             val at = LatLng(lat, lon)
-            RoadCamera(
-                id = id, kind = if (plate) RoadCamera.Kind.PLATE else RoadCamera.Kind.SPEED, location = at,
-                operatorName = if (plate) (tags["operator"] ?: tags["manufacturer"]) else null,
-                maxspeedKmh = if (plate) null else britishLimit(maxspeedKmh(tags["maxspeed"]), at),
-                average = !plate && tags["enforcement"] == "average_speed",
-                directions = if (plate) null else RoadCamera.bearings(tags["direction"]),
+            val camera = RoadCamera(
+                id = id, kind = kind, location = at,
+                operatorName = if (kind == RoadCamera.Kind.PLATE) (tags["operator"] ?: tags["manufacturer"]) else null,
+                maxspeedKmh = if (kind == RoadCamera.Kind.PLATE) null else britishLimit(maxspeedKmh(tags["maxspeed"]), at),
+                average = kind == RoadCamera.Kind.SPEED && tags["enforcement"] == "average_speed",
+                directions = if (kind == RoadCamera.Kind.PLATE) null else RoadCamera.bearings(tags["direction"]),
+                // Switched off or removed: keep the mapped object, never warn about it.
+                active = !notWorking(tags),
             )
+            // Provider identity is the OSM element id. Opposite-direction cameras have their own
+            // ids and both survive; only a repeated element is folded into one.
+            val old = out[id]
+            if (old == null || (old.kind == RoadCamera.Kind.PLATE && camera.kind == RoadCamera.Kind.SPEED)) out[id] = camera
         }
+        return out.values.toList()
+    }
+
+    /** Positive tags that mean this node really measures speed. */
+    private fun speedCameraProof(tags: Map<String, String>): Boolean {
+        if (tags["highway"]?.lowercase() == "speed_camera") return true
+        if (tags["speed_camera"]?.lowercase() in setOf("yes", "true")) return true
+        if (tags["enforcement"]?.lowercase() in setOf("speed", "maxspeed")) return true
+        // A "traffic enforcement camera" can be a red-light camera; only an explicit speed type
+        // is proof of speed measurement.
+        return tags["camera:type"]?.lowercase() == "speed_camera"
     }
 }
 
@@ -444,6 +675,12 @@ object CameraAlerts {
     const val movingFloor = 2.0
 
     fun leadDistance(speedMps: Double): Double = min(max(speedMps * leadSeconds, minLead), maxLead)
+
+    /**
+     * Cameras that may produce a card or voice warning. A camera the map marks as switched off
+     * stays in the camera list and on the map, but never triggers guidance.
+     */
+    fun warnable(cams: List<PlacedCamera>): List<PlacedCamera> = cams.filter { it.camera.active }
 
     /** The index of the camera to announce now, or null. [cameraMeters] are along the route. */
     fun due(cameraMeters: List<Double>, traveled: Double, speedMps: Double, spoken: Set<Int>): Int? {
@@ -473,7 +710,7 @@ object CameraAlerts {
             run = mutableListOf()
         }
         for (c in cams) {
-            if (!c.camera.average || c.camera.quiet) continue
+            if (!c.camera.average || c.camera.quiet || !c.camera.active) continue
             val last = run.lastOrNull()
             if (last != null && c.along - last.along > maxGap) close()
             run.add(c)
