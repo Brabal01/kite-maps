@@ -101,30 +101,132 @@ object TransitSourcePolicy {
 }
 
 /**
- * Stage H follow-up: pair only a provider stop that shares an exact stop/parent/code identity with
- * another provider AND is within a few metres with the exact normalised name. Ambiguous candidates
- * are rejected; a line name or nearby distance alone is never enough.
+ * Stage H follow-up: pair a provider stop with the complementary provider only when the identity
+ * is trustworthy. A shared exact stop/parent/code always wins. Real Czech Oběhy stops often carry
+ * no code and use a different id namespace from Transitous (`jdf:stop:...` vs `cz-DPMO_...`), so a
+ * tight, unambiguous normalised-name match is also allowed: 35 m or less, compatible modes, and
+ * exactly one candidate. Municipality prefixes and standard Czech abbreviations are normalised;
+ * line numbers, fuzzy matches and multi-candidate guesses are never used.
  */
 object TransitStopPairing {
-    fun pair(primary: TransitStopPlace, candidates: List<TransitStopPlace>, maxMeters: Double = 25.0): TransitStopPlace? {
+    fun pair(primary: TransitStopPlace, candidates: List<TransitStopPlace>, maxMeters: Double = 35.0): TransitStopPlace? {
         if (primary.name.isBlank()) return null
-        val primaryName = Place.fold(primary.name.trim())
-        val matches = candidates.filter { candidate ->
+        val pool = candidates.filter { candidate ->
             candidate.provider != primary.provider &&
-                Place.fold(candidate.name.trim()) == primaryName &&
                 candidate.location.distanceTo(primary.location) <= maxMeters &&
-                sharesIdentity(primary, candidate)
+                modesCompatible(primary, candidate)
         }
-        return matches.singleOrNull()
+        if (pool.isEmpty()) return null
+
+        // A documented cross-provider identity is top priority, but still needs the tight
+        // verified match: a same-code candidate with an unrelated name is not trusted.
+        val identified = pool.filter { sharesIdentity(primary, it) }
+        if (identified.isNotEmpty()) {
+            return identified.filter { namesMatch(primary.name, it.name) }.singleOrNull()
+        }
+
+        // No shared identity: only a tight, unique, normalised-name match is safe.
+        return pool.filter { namesMatch(primary.name, it.name) }.singleOrNull()
     }
 
-    private fun sharesIdentity(a: TransitStopPlace, b: TransitStopPlace): Boolean {
-        val codeA = a.code?.trim().orEmpty()
-        val codeB = b.code?.trim().orEmpty()
-        if (codeA.isNotEmpty() && codeA == codeB) return true
-        if (a.id.isNotEmpty() && a.id == b.id) return true
-        if (a.parentId.isNotEmpty() && a.parentId == b.parentId) return true
+    private fun sharesIdentity(a: TransitStopPlace, b: TransitStopPlace): Boolean =
+        sameNonBlank(a.code, b.code) || sameNonBlank(a.id, b.id) || sameNonBlank(a.parentId, b.parentId)
+
+    private fun sameNonBlank(a: String?, b: String?): Boolean {
+        val left = a?.trim().orEmpty()
+        val right = b?.trim().orEmpty()
+        return left.isNotEmpty() && left == right
+    }
+
+    private fun modesCompatible(a: TransitStopPlace, b: TransitStopPlace): Boolean {
+        val left = a.modes.mapNotNull { modeKey(it) }.toSet()
+        val right = b.modes.mapNotNull { modeKey(it) }.toSet()
+        // An unknown mode list cannot disprove a pair; two known, disjoint lists can.
+        if (left.isEmpty() || right.isEmpty()) return true
+        return left.any { it in right }
+    }
+
+    private fun modeKey(raw: String): String? {
+        val key = Place.fold(raw.trim())
+        if (key.isEmpty()) return null
+        return when (key) {
+            "bus", "coach", "autobus" -> "bus"
+            "tram", "streetcar", "tramvaj" -> "tram"
+            "metro", "subway", "u" -> "metro"
+            "rail", "train", "sz", "vlak", "zeleznice" -> "rail"
+            "trolleybus", "trolejbus" -> "trolleybus"
+            "ferry", "boat", "ship", "privoz" -> "ferry"
+            "funicular", "lanovka" -> "funicular"
+            "cablecar", "cable_car", "cable-car" -> "cablecar"
+            else -> key
+        }
+    }
+
+    private fun namesMatch(a: String, b: String): Boolean {
+        val left = aliases(a)
+        val right = aliases(b)
+        if (left.any { it in right }) return true
+        val leftMunicipality = municipality(a)
+        val rightMunicipality = municipality(b)
+        if (leftMunicipality.isNotEmpty() &&
+            right.any { stripMunicipality(it, leftMunicipality) in left }) return true
+        if (rightMunicipality.isNotEmpty() &&
+            left.any { stripMunicipality(it, rightMunicipality) in right }) return true
         return false
+    }
+
+    /** Full name plus the part after a Czech municipality comma (`Olomouc,hl.nádr.`). */
+    private fun aliases(name: String): Set<String> {
+        val full = normalizeStopName(name)
+        val out = linkedSetOf(full)
+        val comma = name.indexOf(',')
+        if (comma >= 0) out += normalizeStopName(name.substring(comma + 1))
+        return out.filter { it.isNotEmpty() }.toSet()
+    }
+
+    private fun municipality(name: String): String {
+        val comma = name.indexOf(',')
+        return if (comma > 0) normalizeStopName(name.substring(0, comma)) else ""
+    }
+
+    private fun stripMunicipality(name: String, municipality: String): String =
+        if (municipality.isNotEmpty() && name.startsWith("$municipality ")) {
+            name.removePrefix("$municipality ").trim()
+        } else ""
+
+    /**
+     * Lowercase/accent-fold, spell out common Czech stop abbreviations and drop punctuation.
+     * `Olomouc,hl.nádr.`, `Hlavní nádraží` and `Olomouc hlavní nádraží` all share the core
+     * `hlavni nadrazi`; unrelated names remain unrelated (no edit-distance fuzzing).
+     */
+    fun normalizeStopName(name: String): String {
+        // Czech stop names commonly prefix the municipality: `Olomouc,hl.nádr.`. The part after
+        // the comma is the stop itself; the prefix is handled separately when matching.
+        val comma = name.indexOf(',')
+        val core = if (comma >= 0) name.substring(comma + 1) else name
+        val folded = Place.fold(core.trim())
+            .replace('.', ' ')
+            .replace(',', ' ')
+            .replace('-', ' ')
+            .replace('/', ' ')
+            .replace('_', ' ')
+            .replace('(', ' ')
+            .replace(')', ' ')
+        val raw = folded.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tokens = raw.mapIndexed { index, token ->
+            when (token) {
+                "hl", "hlav" -> "hlavni"
+                "n" -> if (index > 0 && (raw[index - 1] == "hl" || raw[index - 1] == "hlav")) "nadrazi" else token
+                "nadr" -> "nadrazi"
+                "aut" -> "autobusove"
+                "zel" -> "zeleznicni"
+                "st" -> "stanice"
+                "nam" -> "namesti"
+                "zast" -> "zastavka"
+                else -> token
+            }
+        }
+        return tokens.joinToString(" ")
     }
 }
 
@@ -139,6 +241,28 @@ object TransitVehicleRefresh {
         zoom: Double,
         provider: TransitProvider,
     ): Boolean = (layerOn || rideActive) && mapVisible && zoom >= 10.0 && provider == TransitProvider.OBEHY
+
+    /** Whether an already-running tick keeps polling. False ends the job so a fresh one can start. */
+    fun tickContinues(
+        layerOn: Boolean,
+        rideActive: Boolean,
+        mapVisible: Boolean,
+        zoom: Double,
+        provider: TransitProvider,
+    ): Boolean = shouldPoll(layerOn, rideActive, mapVisible, zoom, provider)
+
+    /**
+     * A finished or cancelled tick must clear its job reference. The next map load then starts a
+     * fresh tick, which covers zoom-out -> zoom-in and renderer switches.
+     */
+    fun shouldStartTick(
+        jobRunning: Boolean,
+        layerOn: Boolean,
+        rideActive: Boolean,
+        mapVisible: Boolean,
+        zoom: Double,
+        provider: TransitProvider,
+    ): Boolean = !jobRunning && shouldPoll(layerOn, rideActive, mapVisible, zoom, provider)
 
     fun dueCells(
         cells: List<Obehy.VehicleCell>,

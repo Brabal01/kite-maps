@@ -1371,19 +1371,45 @@ class KiteMap(private val model: AppModel) {
             transitVehicleNote = "Zoom in for one aligned live-vehicle cell."
             return
         }
-        if (transitVehicleTick == null) {
-            transitVehicleTick = scope.launch {
-                while (true) {
-                    delay(TransitVehicleRefresh.intervalMs)
-                    val keepRide = model.transitJourney != null
-                    if ((!model.settings.transitVehicles && !keepRide) || model.map == null ||
-                        model.map?.cameraPosition?.zoom?.let { it < 10 } == true) break
-                    // A stationary map must still refetch when the cell TTL expires; the tick is
-                    // not a cache-only redraw. loadTransitVehicles() also handles due/empty and
-                    // never starts a second request while one is in flight.
-                    loadTransitVehicles(m)
+        if (TransitVehicleRefresh.shouldStartTick(
+                jobRunning = transitVehicleTick != null,
+                layerOn = s.transitVehicles,
+                rideActive = model.transitJourney != null,
+                mapVisible = true,
+                zoom = zoom,
+                provider = provider,
+            )) {
+            // Lazy start guarantees the job reference exists before its `finally` can run.
+            val tick = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    while (true) {
+                        delay(TransitVehicleRefresh.intervalMs)
+                        // Read the current renderer each cycle: an Apple <-> MapLibre switch
+                        // replaces `map`, and a captured handle would keep polling the old one.
+                        val liveMap = model.map ?: break
+                        if (!TransitVehicleRefresh.tickContinues(
+                                layerOn = model.settings.transitVehicles,
+                                rideActive = model.transitJourney != null,
+                                mapVisible = true,
+                                zoom = liveMap.cameraPosition.zoom,
+                                provider = model.settings.transitProviderAt(
+                                    liveMap.cameraPosition.target,
+                                    TransitCapability.LIVE_VEHICLES,
+                                ),
+                            )) break
+                        // A stationary map must still refetch when the cell TTL expires; the tick
+                        // is not a cache-only redraw. loadTransitVehicles() also handles due/empty
+                        // and never starts a second request while one is in flight.
+                        loadTransitVehicles(liveMap)
+                    }
+                } finally {
+                    // Only clear our own job; a cancelled old tick may finish after a new one
+                    // has already been installed for the reactivated map.
+                    if (transitVehicleTick === coroutineContext[Job]) transitVehicleTick = null
                 }
             }
+            transitVehicleTick = tick
+            tick.start()
         }
         val due = TransitVehicleRefresh.dueCells(cells, ObehyVehicleStore.shared)
         if (due.isEmpty()) {

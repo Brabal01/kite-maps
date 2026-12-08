@@ -38,6 +38,7 @@ import androidx.compose.ui.window.DialogProperties
 import app.kite.*
 import app.kite.core.*
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 @Composable
@@ -352,15 +353,33 @@ fun DepartureBoard(model: AppModel, place: Place) {
             val paired = TransitStopPairing.pair(sourceStop, candidates) ?: return null
             return runCatching {
                 if (provider == TransitProvider.OBEHY) Obehy.departuresForStop(paired.id)
-                else Transitous.departures(paired.location)
+                // Use the exact paired stop id, never another radius search around its point.
+                else Transitous.departuresForStop(paired.id, paired.name)
             }.getOrNull()
         }
 
+        // Resolve MOTIS trip ids to exact Oběhy `(jdf:trip:..., serviceDate)` identities before
+        // merging. Unresolved rows (for example FlixBus) keep their original Transitous identity.
+        suspend fun enrichForMerge(board: Transitous.Board?, provider: TransitProvider?): Transitous.Board? {
+            if (board == null || provider != TransitProvider.TRANSITOUS) return board
+            val rows = try {
+                Obehy.enrichDepartures(board.departures)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return board
+            }
+            return board.copy(departures = rows)
+        }
+
         while (true) {
-            val first = fetch(primary)
+            val companion = supplement ?: fallback
+            val firstRaw = fetch(primary)
+            val first = if (companion != null) enrichForMerge(firstRaw, primary) else firstRaw
             // Automatic combines the tapped source with a reliably paired complement. Exact
             // provider/service/trip rows are merged, never line-name matches.
-            val second = if (supplement != null) pairedSupplement() else fallback?.let { fetch(it) }
+            val secondRaw = if (supplement != null) pairedSupplement() else fallback?.let { fetch(it) }
+            val second = if (companion != null) enrichForMerge(secondRaw, companion) else secondRaw
             val chosen = TransitSourcePolicy.mergeBoards(first, second)
             // A transient failure keeps the last valid board; a successful empty answer is shown.
             if (chosen != null || !loaded) board = chosen

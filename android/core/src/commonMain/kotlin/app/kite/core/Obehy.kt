@@ -1,6 +1,7 @@
 package app.kite.core
 
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.CancellationException
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -296,6 +297,61 @@ object Obehy {
         val r = Http.post("$base/journeys/enrich", Json.write(body).encodeToByteArray(), "application/json", jsonHeaders, client)
         if (r.code != 200) return trips
         return applyEnrichment(trips, parseEnrichment(r.body))
+    }
+
+    /**
+     * Resolve Transitous board trip ids through the documented `/journeys/enrich` endpoint before
+     * combining boards. Only a resolved exact MOTIS trip id changes the provider/trip identity;
+     * unresolved rows (for example FlixBus) stay untouched and cannot be merged by line number.
+     */
+    suspend fun enrichDepartures(departures: List<Transitous.Departure>): List<Transitous.Departure> {
+        val rows = departures.filter {
+            it.provider == TransitProvider.TRANSITOUS && !it.tripId.isNullOrBlank()
+        }
+        if (rows.isEmpty()) return departures
+        val body = mapOf("legs" to rows.map { d ->
+            mapOf(
+                "trip_id" to d.tripId,
+                "from_stop_id" to d.stopId,
+                "stop_ids" to listOfNotNull(d.stopId),
+            )
+        })
+        val r = try {
+            Http.post("$base/journeys/enrich", Json.write(body).encodeToByteArray(), "application/json", jsonHeaders, client)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return departures
+        }
+        if (r.code != 200) return departures
+        return applyDepartureEnrichment(departures, parseEnrichment(r.body))
+    }
+
+    /** Pure offline mapping; unresolved or unpaired departures keep their original source identity. */
+    fun applyDepartureEnrichment(
+        departures: List<Transitous.Departure>,
+        enriched: List<Pair<String, Enriched>>,
+    ): List<Transitous.Departure> {
+        if (enriched.isEmpty()) return departures
+        val byMotis = enriched.associateBy { it.first }
+        return departures.map { d ->
+            if (d.provider != TransitProvider.TRANSITOUS) return@map d
+            val hit = d.tripId?.let { byMotis[it] }?.second ?: return@map d
+            if (hit.outcome != "resolved") return@map d
+            val ref = hit.trip ?: return@map d
+            d.copy(
+                provider = TransitProvider.OBEHY,
+                tripId = ref.first,
+                serviceDate = ref.second,
+                line = hit.line ?: d.line,
+                color = hit.color ?: d.color,
+                textColor = hit.textColor ?: d.textColor,
+                headsign = hit.headsign ?: d.headsign,
+                routeId = hit.routeId ?: d.routeId,
+                realtime = hit.realtime || d.realtime,
+                cancelled = hit.cancelled || d.cancelled,
+            )
+        }
     }
 
     /** Pure enrichment mapping, kept public so the exact-trip-id rule is testable offline. */

@@ -241,8 +241,26 @@ object Transitous {
         }
         if (all.isEmpty()) return null
         val seen = HashSet<String>()
-        return Board(first.name, all.sortedBy { it.time }.filter { seen.add("${it.line}|${it.headsign}|${it.time}") }, first.parent ?: first.id)
+        return Board(first.name, all.sortedBy { it.time }.filter { seen.add(boardRowKey(it)) }, first.parent ?: first.id)
     }
+
+    /**
+     * The exact stop's own board. Unlike [departures] this does not search a radius again after
+     * pairing, so a provider stop id/parent remains authoritative for the supplementary source.
+     */
+    suspend fun departuresForStop(stopId: String, stopName: String = "", limit: Int = 30): Board? {
+        if (stopId.isBlank()) return null
+        val r = Http.getOrNull("$base/api/v1/stoptimes?stopId=${urlEnc(stopId)}&n=${limit.coerceIn(1, 100)}", headers, client)
+            ?: return null
+        if (r.code != 200) return null
+        val rows = parseStopTimes(r.body, stopName, stopId)
+            .distinctBy { boardRowKey(it) }
+            .sortedBy { it.time }
+        return Board(stopName, rows, stopId)
+    }
+
+    /** One provider's own board: line + direction + time is a safe row identity. */
+    private fun boardRowKey(d: Departure): String = "${d.line}|${d.headsign}|${d.time}"
 
     /** Stops in a viewport, with the provider stop/parent identity kept for a tap. */
     suspend fun stops(south: Double, west: Double, north: Double, east: Double, limit: Int = 250): List<TransitStopPlace>? {

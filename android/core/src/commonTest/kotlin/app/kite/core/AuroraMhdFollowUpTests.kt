@@ -18,7 +18,8 @@ class AuroraMhdFollowUpTests {
         name: String = "Hlavní nádraží",
         code: String? = null,
         at: LatLng = base,
-    ) = TransitStopPlace(provider, id, parent, name, at, code = code)
+        modes: List<String> = emptyList(),
+    ) = TransitStopPlace(provider, id, parent, name, at, modes = modes, code = code)
 
     private fun vehicle(id: String, at: Long) = TransitVehicle(
         provider = TransitProvider.OBEHY,
@@ -113,7 +114,52 @@ class AuroraMhdFollowUpTests {
     }
 
     @Test
-    fun anObehyStopPairsWithATransitousStopOnlyByExactIdentityAndTightDistance() {
+    fun zoomingOutStopsTheTickAndZoomingBackInStartsAFreshOne() {
+        var tickRunning = false
+
+        // Zoomed in: the first map load starts a tick.
+        assertTrue(TransitVehicleRefresh.shouldStartTick(
+            jobRunning = tickRunning, layerOn = true, rideActive = false,
+            mapVisible = true, zoom = 16.0, provider = TransitProvider.OBEHY,
+        ))
+        tickRunning = true
+        assertTrue(TransitVehicleRefresh.tickContinues(
+            layerOn = true, rideActive = false, mapVisible = true, zoom = 16.0, provider = TransitProvider.OBEHY,
+        ))
+        // A running tick is never duplicated.
+        assertFalse(TransitVehicleRefresh.shouldStartTick(
+            jobRunning = tickRunning, layerOn = true, rideActive = false,
+            mapVisible = true, zoom = 16.0, provider = TransitProvider.OBEHY,
+        ))
+
+        // Zoom out: the tick loop stops, and its `finally` clears the job reference.
+        assertFalse(TransitVehicleRefresh.tickContinues(
+            layerOn = true, rideActive = false, mapVisible = true, zoom = 9.9, provider = TransitProvider.OBEHY,
+        ))
+        tickRunning = false
+
+        // Zoom back in: polling restarts cleanly and the new tick keeps running.
+        assertTrue(TransitVehicleRefresh.shouldStartTick(
+            jobRunning = tickRunning, layerOn = true, rideActive = false,
+            mapVisible = true, zoom = 16.0, provider = TransitProvider.OBEHY,
+        ))
+        assertTrue(TransitVehicleRefresh.tickContinues(
+            layerOn = true, rideActive = false, mapVisible = true, zoom = 16.0, provider = TransitProvider.OBEHY,
+        ))
+
+        // A renderer switch drops the map for a moment; the next map starts a new tick too.
+        assertFalse(TransitVehicleRefresh.tickContinues(
+            layerOn = true, rideActive = false, mapVisible = false, zoom = 16.0, provider = TransitProvider.OBEHY,
+        ))
+        tickRunning = false
+        assertTrue(TransitVehicleRefresh.shouldStartTick(
+            jobRunning = tickRunning, layerOn = true, rideActive = false,
+            mapVisible = true, zoom = 16.0, provider = TransitProvider.OBEHY,
+        ))
+    }
+
+    @Test
+    fun anObehyStopPairsByExplicitIdentityOrATightUniqueNormalizedName() {
         val primary = stop(TransitProvider.OBEHY, "obehy:1", "station-1", code = "34412")
         val paired = stop(TransitProvider.TRANSITOUS, "cz:1", "cz-station-1", code = "34412",
             at = Geo.destination(base, 0.0, 12.0))
@@ -124,19 +170,68 @@ class AuroraMhdFollowUpTests {
             at = Geo.destination(base, 0.0, 40.0))
         assertNull(TransitStopPairing.pair(primary, listOf(far)))
 
-        // Same name/distance without identity is ambiguous, not a pair.
-        val unnamedIdentity = stop(TransitProvider.TRANSITOUS, "cz:3", "cz-station-3")
-        assertNull(TransitStopPairing.pair(primary, listOf(unnamedIdentity)))
+        // No shared code/id/parent, but the same normalized name, a tight distance, compatible
+        // modes and a unique candidate are a reliable Czech cross-provider pair.
+        val nameOnly = stop(TransitProvider.TRANSITOUS, "cz:3", "cz-station-3", modes = listOf("bus"))
+        val nameOnlyPrimary = stop(TransitProvider.OBEHY, "obehy:3", "station-3", modes = listOf("BUS"))
+        assertEquals(nameOnly, TransitStopPairing.pair(nameOnlyPrimary, listOf(nameOnly)))
+
+        // Disjoint known modes are a different boarding point even at the same name/distance.
+        val railOnly = stop(TransitProvider.TRANSITOUS, "cz:3b", "cz-station-3b", modes = listOf("rail"))
+        assertNull(TransitStopPairing.pair(nameOnlyPrimary, listOf(railOnly)))
 
         // Two equally good candidates are rejected instead of guessing.
         val second = paired.copy(id = "cz:4")
         assertNull(TransitStopPairing.pair(primary, listOf(paired, second)))
+        val secondNameOnly = nameOnly.copy(id = "cz:4b")
+        assertNull(TransitStopPairing.pair(nameOnlyPrimary, listOf(nameOnly, secondNameOnly)))
 
         // A documented shared parent is an equally explicit identity even without a code.
         val parentPrimary = stop(TransitProvider.OBEHY, "obehy:5", "shared-parent")
         val parentPeer = stop(TransitProvider.TRANSITOUS, "cz:5", "shared-parent",
             at = Geo.destination(base, 0.0, 8.0))
         assertEquals(parentPeer, TransitStopPairing.pair(parentPrimary, listOf(parentPeer)))
+    }
+
+    @Test
+    fun realOlomoucStopsPairAcrossTheJdfAndMotisIdNamespaces() {
+        // Live Olomouc hl. nádraží pattern: Oběhy has no code/group and a jdf id namespace,
+        // Transitous has cz-DPMO_.../cz-IDZK_... ids and a municipality-prefixed name.
+        val obehy = Obehy.parseStops(
+            """
+            {"stops":[{"location_id":"jdf:stop:29875","name":"Olomouc,hl.nádr.",
+              "latitude":49.5930,"longitude":17.2510,"group":[],"code":null,
+              "modes":["bus","tram"]}]}
+            """.trimIndent().encodeToByteArray(),
+        ).single()
+        val dpm = Transitous.parseStops(
+            """
+            [{"stopId":"cz-DPMO_100","parentId":"cz-DPMO_100","name":"Hlavní nádraží",
+              "lat":49.5931,"lon":17.2510,"modes":["BUS"],"vertexType":"STOP"}]
+            """.trimIndent().encodeToByteArray(),
+        ).single()
+        val idzk = Transitous.parseStops(
+            """
+            [{"stopId":"cz-IDZK_200","parentId":"cz-IDZK_200","name":"Olomouc hlavní nádraží",
+              "lat":49.5931,"lon":17.2511,"modes":["bus"],"vertexType":"STOP"}]
+            """.trimIndent().encodeToByteArray(),
+        ).single()
+
+        assertNull(obehy.code)
+        assertTrue(obehy.id.startsWith("jdf:stop:"))
+        assertTrue(dpm.id.startsWith("cz-DPMO_"))
+        assertTrue(idzk.id.startsWith("cz-IDZK_"))
+        assertEquals(dpm, TransitStopPairing.pair(obehy, listOf(dpm)))
+        assertEquals(idzk, TransitStopPairing.pair(obehy, listOf(idzk)))
+
+        // Both real Transitous stop entries at the same station are not a unique pairing.
+        assertNull(TransitStopPairing.pair(obehy, listOf(dpm, idzk)))
+
+        // The standard Czech abbreviation and comma municipality prefix normalize to the core;
+        // the no-comma municipality variant is stripped during matching (asserted above).
+        assertEquals("hlavni nadrazi", TransitStopPairing.normalizeStopName("Olomouc,hl.nádr."))
+        assertEquals("hlavni nadrazi", TransitStopPairing.normalizeStopName("Hlavní nádraží"))
+        assertEquals("olomouc hlavni nadrazi", TransitStopPairing.normalizeStopName("Olomouc hlavní nádraží"))
     }
 
     @Test
@@ -162,6 +257,46 @@ class AuroraMhdFollowUpTests {
         assertEquals(1, merged.departures.count { it.tripId == "paired-trip" })
         assertTrue(merged.departures.any { it.tripId == "flix-1" })
         assertEquals(setOf("paired-trip", "other-local", "flix-1"), merged.departures.map { it.tripId }.toSet())
+    }
+
+    @Test
+    fun enrichmentDedupesAMotisTripToItsExactJdfTripWhileUnresolvedFlixbusStays() {
+        // Live Oběhy departures use jdf:trip:... while Transitous board rows carry MOTIS ids.
+        val primary = board(
+            TransitProvider.OBEHY,
+            departure("11", "jdf:trip:987", TransitProvider.OBEHY, 1_000),
+        )
+        val motisRow = departure("11", "motis:trip:abc", TransitProvider.TRANSITOUS, 1_000)
+        val flixRow = departure("FLIX", "flix:motis:xyz", TransitProvider.TRANSITOUS, 1_500, "Vídeň")
+
+        // Shape of a documented POST /journeys/enrich response: one provably resolved MOTIS leg
+        // maps to its exact jdf trip, while the FlixBus leg stays unresolved.
+        val payload = """
+            {"legs":[
+              {"motis_trip_id":"motis:trip:abc","outcome":"resolved",
+               "trip":{"trip_id":"jdf:trip:987","service_date":"2026-12-08"},
+               "line":{"short_name":"11","route_id":"jdf:route:1"},
+               "headsign":"Centrum","agency":"DPMO",
+               "realtime":{"lifecycle":"running"},"leg_calls":false},
+              {"motis_trip_id":"flix:motis:xyz","outcome":"unmatched"}
+            ]}
+        """.trimIndent().encodeToByteArray()
+        val enriched = Obehy.applyDepartureEnrichment(
+            listOf(motisRow, flixRow),
+            Obehy.parseEnrichment(payload),
+        )
+        assertEquals("jdf:trip:987", enriched[0].tripId)
+        assertEquals(TransitProvider.OBEHY, enriched[0].provider)
+        assertEquals("flix:motis:xyz", enriched[1].tripId)
+        assertEquals(TransitProvider.TRANSITOUS, enriched[1].provider)
+
+        val supplement = board(TransitProvider.TRANSITOUS, *enriched.toTypedArray())
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, supplement))
+        assertEquals(1, merged.departures.count { it.tripId == "jdf:trip:987" })
+        assertEquals(1, merged.departures.count { it.tripId == "flix:motis:xyz" })
+        assertEquals(2, merged.departures.size)
+        assertEquals(TransitProvider.OBEHY, merged.departures.first { it.tripId == "jdf:trip:987" }.provider)
+        assertEquals(TransitProvider.TRANSITOUS, merged.departures.first { it.tripId == "flix:motis:xyz" }.provider)
     }
 
     @Test
