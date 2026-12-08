@@ -16,7 +16,7 @@ jobs:
   fast-ipa:
     name: Build Aurora-Kite-iOS-Fast.ipa
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    timeout-minutes: 360
     steps:
       - name: Checkout fork
         uses: actions/checkout@v4
