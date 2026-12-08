@@ -362,7 +362,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             // Previewed junction: a short, wider cyan overlay on the actual turn geometry. Separate
             // id and layer from the live route so a swipe never changes the accepted route.
             val previewAt = model.previewIndex
-                ?.takeIf { model.previewRouteId == mainRoute.id }
+                ?.takeIf {
+                    nav != null && model.previewRouteId == mainRoute.id &&
+                        model.previewRouteGeneration == nav.routeGeneration
+                }
                 ?.let { mainRoute.maneuvers.getOrNull(it) }
             if (previewAt != null) {
                 val projected = Geo.projectNear(previewAt.location, mainRoute.polyline, geo.cum, previewAt.alongMeters, 90.0)
@@ -631,7 +634,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     // 7. Previewed maneuver: one highlighted junction, independent of the live next instruction.
     if (nav != null) {
-        val pi = model.previewIndex?.takeIf { model.previewRouteId == nav.route.id }
+        val pi = model.previewIndex?.takeIf {
+            model.previewRouteId == nav.route.id && model.previewRouteGeneration == nav.routeGeneration
+        }
         val pm = pi?.let { nav.route.maneuvers.getOrNull(it) }
         if (pm != null) {
             pins += MapPinItem(

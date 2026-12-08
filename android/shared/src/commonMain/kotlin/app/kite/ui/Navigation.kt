@@ -125,7 +125,8 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
     val north = AppSettings.driveLook == MapLook.NORTH
     val risk = nav.policeRisk
     val showRiskChip = risk != null && !nav.arrived && PoliceRisk.level(risk) != PoliceRisk.Level.LOW
-    val previewing = model.previewIndex != null && model.previewRouteId == nav.route.id
+    val previewing = model.previewIndex != null && model.previewRouteId == nav.route.id &&
+        model.previewRouteGeneration == nav.routeGeneration
 
     fun etaText(): String {
         val left = nav.progress?.remainingSeconds ?: nav.route.durationSeconds
@@ -890,7 +891,9 @@ private fun PreviewAction(icon: ImageVector, label: String, onClick: () -> Unit)
 @Composable
 fun InstructionBanner(model: AppModel, nav: Navigator) {
     val dark = LocalDark.current
-    val previewIndex = model.previewIndex?.takeIf { model.previewRouteId == nav.route.id }
+    val previewIndex = model.previewIndex?.takeIf {
+        model.previewRouteId == nav.route.id && model.previewRouteGeneration == nav.routeGeneration
+    }
     val preview = previewIndex != null
     val m = previewIndex?.let { nav.route.maneuvers.getOrNull(it) } ?: nav.nextManeuver
     val leftTraffic = Geo.drivesOnLeft(m?.location ?: LatLng(0.0, 0.0))

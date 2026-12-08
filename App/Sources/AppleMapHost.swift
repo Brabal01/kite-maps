@@ -99,7 +99,9 @@ private func auroraLineRole(_ id: String) -> AuroraLineRole {
 private func normalizedOverlayItems(_ items: [MapPolylineItem]) -> [MapPolylineItem] {
     var chosen: [String: (index: Int, item: MapPolylineItem)] = [:]
     for (index, item) in items.enumerated() {
-        guard !item.id.isEmpty, item.coords.count >= 2 else { continue }
+        // Kotlin's isNotBlank(): whitespace-only ids are not stable identities.
+        guard !item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              item.coords.count >= 2 else { continue }
         let valid = item.coords.allSatisfy {
             let coord = CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng)
             return CLLocationCoordinate2DIsValid(coord)
@@ -502,6 +504,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         let normalized = normalizedOverlayItems(items)
         var present = Set<String>()
         present.reserveCapacity(normalized.count)
+        // The last desired overlay already placed in .aboveLabels. A new/replaced object can be
+        // inserted directly above it; otherwise it has no valid anchor yet and goes on top.
+        var previousDesired: AuroraPolyline?
 
         for item in normalized {
             present.insert(item.id)
@@ -511,6 +516,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let sameStyle = renderedPolylineStyle[item.id] == styleKey
             let stillOnMap = existing.map { isOverlayAttached($0) } ?? false
             if count >= 2, let existing, sameStyle, existing.pointCount == count, stillOnMap {
+                previousDesired = existing
                 continue
             }
 
@@ -519,7 +525,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 renderedPolylines.removeValue(forKey: item.id)
                 renderedPolylineStyle.removeValue(forKey: item.id)
             }
-            guard count >= 2 else { continue }
+            guard count >= 2 else {
+                // The role is not drawable, so the next role no longer has an immediate anchor.
+                previousDesired = nil
+                continue
+            }
 
             var coords = [CLLocationCoordinate2D]()
             coords.reserveCapacity(count)
@@ -538,9 +548,15 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             poly.revision = item.revision
             renderedPolylines[item.id] = poly
             renderedPolylineStyle[item.id] = styleKey
-            // Every owned object lives at .aboveLabels. Relative order is enforced below with
-            // object-based APIs; no numeric index is ever passed to MapKit.
-            mapView.addOverlay(poly, level: .aboveLabels)
+            // Insert the new object directly above its desired predecessor when that predecessor
+            // is already in this level. insertOverlay(_:above:) is for a detached/new object here;
+            // a moving overlay is handled by enforceOverlayOrder below after removal.
+            if let anchor = previousDesired, isOverlayAttached(anchor) {
+                mapView.insertOverlay(poly, above: anchor)
+            } else {
+                mapView.addOverlay(poly, level: .aboveLabels)
+            }
+            previousDesired = poly
         }
 
         let stale = renderedPolylines.keys.filter { !present.contains($0) }
@@ -552,8 +568,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         enforceOverlayOrder(normalized.compactMap { renderedPolylines[$0.id] })
     }
 
+    /** Owned polylines all live in `.aboveLabels`; membership must be checked in that level. */
     private func isOverlayAttached(_ overlay: MKOverlay) -> Bool {
-        mapView.overlays.contains { ($0 as AnyObject) === overlay }
+        mapView.overlays(in: .aboveLabels).contains { ($0 as AnyObject) === overlay }
     }
 
     private func isAnnotationAttached(_ annotation: MKAnnotation) -> Bool {
@@ -587,9 +604,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
      * The crash came from `exchangeOverlay(at:withOverlayAt:)`: those numbers were taken from the
      * flattened `mapView.overlays` array while MapKit resolves them inside the per-level ordered
      * set. A configuration swap/reattach could leave that internal set empty, producing
-     * NSRangeException even though `target < mapView.overlays.count` passed. Here both objects are
-     * verified as current members immediately before the call, and `insertOverlay(_:above:)` takes
-     * objects, not indexes. Foreign overlays are never passed or moved.
+     * NSRangeException even though `target < mapView.overlays.count` passed.
+     *
+     * `insertOverlay(_:above:)` is an insertion API, not a move: it must not be called for an
+     * overlay already attached to the level. The only object moved here is our own `upper`; it is
+     * detached first, `lower` is re-verified in `.aboveLabels`, and then `upper` is inserted above
+     * it (or appended to the level if the anchor disappeared). Foreign overlays are never touched.
      */
     private func enforceOverlayOrder(_ desired: [AuroraPolyline]) {
         guard !isDestroyed, desired.count > 1 else { return }
@@ -600,11 +620,17 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                   renderedPolylines[upper.lineId] === upper,
                   isOverlayAttached(lower),
                   isOverlayAttached(upper) else { continue }
-            let overlays = mapView.overlays
-            guard let lowerIndex = overlays.firstIndex(where: { ($0 as AnyObject) === lower }),
-                  let upperIndex = overlays.firstIndex(where: { ($0 as AnyObject) === upper }),
+            let levelOverlays = mapView.overlays(in: .aboveLabels)
+            guard let lowerIndex = levelOverlays.firstIndex(where: { ($0 as AnyObject) === lower }),
+                  let upperIndex = levelOverlays.firstIndex(where: { ($0 as AnyObject) === upper }),
                   upperIndex <= lowerIndex else { continue }
-            // Both are verified members of the same .aboveLabels level at this instant.
+            // Detach only the owned object that is moving. The public insertion API rejects an
+            // overlay that is still attached, so this ordering is deliberate.
+            mapView.removeOverlay(upper)
+            guard isOverlayAttached(lower) else {
+                mapView.addOverlay(upper, level: .aboveLabels)
+                continue
+            }
             mapView.insertOverlay(upper, above: lower)
         }
     }

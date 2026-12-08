@@ -1458,7 +1458,10 @@ class KiteMap(private val model: AppModel) {
             if (d != null && !d.reversed && model.nav == null && me != null) sel.add(point(me, mapOf("id" to "origin", "icon" to "pin-origin", "anchor" to "center", "label" to "")))
         }
         val n = model.nav
-        val pi = model.previewIndex?.takeIf { model.previewRouteId == n?.route?.id }
+        val pi = model.previewIndex?.takeIf {
+            n != null && model.previewRouteId == n.route.id &&
+                model.previewRouteGeneration == n.routeGeneration
+        }
         if (n != null && pi != null) n.route.maneuvers.getOrNull(pi)?.let { m ->
             sel.add(point(m.location, mapOf("id" to "preview-turn", "icon" to "pin-selected", "anchor" to "bottom", "label" to "Preview")))
         }

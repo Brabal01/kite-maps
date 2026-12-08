@@ -59,14 +59,20 @@ different collection than the API actually indexed. A size check cannot make thi
   untouched, recreated, added or removed. A GPS tick never removes/re-adds the whole set.
 - Only a real theme/basemap/navigation `preferredConfiguration` change sets `needsOverlayRebuild`;
   that one pass removes only overlays this host owns and re-adds them in the invariant order.
-- Draw order is enforced with the public object-based `insertOverlay(_:above:)` API. Both objects
-  are verified as current members immediately before the call; foreign overlays are never passed.
+- Owned overlays live in `.aboveLabels`, so membership and relative order are inspected with
+  `mapView.overlays(in: .aboveLabels)`, never the flattened `mapView.overlays` array. A new/replaced
+  object is inserted directly above its already-attached desired predecessor, otherwise appended
+  with `addOverlay(_:level:)`.
+- Reordering uses the public object-based `insertOverlay(_:above:)` API. It is an insertion API, not
+  a move: the owned object being moved is detached first, the anchor is re-verified in
+  `.aboveLabels`, and only then is the object inserted (or appended if the anchor vanished). Foreign
+  overlays are never passed, removed or moved.
 - All map mutations run on the main queue. `destroy()` is queued there too and sets a destroyed
   guard before clearing the delegate and owned objects.
 - Every render carries a monotonic snapshot ticket; a late/out-of-order snapshot is rejected.
-- The native host mirrors the shared planner: blank/duplicate ids collapse deterministically, dead
-  geometry is dropped, at most one active route survives, and roles sort base → alternative →
-  driven → active route → traffic → maneuver highlight → measurement.
+- The native host mirrors the shared planner: blank/whitespace ids, duplicate ids and dead geometry
+  collapse deterministically, at most one active route survives, and roles sort base → alternative
+  → driven → active route → traffic → maneuver highlight → measurement.
 
 ### Shared/core planner (`android/core/.../MapOverlayPlanner.kt`)
 
@@ -78,7 +84,9 @@ different collection than the API actually indexed. A size check cannot make thi
   guard, and reads `previewRouteId` / `routeGeneration` so a reroute or preview change rebuilds
   the snapshot.
 - `AppModel`/`Navigator` key a maneuver preview to the adopted route generation; a reroute with the
-  same public route id still voids the old step preview.
+  same public route id still voids the old step preview. `preview-highlight`, `preview-turn`, the
+  MapLibre preview pin and the instruction banner require both the route id and route generation to
+  match, so an old step can never leak into a new route.
 
 ## Tests
 

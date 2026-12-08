@@ -1720,7 +1720,9 @@ class AppModel {
         val steps = shownSteps(n)
         if (steps.isEmpty()) return
         val live = liveStep(n, steps)
-        val current = previewIndex?.takeIf { previewRouteId == n.route.id }?.let { steps.indexOf(it) } ?: live
+        val current = previewIndex
+            ?.takeIf { previewRouteId == n.route.id && previewRouteGeneration == n.routeGeneration }
+            ?.let { steps.indexOf(it) } ?: live
         val next = (current + step).coerceIn(live, steps.lastIndex)
         if (step < 0 && current <= live) {
             if (previewIndex != null) endManeuverPreview(recenter = true)
@@ -1912,7 +1914,7 @@ class AppModel {
         ) clearPreview()
         // A previewed instruction that has now been driven past: return to live guidance once.
         val pi = previewIndex
-        if (pi != null && previewRouteId == n.route.id) {
+        if (pi != null && previewRouteId == n.route.id && previewRouteGeneration == n.routeGeneration) {
             val next = n.progress?.nextIndex
             if (n.arrived || (next != null && next > pi)) endManeuverPreview(recenter = true)
         }
