@@ -116,6 +116,8 @@ data class MapRenderSnapshot(
     val userLng: Double,
     val hasUserHeading: Boolean,
     val userHeading: Double,
+    /** A cached/last-known dot must never look like a live "here now" position. */
+    val userStale: Boolean,
     /** Apple's own passive POIs. False only when an authorised Google map layer is really active. */
     val showApplePoi: Boolean,
     val navigating: Boolean,
@@ -696,6 +698,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         userLng = validFix?.lng ?: 0.0,
         hasUserHeading = showUser && (validFix?.courseKnown == true) && (validFix?.speed ?: 0.0) > 0.5,
         userHeading = validFix?.course ?: 0.0,
+        userStale = showUser && (validFix?.ageMs ?: 0L) > 30_000L,
         // If Google's map layer is unavailable, keep Apple's real places rather than an empty map
         // under a "Google Places" label. The preference is kept separately in Settings.
         showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable),

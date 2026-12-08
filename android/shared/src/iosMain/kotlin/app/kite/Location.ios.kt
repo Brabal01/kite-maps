@@ -35,7 +35,7 @@ actual object GpsHardware {
     init {
         manager.delegate = delegate
         manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.activityType = CLActivityTypeAutomotiveNavigation
+        manager.activityType = CLActivityTypeOtherNavigation
         manager.pausesLocationUpdatesAutomatically = false
     }
 
@@ -66,10 +66,17 @@ actual object GpsHardware {
 
     actual fun request(intervalMs: Long, navigating: Boolean, onFix: (Fix, Boolean) -> Unit) {
         this.onFix = onFix
-        manager.distanceFilter = if (navigating) kCLDistanceFilterNone else 5.0
+        // Browsing is walking/other navigation, not a car: automotive filtering can suppress a
+        // usable city fix or over-smooth a pedestrian. Navigation switches it back to driving.
+        manager.activityType = if (navigating) CLActivityTypeAutomotiveNavigation else CLActivityTypeOtherNavigation
+        manager.distanceFilter = if (navigating) kCLDistanceFilterNone else 1.0
         // A drive keeps going with the screen off, like on Android with its drive notification.
         manager.allowsBackgroundLocationUpdates = navigating
         manager.showsBackgroundLocationIndicator = navigating
+        // A repeated start without a stop sends no new initial event. Stopping first makes both a
+        // foreground re-entry and "Moje poloha" request a concrete fresh measurement, while the
+        // next start keeps continuous updates running.
+        manager.stopUpdatingLocation()
         manager.startUpdatingLocation()
     }
 

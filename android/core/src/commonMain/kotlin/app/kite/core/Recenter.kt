@@ -17,6 +17,14 @@ data class RecenterFix(
     val fresh: Boolean
         get() = hasPosition && ageMs in 0..30_000L &&
             accuracyMeters.isFinite() && accuracyMeters in 0.0..100.0
+
+    /** A fresh but coarse fix from approximate location permission. Real, just not precise. */
+    val approximate: Boolean
+        get() = hasPosition && ageMs in 0..30_000L &&
+            accuracyMeters.isFinite() && accuracyMeters > 100.0 && accuracyMeters <= 5_000.0
+
+    /** A fix that may move the camera now: precise by default, coarse only when that is all we have. */
+    fun usable(allowApproximate: Boolean): Boolean = fresh || (allowApproximate && approximate)
 }
 
 /**
@@ -36,27 +44,27 @@ class RecenterIntent {
         private set
 
     /** True when the request can be applied now; false means it is waiting for a fresh fix/map. */
-    fun request(fix: RecenterFix?, mapReady: Boolean): Boolean {
+    fun request(fix: RecenterFix?, mapReady: Boolean, allowApproximate: Boolean = false): Boolean {
         generation++
-        val canApply = fix != null && fix.fresh && mapReady
+        val canApply = fix != null && fix.usable(allowApproximate) && mapReady
         waiting = !canApply
         if (canApply) generation++
         return canApply
     }
 
     /** A valid fix arrived. Consumes the pending request exactly once. */
-    fun onFix(fix: RecenterFix): Boolean {
+    fun onFix(fix: RecenterFix, allowApproximate: Boolean = false): Boolean {
         if (!waiting) return false
-        if (!fix.fresh) return false
+        if (!fix.usable(allowApproximate)) return false
         waiting = false
         generation++
         return true
     }
 
     /** A map became ready after the request: apply the current fresh fix if there is one. */
-    fun onMapReady(fix: RecenterFix?): Boolean {
+    fun onMapReady(fix: RecenterFix?, allowApproximate: Boolean = false): Boolean {
         if (!waiting) return false
-        if (fix == null || !fix.fresh) return false
+        if (fix == null || !fix.usable(allowApproximate)) return false
         waiting = false
         generation++
         return true

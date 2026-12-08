@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import app.kite.core.KeyValue
 import app.kite.core.LatLng
@@ -129,6 +130,19 @@ fun KiteScreen(model: AppModel = Kite.model) {
     // Kept on while driving; once arrived the phone goes in a pocket, so the screen may sleep.
     val screenOn = model.transitJourney != null || model.nav?.let { !it.arrived } ?: (model.cruise != null)
     LaunchedEffect(screenOn) { keepScreenOn(screenOn) }
+    // A GPS stream that stops must not leave a fresh-looking blue dot: repaint once the last fix
+    // crosses the stale threshold. Every accepted fix restarts this, so live updates stay cheap.
+    LaunchedEffect(LocationService.last?.elapsedMs) {
+        if (LocationService.last == null) return@LaunchedEffect
+        while (true) {
+            delay(5_000)
+            val f = LocationService.last ?: break
+            if (f.ageMs > 30_000L) {
+                model.mapTick++
+                break
+            }
+        }
+    }
     // The iPhone keyboard and clock follow Kite's theme, so dark mode gets a dark keyboard.
     val darkLook = LocalDark.current
     LaunchedEffect(darkLook) { matchSystemLook(darkLook) }

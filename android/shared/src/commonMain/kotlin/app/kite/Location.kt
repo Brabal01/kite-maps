@@ -36,6 +36,14 @@ val Fix.usableForRoute: Boolean
         ageMs in 0..120_000 && accuracy.isFinite() && accuracy in 0.0..200.0
 
 /**
+ * A fix current enough to be the start of a new route. A cold-start or last-known cache may be
+ * shown on the map, but it must not silently become the origin of a route planned from somewhere
+ * the user has already left.
+ */
+val Fix.freshForRoute: Boolean
+    get() = usableForRoute && ageMs in 0..30_000 && accuracy in 0.0..100.0
+
+/**
  * The phone's own GPS (Android's LocationManager, Apple's Core Location), with no Google Play
  * Services. Kite's rules about which fixes to use are in [LocationService], the same on both.
  */
@@ -108,8 +116,11 @@ object LocationService {
         if (wasOff && !systemOff && started) request()
         if (authorized) denied = false
         // Only while Kite is on screen or driving: the Location switch flipped with Kite in the
-        // background mustn't turn GPS back on.
-        if (authorized && (visible || navigating)) start()
+        // background mustn't turn GPS back on. A foreground/re-entered shell asks again even if
+        // the started flag survived a drive, so iOS cannot leave us with a silent stopped stream.
+        if (authorized && (visible || navigating)) {
+            if (!started) start() else request()
+        }
     }
 
     /** Asks for location access (once the welcome screens are done). */
@@ -135,6 +146,24 @@ object LocationService {
             last = seeded
             onUpdate?.invoke(seeded)
         }
+    }
+
+    /**
+     * "Moje poloha" after a stale cache, a background pause or a fallen-behind provider: keep the
+     * last known position on screen, but ask the phone for a new measurement now instead of
+     * trusting the started flag. The existing intake still rejects an impossible/old sample.
+     */
+    fun requestFresh() {
+        if (!authorized) {
+            ask()
+            return
+        }
+        if (!visible && !navigating) return
+        if (!started) {
+            start()
+            return
+        }
+        request()
     }
 
     /** Full-rate GPS for a drive (it keeps running with the screen off). */

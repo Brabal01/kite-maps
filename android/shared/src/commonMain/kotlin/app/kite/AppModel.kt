@@ -232,6 +232,16 @@ class AppModel {
     var navPanelHeightDp by mutableStateOf(96f)
     /** Actual measured top banner height (including the status bar), for preview camera padding. */
     var navHeaderHeightDp by mutableStateOf(240f)
+    /** Measured top map card and bottom planning sheet, for a full-route fit that uses free map. */
+    var directionsTopInsetDp by mutableStateOf(140f)
+    var directionsBottomInsetDp by mutableStateOf(300f)
+    /** Target height when the sheet is collapsed to PEEK (content + bottom safe area). */
+    var directionsPeekInsetDp by mutableStateOf(260f)
+    /** One explicit whole-route fit waiting for a real layout. */
+    private var pendingRouteFit = false
+    private var pendingRouteFitExplicit = false
+    /** Identity of the last route/variant camera request; a new selection invalidates the old one. */
+    private val routeFrameRequest = RouteFrameRequest()
     /** Generation of the last camera fit; an older async fit must not move the map. */
     private var fitGeneration = 0
     /** Moves the nav arrow and camera every frame between GPS fixes. */
@@ -280,6 +290,16 @@ class AppModel {
     fun edit(f: (DirectionsState) -> DirectionsState) { directions?.let { directions = f(it) } }
 
     val userLatLng: LatLng? get() = location.last?.coord
+
+    /**
+     * The current position as a route origin. A last-known cache may still be drawn, but a route
+     * must not start from somewhere the user has already left.
+     */
+    val userLatLngForRoute: LatLng? get() = location.last?.takeIf { it.freshForRoute }?.coord
+
+    /** One automatic first-fix centre, until a real map gesture says the user owns the camera. */
+    var firstFixCenterAllowed = true
+        private set
 
     // Search
 
@@ -565,7 +585,7 @@ class AppModel {
 
     /** Remember where the car is: here, now, with the street name when one is found. */
     fun saveParking() {
-        val me = userLatLng ?: run {
+        val me = userLatLngForRoute ?: run {
             notice = if (location.denied) "Location is off for Kite. Turn it on in Settings to save where you parked."
             else "Still finding your location. Try again in a moment."
             return
@@ -607,6 +627,10 @@ class AppModel {
         cancelPendingRecenter()
         autoStart = false
         directions = DirectionsState(destination = place, mode = settings.defaultMode)
+        cancelRouteFrameIntent()
+        directionsTopInsetDp = 140f
+        directionsBottomInsetDp = 300f
+        directionsPeekInsetDp = 260f
         plannerFitAllowed = true
         // Map first (Matteo, 2026-11-22): the panel starts small, showing just the picked route and Go.
         detent = SheetDetent.PEEK
@@ -616,6 +640,7 @@ class AppModel {
     fun closeDirections() {
         closeTransitLine()
         cancelPendingRecenter()
+        cancelRouteFrameIntent()
         autoStart = false
         directions = null
         showSteps = false
@@ -626,6 +651,7 @@ class AppModel {
     }
 
     fun reverseDirections() {
+        cancelRouteFrameIntent()
         edit { it.copy(reversed = !it.reversed, routes = emptyMap(), selected = 0, trips = null, trip = 0,
             avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null) }
         plannerFitAllowed = true
@@ -635,6 +661,7 @@ class AppModel {
     fun setMode(m: TravelMode) {
         // For this trip only: the default stays as set in Settings (Matteo, 2026-11-22).
         if (directions?.transit == true) detent = SheetDetent.PEEK
+        cancelRouteFrameIntent()
         edit { it.copy(transit = false, mode = m, selected = 0) }
         plannerFitAllowed = true
         frameRoute()
@@ -658,11 +685,13 @@ class AppModel {
 
     /** 0 leave now, 1 depart at, 2 arrive by. */
     fun setTransitTime(kind: Int, atMillis: Long) {
+        cancelRouteFrameIntent()
         edit { it.copy(transitTime = if (kind == 0) null else atMillis, arriveBy = kind == 2) }
         loadTransit()
     }
 
     fun showTransit() {
+        cancelRouteFrameIntent()
         edit { it.copy(transit = true) }
         plannerFitAllowed = true
         // Trains and buses come as a list to pick from, so the panel opens up to show it.
@@ -672,9 +701,15 @@ class AppModel {
         frameRoute()
     }
 
-    fun selectTrip(i: Int) { edit { it.copy(trip = i) }; plannerFitAllowed = true; frameRoute() }
+    fun selectTrip(i: Int) {
+        cancelRouteFrameIntent()
+        edit { it.copy(trip = i) }
+        plannerFitAllowed = true
+        frameRoute()
+    }
 
     fun selectRoute(i: Int) {
+        cancelRouteFrameIntent()
         edit { it.copy(selected = i) }
         plannerFitAllowed = true
         frameRoute()
@@ -779,19 +814,19 @@ class AppModel {
 
     private fun loadAllModes() {
         val d = directions ?: return
-        val me = d.origin?.location ?: location.last?.takeIf { it.usableForRoute }?.coord
+        val me = d.origin?.location ?: location.last?.takeIf { it.freshForRoute }?.coord
         if (me == null) {
             val why = when {
                 location.denied -> LOCATION_OFF_TEXT
                 location.systemOff -> "Location is off on this phone. Turn it on in Settings to get directions from where you are."
                 location.hardwareError != null -> location.hardwareError!!
+                location.last != null -> "Still finding your current location…"
                 else -> "Waiting for your location…"
             }
             edit { it.copy(errors = TravelMode.entries.associateWith { why }, tripsError = why, trips = emptyList()) }
             if (!location.denied && !location.systemOff) {
                 // One relevant use may ask once; afterwards only a real fix or the user's manual start moves on.
-                if (!LocationService.authorized) location.ask()
-                location.start()
+                location.requestFresh()
                 val intent = planIntent(d)
                 if (pendingPlanJob?.isActive == true && pendingPlanIntent == intent) return
                 pendingPlanJob?.cancel()
@@ -799,14 +834,14 @@ class AppModel {
                 pendingPlanJob = scope.launch {
                     // Up to 20 s, then a concrete next step instead of an endless spinner.
                     var waited = 0
-                    while (waited < 80 && location.last?.takeIf { it.usableForRoute } == null) {
+                    while (waited < 80 && location.last?.takeIf { it.freshForRoute } == null) {
                         if (planIntent(directions ?: return@launch) != intent) return@launch
                         delay(250)
                         waited++
                     }
                     val now = directions ?: return@launch
                     if (planIntent(now) != intent) return@launch
-                    if (location.last?.takeIf { it.usableForRoute } != null) {
+                    if (location.last?.takeIf { it.freshForRoute } != null) {
                         pendingPlanJob = null
                         pendingPlanIntent = null
                         // Re-enter the normal path exactly once, with the fix now present.
@@ -866,7 +901,11 @@ class AppModel {
     /** Transit trips for the current trip, leaving now or at the picked time. */
     fun loadTransit() {
         val d = directions ?: return
-        val me = d.origin?.location ?: userLatLng ?: return
+        val me = d.origin?.location ?: userLatLngForRoute ?: run {
+            location.requestFresh()
+            edit { it.copy(trips = null, tripsError = "Still finding your current location…", trip = 0) }
+            return
+        }
         transitLoadedAt = nowMillis()
         // A new request either way, so one still loading can't put back trips without the stops.
         transitRequest++
@@ -1060,29 +1099,81 @@ class AppModel {
     }
 
     /** Explicit "show the whole plan" after the user has looked around. */
-    fun fitPlannedRoute() {        if (directions == null) return
+    fun fitPlannedRoute() {
+        if (directions == null) return
+        // The whole selected route needs the map, not the expanded sheet. Collapse first, then fit
+        // with the target PEEK inset so the animation cannot hide one end of the route.
+        if (detent != SheetDetent.PEEK) detent = SheetDetent.PEEK
         plannerFitAllowed = true
-        frameRoute()
+        pendingRouteFit = true
+        pendingRouteFitExplicit = true
+        flushPendingRouteFit()
+        // Explicit view owns the camera: a late mode/route answer must not fit over it.
+        plannerFitAllowed = false
     }
 
     fun frameRoute() {
         val d = directions ?: run { mapTick++; return }
-        val trip = d.pickedTrip
-        val r = d.route
-        if (trip == null && r == null) { mapTick++; return }
+        if (d.pickedTrip == null && d.route == null) { mapTick++; return }
         // A late mode answer, GPS tick or panel resize must not pull a map the user is inspecting.
         if (!plannerFitAllowed) { mapTick++; return }
         plannerFitAllowed = false
-        if (trip != null) {
-            if (trip.path.size >= 2) frame(trip.path, bottomFraction = 0.42f)
+        pendingRouteFit = true
+        pendingRouteFitExplicit = false
+        flushPendingRouteFit()
+    }
+
+    /** Apply a whole-route request once a real map/layout exists. Never consumes a newer route. */
+    private fun flushPendingRouteFit() {
+        if (!pendingRouteFit) return
+        if (!mapReadyForCamera()) { mapTick++; return }
+        val d = directions
+        if (d == null) {
+            pendingRouteFit = false
+            pendingRouteFitExplicit = false
             mapTick++
             return
         }
-        // Every route in view (the grey ones too), so picking another one doesn't make the map jump.
-        val all = if (nav == null) d.current.flatMap { it.polyline } else r!!.polyline
-        // The slim one-row top bar when there are no stops and you start where you are; the full box otherwise.
-        val top = if (d.stops.isEmpty() && d.origin == null) 120 else 170 + d.stops.size * 42
-        frame(all.ifEmpty { r!!.polyline }, bottomFraction = 0.34f, top = top)
+        val explicit = pendingRouteFitExplicit
+        pendingRouteFit = false
+        pendingRouteFitExplicit = false
+        frameSelectedRoute(d, explicit)
+    }
+
+    private fun frameSelectedRoute(d: DirectionsState, explicit: Boolean) {
+        val trip = d.pickedTrip
+        val route = d.route
+        if (trip == null && route == null) { mapTick++; return }
+        val key = selectedRouteKey(d) ?: return
+        val token = routeFrameRequest.begin(key)
+        val origin = d.origin?.location
+        val stops = d.stops.map { it.location }
+        val destination = d.destination.location
+        val points = if (trip != null) {
+            RouteFrame.transitPoints(trip, origin, stops, destination)
+        } else {
+            val r = route ?: return
+            RouteFrame.drivingPoints(r, origin ?: r.polyline.firstOrNull(), stops, destination)
+        }
+        if (points.size < 2) { mapTick++; return }
+        val top = directionsTopInsetDp.toInt()
+            .coerceIn(96, (mapHeightDp * 0.45f).toInt().coerceAtLeast(96))
+        val maxBottom = (mapHeightDp * 0.62f).toInt().coerceAtLeast(150)
+        val bottom = (if (explicit) directionsPeekInsetDp else directionsBottomInsetDp)
+            .toInt().coerceIn(150, maxBottom)
+            .coerceAtMost((mapHeightDp.toInt() - top - 120).coerceAtLeast(120))
+        frame(points, top = top, bottom = bottom, left = 24, right = 24,
+            routeKey = key, routeToken = token)
+    }
+
+    private fun selectedRouteKey(d: DirectionsState?): String? = d?.let {
+        RouteFrame.key(it.route?.id, it.pickedTrip?.id, it.transit, if (it.transit) it.trip else it.selected)
+    }
+
+    private fun cancelRouteFrameIntent() {
+        routeFrameRequest.invalidate()
+        pendingRouteFit = false
+        pendingRouteFitExplicit = false
     }
 
     /** Police risk within about a kilometre of you, from remembered and live Waze police reports. */
@@ -1158,7 +1249,7 @@ class AppModel {
         val first = plan.phases.firstOrNull() ?: return plan
         if (first.kind != TransitPhaseKind.WAIT) return plan
         val stop = first.from ?: return plan
-        val here = location.last?.coord ?: return plan
+        val here = location.last?.takeIf { it.freshForRoute }?.coord ?: return plan
         val meters = here.distanceTo(stop)
         if (meters <= 80.0) return plan
         val seconds = meters / 1.35
@@ -1225,7 +1316,7 @@ class AppModel {
     }
 
     private fun earlyAlight(s: TransitJourneyState) {
-        val here = location.last?.takeIf { it.usableForRoute && it.ageMs <= 60_000 }?.coord
+        val here = location.last?.takeIf { it.freshForRoute }?.coord
         if (here == null) {
             transitStartError = "Waiting for your location before an early exit."
             mapTick++
@@ -1611,7 +1702,10 @@ class AppModel {
         }
         if (nav == null) {
             plannerFitAllowed = false
+            firstFixCenterAllowed = false
             fitGeneration++
+            pendingRouteFit = false
+            pendingRouteFitExplicit = false
         }
     }
 
@@ -1954,7 +2048,8 @@ class AppModel {
         }
         val m = map
         val fix = location.last
-        val canApply = recenterIntent.request(recenterModel(fix), mapReady = mapReadyForCamera())
+        val allowApproximate = location.reducedAccuracy
+        val canApply = recenterIntent.request(recenterModel(fix), mapReady = mapReadyForCamera(), allowApproximate = allowApproximate)
         if (canApply && m != null && fix != null) {
             applyCenterOnFix(m, fix)
             clearWaitingNotice()
@@ -1962,15 +2057,19 @@ class AppModel {
         }
         // No map or no fresh fix yet: keep one explicit request and one visible status. A later
         // manual pan cancels it; a slow fix still fulfils it instead of being discarded.
-        if (!LocationService.authorized) location.ask()
-        location.start()
-        notice = WAITING_LOCATION_TEXT
+        location.requestFresh()
+        notice = if (fix != null) LAST_KNOWN_LOCATION_TEXT else WAITING_LOCATION_TEXT
+        mapTick++
         val generation = recenterIntent.generation
         recenterNoticeJob?.cancel()
         recenterNoticeJob = scope.launch {
             delay(20_000)
             if (recenterIntent.waiting && recenterIntent.generation == generation) {
-                notice = location.hardwareError ?: "Still waiting for a GPS fix. Check that Location Services are on."
+                notice = location.hardwareError ?: if (location.last != null) {
+                    "Still showing your last known location. Check that Location Services is on."
+                } else {
+                    "Still waiting for a GPS fix. Check that Location Services is on."
+                }
             }
         }
     }
@@ -1990,7 +2089,7 @@ class AppModel {
         val m = map ?: return false
         val fix = location.last ?: return false
         val model = recenterModel(fix) ?: return false
-        if (!recenterIntent.onFix(model)) return false
+        if (!recenterIntent.onFix(model, allowApproximate = location.reducedAccuracy)) return false
         applyCenterOnFix(m, fix)
         clearWaitingNotice()
         return true
@@ -1998,6 +2097,9 @@ class AppModel {
 
     private fun applyCenterOnFix(m: MapHandle, f: Fix) {
         lastCameraIntentAt = elapsedRealtime()
+        firstFixCenterAllowed = false
+        val coarse = !RecenterFix(f.lat, f.lng, f.ageMs, f.accuracy).fresh
+        if (coarse) notice = "Approximate location · precise location is off in Settings."
         val n = nav
         if (n != null) {
             n.following = true
@@ -2006,12 +2108,13 @@ class AppModel {
             return
         }
         // In 3D or 2D, Centre on me picks up following again. North-up keeps a plain centre.
-        if (browseLook != MapLook.NORTH) {
+        if (browseLook != MapLook.NORTH && !coarse) {
             browseFollowing = true
             followBrowse(f, entering = true)
         } else {
             browseFollowing = false
-            MapCam.animate(m, CameraPosition.Builder().target(f.coord).zoom(MapCam.zoomFor(1200.0, f.lat, mapWidthDp))
+            val meters = if (coarse) 4_000.0 else 1_200.0
+            MapCam.animate(m, CameraPosition.Builder().target(f.coord).zoom(MapCam.zoomFor(meters, f.lat, mapWidthDp))
                 .tilt(0.0).bearing(0.0).build(), ms = 500)
         }
     }
@@ -2023,7 +2126,7 @@ class AppModel {
     }
 
     private fun clearWaitingNotice() {
-        if (notice == WAITING_LOCATION_TEXT) notice = null
+        if (notice == WAITING_LOCATION_TEXT || notice == LAST_KNOWN_LOCATION_TEXT) notice = null
     }
 
 
@@ -2046,6 +2149,7 @@ class AppModel {
         fitGeneration++
         // The map may have had zero size when the user tapped: try the same request now that it is real.
         tryApplyPendingRecenter()
+        flushPendingRouteFit()
     }
 
     /** The map surface has a real measured size (KiteScreen's onSizeChanged, both renderers). */
@@ -2053,17 +2157,22 @@ class AppModel {
         val changed = widthPx != mapLayoutWidth || heightPx != mapLayoutHeight
         mapLayoutWidth = widthPx
         mapLayoutHeight = heightPx
-        if (changed && mapLaidOut) tryApplyPendingRecenter()
+        if (changed && mapLaidOut) {
+            tryApplyPendingRecenter()
+            flushPendingRouteFit()
+        }
     }
 
     /** The native renderer reports that it is on screen and its camera is usable. */
     fun onMapCameraSettled() {
         tryApplyPendingRecenter()
+        flushPendingRouteFit()
     }
 
     private fun mapReadyForCamera(): Boolean = map?.let { it.isReady && mapLaidOut } == true
 
-    fun frame(points: List<LatLng>, bottomFraction: Float = 0.45f, top: Int = 130, bottom: Int? = null) {
+    fun frame(points: List<LatLng>, bottomFraction: Float = 0.45f, top: Int = 130, bottom: Int? = null,
+              left: Int = 40, right: Int = 40, routeKey: String? = null, routeToken: Long? = null) {
         val m = map ?: return
         if (points.isEmpty()) return
         // Showing a place or a route: stop following, or the next fix would pull the map away.
@@ -2078,19 +2187,22 @@ class AppModel {
         val b = LatLngBounds.Builder().apply { points.forEach { include(it) } }.build()
         val bottomPad = bottom ?: (mapHeightDp * bottomFraction + 20).toInt()
         // The result is only valid for the map instance, route revision and previewed instruction
-        // that asked for it. A quick swipe, reroute or renderer switch voids the old animation.
+        // that asked for it. A quick swipe, reroute, renderer switch or a new selected route voids
+        // the old animation before it can steal the camera.
         val expectedRouteId = nav?.route?.id
         val expectedPreview = previewIndex
-        MapCam.fit(m, scope, b, intArrayOf(40, top, 40, bottomPad), ms = 600,
+        MapCam.fit(m, scope, b, intArrayOf(left, top, right, bottomPad), ms = 600,
             widthDp = mapWidthDp, heightDp = mapHeightDp, valid = {
                 m === map && generation == fitGeneration && nav?.following != true &&
-                    nav?.route?.id == expectedRouteId && previewIndex == expectedPreview
+                    nav?.route?.id == expectedRouteId && previewIndex == expectedPreview &&
+                    (routeToken == null || (routeKey != null && routeFrameRequest.accepts(routeToken, selectedRouteKey(directions))))
             })
     }
 
     companion object {
         const val LOCATION_OFF_TEXT = "Location is off for Kite. Turn it on in Settings to get directions from where you are."
         const val WAITING_LOCATION_TEXT = "Waiting for your location…"
+        const val LAST_KNOWN_LOCATION_TEXT = "Last known location · waiting for a fresh GPS fix…"
     }
 }
 

@@ -156,6 +156,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
     val controller = remember(bridge) {
         bridge.createController(object : AppleMapCallbacks {
+            private val pressGate = MapPressGate()
             private var lastHeadingAt = 0L
             private var feedAt = 0L
             private var feedLat = Double.NaN
@@ -281,6 +282,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             }
 
             override fun onMapTapped(lat: Double, lng: Double) {
+                if (!pressGate.tap(elapsedRealtime())) return
                 if (model.nav != null || model.directions != null) return
                 if (model.completeMeasureWith(LatLng(lat, lng))) return
                 if (model.selected != null) model.closePlace()
@@ -289,6 +291,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
             override fun onMapLongPressed(lat: Double, lng: Double) {
                 if (model.nav != null || model.directions != null) return
+                if (!pressGate.longPress(LatLng(lat, lng), elapsedRealtime())) return
                 haptic(long = true)
                 model.dropPin(LatLng(lat, lng))
             }
@@ -344,11 +347,16 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             handle.moveCamera(CameraUpdateFactory.newCameraPosition(savedCam))
         } else {
             val initialFix = LocationService.last
-            if (initialFix != null) {
+            if (initialFix != null && initialFix.freshForRoute && model.firstFixCenterAllowed) {
                 movedToUser.value = true
                 handle.moveCamera(CameraUpdateFactory.newLatLngZoom(initialFix.coord, 15.0))
+            } else if (initialFix != null && initialFix.usableForRoute && model.firstFixCenterAllowed) {
+                // A last-known cache gets a wide, honest first view; the first fresh fix still
+                // centres precisely unless the user pans first.
+                handle.moveCamera(CameraUpdateFactory.newLatLngZoom(initialFix.coord, 12.0))
             } else {
-                // A neutral starting view. This is only the camera: it is never used as a route origin.
+                // A neutral starting view. This is only the camera: it is never used as a route
+                // origin, and the first genuinely fresh fix will still centre.
                 handle.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(51.5074, -0.1278), 11.0))
             }
         }
@@ -370,6 +378,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     val latestFix = LocationService.last
     LaunchedEffect(latestFix?.lat, latestFix?.lng) {
         val f = latestFix ?: return@LaunchedEffect
+        if (!f.freshForRoute || !model.firstFixCenterAllowed) return@LaunchedEffect
         if (!movedToUser.value) {
             movedToUser.value = true
             if (model.recenterPending || elapsedRealtime() - model.lastCameraIntentAt < 10_000L) return@LaunchedEffect

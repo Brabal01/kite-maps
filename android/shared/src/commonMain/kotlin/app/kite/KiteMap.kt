@@ -56,7 +56,8 @@ class KiteMap(private val model: AppModel) {
     private val scope get() = model.scope
     private var styleReady = false
     private var movedToUser = false
-    private var pinDroppedAt = 0L
+    private var movedToLastKnown = false
+    private val pressGate = MapPressGate()
     private val originalLabels = mutableMapOf<String, Triple<PropertyValue<*>, PropertyValue<*>, PropertyValue<*>>>()
     private var roadQuery: Job? = null
     private var lastResultsKey = ""
@@ -203,6 +204,7 @@ class KiteMap(private val model: AppModel) {
         styleReady = false
         map = null
         model.map = null
+        pressGate.reset()
     }
 
     /** The map has loaded Kite's style: changes go to it from now on. */
@@ -252,13 +254,18 @@ class KiteMap(private val model: AppModel) {
         val st = style ?: return
         moveToUserOnce(f)
         val show = model.nav == null && LocationService.authorized
-        val key = if (show) fmt("%.6f,%.6f,%.0f,%.0f", f.lat, f.lng, f.accuracy, if (f.courseKnown) f.course else -1.0) else ""
+        val stale = f.ageMs > 30_000L
+        val key = if (show) fmt("%.6f,%.6f,%.0f,%.0f,%s", f.lat, f.lng, f.accuracy, if (f.courseKnown) f.course else -1.0, if (stale) "last" else "now") else ""
         if (key == lastMeKey) return
         lastMeKey = key
         if (!show) { setShape(st, "vela-me", emptyList()); return }
         // Metres to screen points at zoom 0, so the map can grow the accuracy ring with the zoom.
         val r0 = f.accuracy * 512 / (40_075_016.686 * cos(f.lat * PI / 180))
-        setShape(st, "vela-me", listOf(point(f.coord, mapOf("r0" to r0, "bearing" to if (f.courseKnown && f.speed > 0.5) f.course else null))))
+        setShape(st, "vela-me", listOf(point(f.coord, mapOf(
+            "r0" to r0,
+            "stale" to if (stale) 1 else 0,
+            "bearing" to if (!stale && f.courseKnown && f.speed > 0.5) f.course else null,
+        ))))
     }
 
     /** A PNG of the map as it is on screen (for "Share diagnostics"), or null if it can't be made within a few seconds. */
@@ -288,6 +295,16 @@ class KiteMap(private val model: AppModel) {
         val m = map ?: return
         if (!styleReady) return
         if (movedToUser) return
+        if (!f.freshForRoute) {
+            // A last-known cache may show the neighbourhood, but only at a wide, clearly stale
+            // view. It never consumes the first fresh centre and a pan cancels that centre.
+            if (movedToLastKnown || !f.usableForRoute || !model.firstFixCenterAllowed) return
+            if (model.recenterPending || elapsedRealtime() - model.lastCameraIntentAt < 10_000L) return
+            if (model.results.isNotEmpty() || model.selected != null || model.directions != null || model.nav != null) return
+            movedToLastKnown = true
+            m.moveCamera(CameraUpdateFactory.newLatLngZoom(f.coord, 12.0))
+            return
+        }
         // An explicit "centre on me" (pending or just applied) owns the camera: the default
         // first-fix zoom must not overwrite it a frame later.
         if (model.recenterPending || elapsedRealtime() - model.lastCameraIntentAt < 10_000L) {
@@ -600,16 +617,25 @@ class KiteMap(private val model: AppModel) {
         // Your blue dot off a route: how sure the GPS is as a soft ring, then the dot, with a pointer
         // the way you're going once you're moving.
         src("vela-me")
+        val meRadius = Expression(listOf("interpolate", listOf("exponential", 2), listOf("zoom"),
+            0, listOf("get", "r0"), 22, listOf("*", listOf("get", "r0"), 4_194_304)))
         style.addLayer(CircleLayer("vela-me-accuracy", "vela-me").withProperties(
-            circleColor(c(0x0055FF)), circleOpacity(0.15f),
-            circleRadius(Expression(listOf("interpolate", listOf("exponential", 2), listOf("zoom"),
-                0, listOf("get", "r0"), 22, listOf("*", listOf("get", "r0"), 4_194_304))))))
+            circleColor(c(0x0055FF)), circleOpacity(0.15f), circleRadius(meRadius)
+        ).apply { setFilter(eq(get("stale"), literal(0))) })
+        style.addLayer(CircleLayer("vela-me-stale-accuracy", "vela-me").withProperties(
+            circleColor(c(0x64748B)), circleOpacity(0.08f), circleRadius(meRadius)
+        ).apply { setFilter(eq(get("stale"), literal(1))) })
         style.addLayer(SymbolLayer("vela-me-heading", "vela-me").withProperties(
             iconImage("me-heading"), iconRotate(get("bearing")), iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
-            iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true))
-            .apply { setFilter(has("bearing")) })
+            iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true)
+        ).apply { setFilter(has("bearing")) })
         style.addLayer(SymbolLayer("vela-me", "vela-me").withProperties(
-            iconImage("me-dot"), iconAllowOverlap(true), iconIgnorePlacement(true)))
+            iconImage("me-dot"), iconAllowOverlap(true), iconIgnorePlacement(true)
+        ).apply { setFilter(eq(get("stale"), literal(0))) })
+        // Last known is a real position, just not "here now": a dimmed dot, never a live puck.
+        style.addLayer(SymbolLayer("vela-me-stale", "vela-me").withProperties(
+            iconImage("me-dot"), iconOpacity(0.42f), iconAllowOverlap(true), iconIgnorePlacement(true)
+        ).apply { setFilter(eq(get("stale"), literal(1))) })
 
         src(NavGlide.PUCK)
         style.addLayer(SymbolLayer(NavGlide.PUCK, NavGlide.PUCK).withProperties(
@@ -1611,7 +1637,7 @@ class KiteMap(private val model: AppModel) {
     /** A tap on the map: the thing tapped opens (looked up once the map says what's there). */
     fun tapped(at: LatLng) {
         val m = map ?: return
-        if (now() - pinDroppedAt < 1000) return
+        if (!pressGate.tap(now())) return
         if (model.completeMeasureWith(at)) return
         scope.launch { tapped(m, at) }
     }
@@ -1717,10 +1743,10 @@ class KiteMap(private val model: AppModel) {
         return true
     }
 
-    /** A long press drops a pin. */
+    /** A long press drops a pin; a duplicate callback and its release tap are ignored. */
     fun pressed(at: LatLng) {
-        pinDroppedAt = now()
         if (model.nav != null || model.directions != null) return
+        if (!pressGate.longPress(at, now())) return
         haptic(long = true)
         model.dropPin(at)
     }

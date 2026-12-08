@@ -1,6 +1,7 @@
 import Foundation
 import KiteShared
 import MapKit
+import CoreLocation
 import QuartzCore
 import UIKit
 
@@ -117,6 +118,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var measureMode = false
     /** Debounced "camera settled" callback: follow ticks are individual camera sets, not idles. */
     private var idleWork: DispatchWorkItem?
+    /** The release of a long press is still a tap in MapKit's recognizer graph; drop that one. */
+    private var tapBlockedUntil: CFTimeInterval = 0
+    private var lastLongPressAt: CFTimeInterval = 0
+    private var lastLongPressCoordinate: CLLocationCoordinate2D?
 
     var view: UIView { mapView }
 
@@ -147,6 +152,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         longPress.minimumPressDuration = 0.55
         longPress.delegate = self
         mapView.addGestureRecognizer(longPress)
+        // A normal tap fires when the finger lifts; if a long press recognized, the tap must fail
+        // instead of closing the pin the long press just dropped.
+        tap.require(toFail: longPress)
 
         // Two fingers held still on two places: measure the straight-line distance. A pinch, rotate,
         // pitch or pan starts moving the touches, so this press fails and the map gesture keeps them.
@@ -349,11 +357,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             return
         }
         let coord = CLLocationCoordinate2D(latitude: snapshot.userLat, longitude: snapshot.userLng)
+        let kind = snapshot.userStale ? "user-stale" : "user"
+        let heading = (snapshot.hasUserHeading && !snapshot.userStale) ? snapshot.userHeading : -1.0
         if let existing = userAnnotation {
             existing.coordinate = coord
-            existing.bearing = snapshot.hasUserHeading ? snapshot.userHeading : -1.0
+            existing.kind = kind
+            existing.bearing = heading
             if let v = mapView.view(for: existing) {
-                v.image = makeUserDotImage(heading: existing.bearing)
+                v.image = makeUserDotImage(heading: heading, stale: snapshot.userStale)
             }
             if !mapView.annotations.contains(where: { ($0 as AnyObject) === existing }) {
                 mapView.addAnnotation(existing)
@@ -364,10 +375,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 coordinate: coord,
                 title: nil,
                 subtitle: nil,
-                kind: "user",
+                kind: kind,
                 colorHex: 0x0055FF,
                 isSelectedPin: false,
-                bearing: snapshot.hasUserHeading ? snapshot.userHeading : -1.0
+                bearing: heading
             )
             userAnnotation = ann
             mapView.addAnnotation(ann)
@@ -841,6 +852,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     @objc private func handleMapTap(_ gr: UITapGestureRecognizer) {
         guard gr.state == .ended else { return }
+        // The finger-up that ends a long press is not a map tap; the pin it dropped must stay open.
+        guard CACurrentMediaTime() >= tapBlockedUntil else { return }
         let pt = gr.location(in: mapView)
         let coord = mapView.convert(pt, toCoordinateFrom: mapView)
 
@@ -886,9 +899,31 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
-        guard gr.state == .began else { return }
+        guard gr.state == .began, gr.numberOfTouches == 1 else { return }
+        // A created-but-hidden MKMapView or a zero-size handoff must not consume the one gesture.
+        guard mapView.window != nil, mapView.bounds.width > 1, mapView.bounds.height > 1 else { return }
         let pt = gr.location(in: mapView)
+        guard mapView.bounds.contains(pt) else { return }
+        // A long press on a real pin/POI is not a free-map pin drop; taps there keep selecting it.
+        if let hit = mapView.hitTest(pt, with: nil) {
+            var cursor: UIView? = hit
+            while let v = cursor, v !== mapView {
+                if v is MKAnnotationView { return }
+                cursor = v.superview
+            }
+        }
         let coord = mapView.convert(pt, toCoordinateFrom: mapView)
+        guard CLLocationCoordinate2DIsValid(coord) else { return }
+        let now = CACurrentMediaTime()
+        // Some recognizer graphs deliver the same began callback twice (Compose/MapKit handoff).
+        if let last = lastLongPressCoordinate, now - lastLongPressAt < 0.6 {
+            let here = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+            let previous = CLLocation(latitude: last.latitude, longitude: last.longitude)
+            if here.distance(from: previous) < 3.0 { return }
+        }
+        lastLongPressAt = now
+        lastLongPressCoordinate = coord
+        tapBlockedUntil = now + 0.9
         callbacks.onMapLongPressed(lat: coord.latitude, lng: coord.longitude)
     }
 
@@ -985,12 +1020,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
         guard let ann = annotation as? AuroraAnnotation else { return nil }
 
-        if ann.kind == "user" {
+        if ann.kind == "user" || ann.kind == "user-stale" {
             let id = "aurora.user"
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
             v.annotation = ann
             v.canShowCallout = false
-            v.image = makeUserDotImage(heading: ann.bearing)
+            v.image = makeUserDotImage(heading: ann.bearing, stale: ann.kind == "user-stale")
             v.displayPriority = .required
             v.zPriority = .max
             return v
@@ -1120,10 +1155,20 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         return UIColor(red: r, green: g, blue: b, alpha: 1.0)
     }
 
-    private func makeUserDotImage(heading: Double) -> UIImage {
+    private func makeUserDotImage(heading: Double, stale: Bool = false) -> UIImage {
         let size = CGSize(width: 34, height: 34)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             let cg = ctx.cgContext
+            if stale {
+                // Last known, not here-now: a dim slate dot with a dashed-looking pale rim.
+                UIColor(red: 0.39, green: 0.45, blue: 0.55, alpha: 0.18).setFill()
+                cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 30, height: 30))
+                UIColor(white: 1.0, alpha: 0.82).setFill()
+                cg.fillEllipse(in: CGRect(x: 8, y: 8, width: 18, height: 18))
+                UIColor(red: 0.39, green: 0.45, blue: 0.55, alpha: 0.72).setFill()
+                cg.fillEllipse(in: CGRect(x: 11, y: 11, width: 12, height: 12))
+                return
+            }
             // Soft outer halo
             UIColor(red: 0.0, green: 0.38, blue: 1.0, alpha: 0.20).setFill()
             cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 30, height: 30))

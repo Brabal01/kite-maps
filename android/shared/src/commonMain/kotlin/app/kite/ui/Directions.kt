@@ -82,8 +82,15 @@ fun DirectionsOverlay(model: AppModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val d = model.directions
         val full = maxHeight
+        val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp().value }
+        if (d != null) SideEffect {
+            // The collapsed sheet is the target height when "whole route" folds the panel.
+            model.directionsPeekInsetDp = tripPeek(d).value + navBottom + 8f
+        }
         AuroraTopVeil(height = statusTop + 128.dp)
-        Box(Modifier.align(Alignment.BottomCenter)) {
+        Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {
+            model.directionsBottomInsetDp = with(density) { it.height.toDp().value }
+        }) {
             BottomSheet(model.detent, { model.detent = it }, full, tripPeek(d),
                 topClearance = statusTop + 6.dp + cardHeight + 16.dp,
                 header = { TripHeader(model) }, content = { TripBody(model) })
@@ -93,7 +100,11 @@ fun DirectionsOverlay(model: AppModel) {
                 Modifier
                     .statusBarsPadding()
                     .padding(top = 8.dp)
-                    .onSizeChanged { cardHeight = with(density) { it.height.toDp() } },
+                    .onSizeChanged {
+                        val measured = with(density) { it.height.toDp() }
+                        cardHeight = measured
+                        model.directionsTopInsetDp = statusTop.value + 8f + measured.value + 16f
+                    },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val pickedTrip = d.pickedTrip
@@ -556,6 +567,7 @@ fun TripHeader(model: AppModel) {
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            CircleIconButton(Icons.Filled.ZoomOutMap) { model.fitPlannedRoute() }
                         }
                         if (pickedTrip != null && pickedTrip.rides.isNotEmpty()) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -582,7 +594,7 @@ fun TripHeader(model: AppModel) {
                         when {
                             model.location.denied || model.location.systemOff ->
                                 PillButton("Open Settings", Icons.Filled.MyLocation, filled = true) { LocationService.openSettings() }
-                            d.origin == null && (model.userLatLng == null || model.location.last?.usableForRoute != true) ->
+                            d.origin == null && (model.userLatLng == null || model.location.last?.freshForRoute != true) ->
                                 PillButton("Set start manually", Icons.Filled.Place) { model.pickingOrigin = true }
                             d.errors[d.mode]?.let { it == "No route found." || it.startsWith("Couldn't") || it.startsWith("No internet") || it.startsWith("Still waiting") } == true ->
                                 PillButton("Try again", Icons.Filled.Refresh) { model.reloadRoutes() }

@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.kite.*
 import app.kite.core.*
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toInstant
@@ -334,9 +335,18 @@ fun NoticeBanner(text: String, dismiss: () -> Unit) {
 
 /** Why the map can't do its job right now: location turned off, or no internet. */
 @Composable
-fun StatusCards(offlineShown: Boolean = false) {
+fun StatusCards(offlineShown: Boolean = false, onLocate: () -> Unit = {}) {
     val loc = LocationService
     val fix = loc.last
+    var now by remember { mutableLongStateOf(elapsedRealtime()) }
+    LaunchedEffect(fix?.elapsedMs) {
+        if (fix == null) return@LaunchedEffect
+        while (true) {
+            delay(5_000)
+            now = elapsedRealtime()
+        }
+    }
+    val age = fix?.let { now - it.elapsedMs }
     when {
         loc.denied || DemoScript.step == "locationoff" -> StatusCard(Icons.Filled.LocationOff, Vela.closed, "Location is off",
             "Kite needs it to show where you are and to guide you.", "Turn on") { LocationService.openSettings() }
@@ -346,6 +356,8 @@ fun StatusCards(offlineShown: Boolean = false) {
         }
         loc.authorized && loc.reducedAccuracy -> StatusCard(Icons.Filled.MyLocation, Color(0xFFF59E0B), "Precise location is off",
             "Allow precise location for Kite in Settings to improve your position.", "Settings") { LocationService.openSettings() }
+        loc.authorized && fix != null && age != null && age > 30_000L -> StatusCard(Icons.Filled.History, Color(0xFFF59E0B),
+            "Last known location", "Showing your last GPS fix. Tap Locate for a fresh one.", "Locate") { onLocate() }
         loc.authorized && fix != null && fix.accuracy > 200 -> StatusCard(Icons.Filled.MyLocation, Color(0xFFF59E0B), "Location is uncertain",
             "GPS accuracy is about ${fix.accuracy.toInt()} m. Move outdoors for a better fix.", null) {}
         !Connectivity.online && !offlineShown -> StatusCard(Icons.Filled.WifiOff, Color(0xFFF59E0B), "No internet connection",
