@@ -2,6 +2,8 @@
 
 package app.kite.ui
 
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.*
@@ -310,9 +312,18 @@ fun DepartureBoard(model: AppModel, place: Place) {
     val setting = AppSettings.transitSource
     val primary = TransitSourcePolicy.boardPrimary(setting, place.location, place.source)
     val fallback = TransitSourcePolicy.boardFallback(setting, place.location, place.source, primary)
-    var board by remember(place.id, primary, fallback) { mutableStateOf<Transitous.Board?>(null) }
-    var loaded by remember(place.id, primary, fallback) { mutableStateOf(false) }
-    LaunchedEffect(place.id, primary, fallback) {
+    // A map stop pin keeps its provider identity. In Automatic, a reliably paired stop from the
+    // complementary provider contributes supplementary departures; an unpairable stop never does.
+    val tappedStop = if (setting == TransitProvider.AUTO) model.kiteMap?.transitStopForPlace(place) else null
+    val supplement = when {
+        setting != TransitProvider.AUTO || tappedStop == null -> null
+        tappedStop.provider == TransitProvider.OBEHY -> TransitProvider.TRANSITOUS
+        tappedStop.provider == TransitProvider.TRANSITOUS -> TransitProvider.OBEHY
+        else -> null
+    }
+    var board by remember(place.id, primary, fallback, supplement) { mutableStateOf<Transitous.Board?>(null) }
+    var loaded by remember(place.id, primary, fallback, supplement) { mutableStateOf(false) }
+    LaunchedEffect(place.id, primary, fallback, supplement) {
         suspend fun fetch(provider: TransitProvider): Transitous.Board? = runCatching {
             if (provider == TransitProvider.OBEHY) {
                 val direct = place.id.removePrefix("${TransitProvider.OBEHY.key}:").takeIf { it != place.id }
@@ -320,11 +331,36 @@ fun DepartureBoard(model: AppModel, place: Place) {
             } else Transitous.departures(place.location)
         }.getOrNull()
 
+        suspend fun pairedSupplement(): Transitous.Board? {
+            val provider = supplement ?: return null
+            val sourceStop = model.kiteMap?.transitStopForPlace(place) ?: return null
+            val dLat = 60.0 / 111_320.0
+            val dLng = 60.0 / (111_320.0 * cos(place.location.lat * PI / 180.0))
+            val candidates = runCatching {
+                if (provider == TransitProvider.TRANSITOUS) {
+                    Transitous.stops(
+                        place.location.lat - dLat, place.location.lng - dLng,
+                        place.location.lat + dLat, place.location.lng + dLng, limit = 20,
+                    )
+                } else {
+                    Obehy.stops(
+                        place.location.lat - dLat, place.location.lng - dLng,
+                        place.location.lat + dLat, place.location.lng + dLng, limit = 20,
+                    )
+                }
+            }.getOrNull().orEmpty()
+            val paired = TransitStopPairing.pair(sourceStop, candidates) ?: return null
+            return runCatching {
+                if (provider == TransitProvider.OBEHY) Obehy.departuresForStop(paired.id)
+                else Transitous.departures(paired.location)
+            }.getOrNull()
+        }
+
         while (true) {
             val first = fetch(primary)
-            // Automatic complements the Czech board with Transitous for unpaired services such
-            // as FlixBus. Exact provider/service/trip rows are merged, never line-name matches.
-            val second = if (fallback != null) fetch(fallback) else null
+            // Automatic combines the tapped source with a reliably paired complement. Exact
+            // provider/service/trip rows are merged, never line-name matches.
+            val second = if (supplement != null) pairedSupplement() else fallback?.let { fetch(it) }
             val chosen = TransitSourcePolicy.mergeBoards(first, second)
             // A transient failure keeps the last valid board; a successful empty answer is shown.
             if (chosen != null || !loaded) board = chosen

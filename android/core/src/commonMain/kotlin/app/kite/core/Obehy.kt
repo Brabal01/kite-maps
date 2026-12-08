@@ -108,6 +108,7 @@ object Obehy {
                 location = LatLng(lat, lon),
                 modes = (s["modes"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
                 domain = s["domain"] as? String,
+                code = (s["code"] as? String) ?: (s["stop_code"] as? String) ?: (s["stopCode"] as? String),
             )
         }
     }

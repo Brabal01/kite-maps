@@ -1310,6 +1310,19 @@ class KiteMap(private val model: AppModel) {
     fun transitStopByPin(pinId: String): TransitStopPlace? =
         (transitStops + transitLineStops).firstOrNull { it.pinId == pinId }
 
+    /** The provider stop behind a map-selected Place, with parent/code identity intact. */
+    fun transitStopForPlace(place: Place): TransitStopPlace? {
+        val provider = when (place.source) {
+            TransitProvider.OBEHY.key -> TransitProvider.OBEHY
+            TransitProvider.TRANSITOUS.key -> TransitProvider.TRANSITOUS
+            else -> return null
+        }
+        val prefix = "${provider.key}:"
+        if (!place.id.startsWith(prefix)) return null
+        val id = place.id.removePrefix(prefix)
+        return transitStopByPin("transit-place:${provider.key}:$id")
+    }
+
     /**
      * Live vehicles from Oběhy. Transitous's public API has no live vehicle feed, so the layer
      * does nothing (and says why) under that source. Only aligned cells are requested; stale
@@ -1321,8 +1334,13 @@ class KiteMap(private val model: AppModel) {
         val provider = s.transitProviderAt(m.cameraPosition.target, TransitCapability.LIVE_VEHICLES)
         // An active transit ride asks for the provider fix around its own map even when the live
         // vehicles layer is off; only the matching fresh vehicle is drawn in that case.
-        val active = (s.transitVehicles || model.transitJourney != null) && zoom >= 10 &&
-            provider == TransitProvider.OBEHY && (model.nav == null || model.transitJourney != null)
+        val active = TransitVehicleRefresh.shouldPoll(
+            layerOn = s.transitVehicles,
+            rideActive = model.transitJourney != null,
+            mapVisible = true,
+            zoom = zoom,
+            provider = provider,
+        ) && (model.nav == null || model.transitJourney != null)
         if (!active) {
             transitVehicleGate.invalidate()
             transitVehicleFetch?.cancel(); transitVehicleFetch = null
@@ -1356,30 +1374,32 @@ class KiteMap(private val model: AppModel) {
         if (transitVehicleTick == null) {
             transitVehicleTick = scope.launch {
                 while (true) {
-                    delay(30_000)
+                    delay(TransitVehicleRefresh.intervalMs)
                     val keepRide = model.transitJourney != null
                     if ((!model.settings.transitVehicles && !keepRide) || model.map == null ||
                         model.map?.cameraPosition?.zoom?.let { it < 10 } == true) break
-                    refreshTransitVehicles()
+                    // A stationary map must still refetch when the cell TTL expires; the tick is
+                    // not a cache-only redraw. loadTransitVehicles() also handles due/empty and
+                    // never starts a second request while one is in flight.
+                    loadTransitVehicles(m)
                 }
             }
         }
-        val due = ObehyVehicleStore.shared.due(cells.map { it.key })
+        val due = TransitVehicleRefresh.dueCells(cells, ObehyVehicleStore.shared)
         if (due.isEmpty()) {
             refreshTransitVehicles()
             return
         }
-        if (transitVehicleFetch != null || now() < transitVehicleRetryAt) return
+        if (!TransitVehicleRefresh.canStart(transitVehicleFetch != null, transitVehicleRetryAt)) return
         val request = transitVehicleGate.begin()
         transitVehicleFetch = scope.launch {
             var failure: Obehy.VehiclesAnswer? = null
-            for (cell in cells) {
-                if (cell.key !in due) continue
+            for (cell in due) {
                 val answer = Obehy.vehicles(cell)
                 if (!transitVehicleGate.accepts(request)) { transitVehicleFetch = null; return@launch }
                 if (!answer.valid) { failure = answer; break }
                 transitVehicleProblem = null
-                ObehyVehicleStore.shared.put(cell.key, answer.vehicles)
+                TransitVehicleRefresh.publish(ObehyVehicleStore.shared, cell.key, answer)
             }
             transitVehicleFetch = null
             if (!transitVehicleGate.accepts(request)) return@launch

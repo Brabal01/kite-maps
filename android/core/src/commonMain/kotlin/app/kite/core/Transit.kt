@@ -16,6 +16,8 @@ data class TransitStopPlace(
     val location: LatLng,
     val modes: List<String> = emptyList(),
     val domain: String? = null,
+    /** Provider stop code/ID when it is safe to compare across sources; never a name guess. */
+    val code: String? = null,
 ) {
     val pinId: String get() = "transit-place:${provider.key}:$id"
 }
@@ -264,6 +266,7 @@ object Transitous {
                 location = LatLng(lat, lon),
                 modes = (s["modes"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
                 domain = s["vertexType"] as? String,
+                code = (s["code"] as? String) ?: (s["stopCode"] as? String),
             )
         }
     }
