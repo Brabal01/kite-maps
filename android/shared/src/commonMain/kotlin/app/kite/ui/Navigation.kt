@@ -149,6 +149,14 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         val h = maxHeight
         val w = maxWidth
         val density = LocalDensity.current
+        val hud = DrivingLayout.visible(
+            heightDp = h.value,
+            fontScale = density.fontScale,
+            hasLanes = nav.nextManeuver?.usableLanes?.isNotEmpty() == true,
+            hasWarning = mainAlert != null,
+            hasGps = gpsStatus.visible,
+            dark = dark,
+        )
         val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val statusInset = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
         val collapsed = 84.dp
@@ -240,7 +248,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
                         model.endNavigation()
                     }
-                } else InstructionBanner(model, nav)
+                } else InstructionBanner(model, nav, showThen = DrivingHudItem.THEN in hud)
                 if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
@@ -959,7 +967,7 @@ private fun PreviewAction(icon: ImageVector, label: String, onClick: () -> Unit)
  * bold white maneuver arrow, instruction/street, distance on right, optional driving-only lane bar, and frosted "Then" bar.
  */
 @Composable
-fun InstructionBanner(model: AppModel, nav: Navigator) {
+fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true) {
     val dark = LocalDark.current
     val previewIndex = model.previewIndex?.takeIf {
         model.previewRouteId == nav.route.id && model.previewRouteGeneration == nav.routeGeneration
@@ -1112,7 +1120,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator) {
 
         // Secondary "Then" frosted pill (R03/R08/R09). Hidden while previewing another junction:
         // that is a separate look at the route, not the live next instruction.
-        if (!preview && nav.thenManeuver != null) {
+        if (!preview && showThen && nav.thenManeuver != null) {
             Row(
                 Modifier
                     .fillMaxWidth()

@@ -97,6 +97,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var speedMps by mutableStateOf(0.0); private set
     /** The newest fix accepted into this route session; [progress] is its snapped route state. */
     var lastFix by mutableStateOf<Fix?>(null); private set
+    /** False for a single unconfirmed route jump; the puck must not coast from its raw speed. */
+    var routeFixAccepted by mutableStateOf(true); private set
     /** No GPS fix for a while (a tunnel, a car park): the screen says so instead of looking live. */
     var gpsLost by mutableStateOf(false); private set
     /** A stop is being added; the current route/voice/progress stay untouched until it succeeds. */
@@ -368,7 +370,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
 
     private fun update(fix: Fix, heading: Double? = null): RouteTracker.Progress {
-        val p = tracker.update(fix.coord, max(fix.accuracy, 5.0), heading)
+        val p = tracker.update(fix.coord, max(fix.accuracy, 5.0), heading, fix.elapsedMs)
         return p.copy(remainingSeconds = p.remainingSeconds * trafficScale)
     }
 
@@ -380,11 +382,14 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             estimateFrom = null
             if (estimating) estimating = false
         }
-        lastFix = loc
         if (!demoAlerts) speedMps = max(0.0, loc.speed)
         val course = heading(loc)
-        if (!estimated) noteFix(loc)
         val p = update(loc, course)
+        routeFixAccepted = !p.outlier
+        if (!p.outlier) {
+            lastFix = loc
+            if (!estimated) noteFix(loc)
+        }
         progress = p
         val toPin = loc.coord.distanceTo(destination.location)
         // Near the pin only counts near the end of the route too: a route can pass right by the

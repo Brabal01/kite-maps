@@ -261,6 +261,8 @@ class RouteTracker(val route: Route) {
         val remainingSeconds: Double,
         val offRoute: Boolean,
         val arrived: Boolean,
+        /** A single unconfirmed route-position jump; keep the previous displayed progress. */
+        val outlier: Boolean = false,
     )
 
     private val cum = Geo.cumulative(route.polyline)
@@ -268,19 +270,41 @@ class RouteTracker(val route: Route) {
     private var segment = 0
     private var offCount = 0
     private var wrongWayCount = 0
+    private var lastAccepted: Progress? = null
+    private var lastAcceptedElapsed = 0L
+    private var jumpRejects = 0
 
     private data class Near(val seg: Int, val t: Double, val dist: Double)
 
     /** [heading] is the way the car is moving, only when it's moving fast enough for the course to mean something. */
-    fun update(fix: LatLng, accuracy: Double = 10.0, heading: Double? = null): Progress {
+    fun update(fix: LatLng, accuracy: Double = 10.0, heading: Double? = null, elapsedMs: Long = 0L): Progress {
         val line = route.polyline
         var best = nearest(fix, max(0, segment - 3), min(line.size - 2, segment + 40))
         if (best.dist > 60) {
             val all = nearest(fix, 0, line.size - 2)
             if (all.dist < best.dist - 15) best = all
         }
-        segment = best.seg
+        val previousSegment = segment
         val along = cum[best.seg] + best.t * (cum[best.seg + 1] - cum[best.seg])
+        // A single wild sample can project to a far-ahead branch of a self-crossing/parallel route.
+        // Keep the last confirmed progress until a second consecutive sample supports the jump.
+        val previous = lastAccepted
+        if (previous != null && elapsedMs > 0 && lastAcceptedElapsed > 0) {
+            val dt = (elapsedMs - lastAcceptedElapsed) / 1000.0
+            if (dt in 0.0..30.0) {
+                val allowed = max(100.0, GpsFilter.MAX_PLAUSIBLE_MPS * dt + max(accuracy, 10.0) * 2.0)
+                if (abs(along - previous.alongMeters) > allowed) {
+                    jumpRejects++
+                    if (jumpRejects < 2) {
+                        segment = previousSegment
+                        return previous.copy(outlier = true)
+                    }
+                } else {
+                    jumpRejects = 0
+                }
+            }
+        }
+        segment = best.seg
         val a0 = line[best.seg]
         val b0 = line[best.seg + 1]
         val snapped = LatLng(a0.lat + (b0.lat - a0.lat) * best.t, a0.lng + (b0.lng - a0.lng) * best.t)
@@ -296,9 +320,12 @@ class RouteTracker(val route: Route) {
         val next = route.maneuvers.indexOfFirst { !it.silent && it.alongMeters > along + 8 }.takeIf { it >= 0 }
         val toNext = next?.let { route.maneuvers[it].alongMeters - along } ?: (total - along)
         val remaining = max(0.0, total - along)
-        return Progress(snapped, along, best.dist, routeBearing, next, max(0.0, toNext), remaining,
+        val progress = Progress(snapped, along, best.dist, routeBearing, next, max(0.0, toNext), remaining,
             if (total > 0) route.durationSeconds * remaining / total else 0.0,
-            offCount >= 3 || wrongWayCount >= 4, remaining < 25 && best.dist < limit)
+            offCount >= 3 || wrongWayCount >= 4, remaining < 25 && best.dist < limit, outlier = false)
+        lastAccepted = progress
+        if (elapsedMs > 0) lastAcceptedElapsed = elapsedMs
+        return progress
     }
 
     private fun nearest(p: LatLng, from: Int, to: Int): Near {

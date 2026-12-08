@@ -21,6 +21,8 @@ data class PuckFix(
     val offRoute: Boolean,
     val offsetMeters: Double,
     val routeBearingDeg: Double,
+    /** The next real turn/roundabout boundary, if the active route has one ahead. */
+    val maneuverAlongMeters: Double? = null,
 ) {
     val coord: LatLng get() = LatLng(lat, lng)
     val onRoute: Boolean get() = alongMeters != null && !offRoute && offsetMeters < 40.0
@@ -56,6 +58,7 @@ class PuckMotion {
     private var fixCourse = -1.0
     private var fixAccuracy = 0.0
     private var fixAgeAtPush = 0.0
+    private var fixManeuverAlong: Double? = null
     private var onRoute = false
     private var hasFix = false
     /** The newest sample came too late to be a live position: no prediction and no interpolation. */
@@ -97,7 +100,12 @@ class PuckMotion {
         // already displayed puck forward: the user may be standing still while the phone catches up.
         val first = shownCoord == null
         val late = fix.ageSeconds > 1.5
-        if (late && !first) {
+        // A credible zero-speed sample cancels coasting even when the phone delivered it late. The
+        // previous version returned early for every late sample, so the arrow kept rolling through
+        // the junction until the following fix.
+        val credibleStop = fix.speedMps in 0.0..0.5 && fix.accuracyMeters <= 60.0 &&
+            fix.onRoute && fix.offsetMeters < 50.0 && fix.alongMeters != null
+        if (late && !first && !credibleStop) {
             stale = true
             return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
         }
@@ -109,6 +117,7 @@ class PuckMotion {
         fixCourse = if (fix.courseDeg >= 0 && fix.speedMps > 2.0) fix.courseDeg else -1.0
         fixAccuracy = fix.accuracyMeters
         fixAgeAtPush = fix.ageSeconds
+        fixManeuverAlong = fix.maneuverAlongMeters
         onRoute = fix.onRoute && line.size >= 2
         hasFix = true
         fixBearing = if (fixCourse >= 0) fixCourse else if (onRoute) fix.routeBearingDeg else shownBearing
@@ -117,6 +126,15 @@ class PuckMotion {
             shownCoord = if (onRoute) Geo.point(line, fixAlong, cum) else fixCoord
             shownBearing = fixBearing
             return advance(nowSeconds, 0.0, mode)
+        }
+        if (credibleStop && onRoute) {
+            // Stop exactly on the confirmed sample, never ahead of it. This happens before the
+            // smoothing branch, so no previously extrapolated target can carry the arrow across
+            // the stop line/intersection.
+            shownAlong = fixAlong
+            shownCoord = Geo.point(line, fixAlong, cum)
+            shownBearing = fixBearing
+            return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
         }
         // A normal fix only updates the target; the next frame eases onto it, exactly as NavGlide does.
         return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
@@ -134,7 +152,13 @@ class PuckMotion {
         val fixAge = fixAgeAtPush + max(0.0, nowSeconds - fixAt)
         val predictable = fixAge <= 1.5 && fixAccuracy <= 35.0 &&
             (fixCourse >= 0 || mode != TravelMode.WALK)
-        val ahead = if (predictable) fixSpeed * min(1.2, max(0.0, nowSeconds - fixAt)) else 0.0
+        var ahead = if (predictable) fixSpeed * min(1.2, max(0.0, nowSeconds - fixAt)) else 0.0
+        // Never extrapolate through the next real turn before a confirmed fix reaches it. This is
+        // the second line of defence for a braking car whose next sample is delayed.
+        val boundary = fixManeuverAlong
+        if (onRoute && boundary != null && boundary.isFinite() && fixAlong < boundary) {
+            ahead = min(ahead, max(0.0, boundary - fixAlong - 1.0))
+        }
         val k = if (dtSeconds == 0.0) 1.0 else 1 - exp(-dtSeconds / 0.35)
 
         val coordNow: LatLng
@@ -148,6 +172,11 @@ class PuckMotion {
             val holdStill = fixSpeed <= 0.5 && abs(want - along) <= max(2.0, fixAccuracy * 0.5)
             val next = if (holdStill) along else along + (want - along) * k
             along = if (next < along && along - want < 15) along else next
+            // A confirmed stop before a turn must never be drawn across the intersection. The cap is
+            // released as soon as a new accepted fix reports progress beyond the boundary.
+            if (boundary != null && boundary.isFinite() && fixAlong < boundary) {
+                along = min(along, max(fixAlong, boundary - 1.0))
+            }
             shownAlong = along
             coordNow = Geo.point(line, along, cum)
             bearingTarget = roadBearing(along)
@@ -182,6 +211,7 @@ class PuckMotion {
         fixSpeed = 0.0
         fixAccuracy = 0.0
         fixAgeAtPush = 0.0
+        fixManeuverAlong = null
         stale = false
     }
 

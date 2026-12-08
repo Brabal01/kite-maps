@@ -1,0 +1,67 @@
+package app.kite.core
+
+/** Camera ownership is explicit, so a stale programmatic fit can never pull a user's view back. */
+enum class CameraOwner { FOLLOW, MANUAL, OVERVIEW, PREVIEW }
+
+/**
+ * One monotonic ticket for camera intents. A newer manual/overview/preview/follow request invalidates
+ * every older fit or deferred command, even when it was issued for the same route and map.
+ */
+class CameraIntentGate {
+    var owner: CameraOwner = CameraOwner.FOLLOW
+        private set
+    var revision: Long = 0L
+        private set
+
+    fun request(owner: CameraOwner): Long {
+        this.owner = owner
+        revision++
+        return revision
+    }
+
+    fun isCurrent(ticket: Long): Boolean = ticket == revision
+
+    /** A new map instance/route revision voids every older camera command without changing ownership. */
+    fun invalidate() {
+        revision++
+    }
+}
+
+/** One driving-HUD element. Critical elements stay; secondary context may be shed on a short view. */
+enum class DrivingHudItem { ARROW, ACTIVE_ROUTE, BANNER, LANES, THEN, SPEED_LIMIT, WARNING, GPS, RECENTER }
+
+/**
+ * Deterministic priority for one driving viewport. The arrow, active route, immediate instruction
+ * and lanes, speed limit and recenter always survive. The "Then" row is secondary and is the first
+ * content dropped on a short or large-text view. A real safety warning and GPS state are never
+ * removed by this policy; the UI gives them their own compact rows.
+ */
+object DrivingLayout {
+    @Suppress("UNUSED_PARAMETER")
+    fun visible(
+        heightDp: Float,
+        fontScale: Float,
+        hasLanes: Boolean,
+        hasWarning: Boolean,
+        hasGps: Boolean,
+        dark: Boolean = false,
+    ): Set<DrivingHudItem> {
+        // dark is intentionally part of the contract for deterministic light/dark checks; the
+        // priority itself must not change with the theme.
+        val out = linkedSetOf(
+            DrivingHudItem.ARROW,
+            DrivingHudItem.ACTIVE_ROUTE,
+            DrivingHudItem.BANNER,
+            DrivingHudItem.SPEED_LIMIT,
+            DrivingHudItem.RECENTER,
+        )
+        if (hasLanes) out += DrivingHudItem.LANES
+        if (hasWarning) out += DrivingHudItem.WARNING
+        if (hasGps) out += DrivingHudItem.GPS
+        val tight = heightDp < 700f || fontScale > 1.3f
+        if (!tight) out += DrivingHudItem.THEN
+        return out
+    }
+
+    fun isTight(heightDp: Float, fontScale: Float): Boolean = heightDp < 700f || fontScale > 1.3f
+}

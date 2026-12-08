@@ -229,7 +229,10 @@ class AppModel {
         set(v) {
             val changed = field !== v
             // A new renderer instance owns the camera now; an old async fit must not animate it.
-            if (changed) fitGeneration++
+            if (changed) {
+                fitGeneration++
+                cameraIntents.invalidate()
+            }
             field = v
             glide.map = v
             // A request made before layout or before a renderer switch survives and is applied once
@@ -264,6 +267,8 @@ class AppModel {
     private val routeFrameRequest = RouteFrameRequest()
     /** Generation of the last camera fit; an older async fit must not move the map. */
     private var fitGeneration = 0
+    /** Explicit owner/ticket for camera intents beyond the renderer's own animation. */
+    private val cameraIntents = CameraIntentGate()
     /** Moves the nav arrow and camera every frame between GPS fixes. */
     val glide = NavGlide()
     private val routeRequests = LatestRequest()
@@ -1958,6 +1963,7 @@ class AppModel {
         previewRouteId = n.route.id
         previewRouteGeneration = n.routeGeneration
         previewManual = false
+        cameraIntents.request(CameraOwner.PREVIEW)
         n.following = false
         // A step swipe is explicit: it ends a hand-rotated view and applies the new approach heading.
         framePreview(n, steps[next])
@@ -1990,6 +1996,7 @@ class AppModel {
         if (previewIndex != null) {
             previewManual = true
             fitGeneration++
+            cameraIntents.request(CameraOwner.MANUAL)
         }
     }
 
@@ -1997,6 +2004,7 @@ class AppModel {
     fun onPlanningGesture() {
         // The user's new view supersedes an old "waiting for location" tap. This happens before any
         // list/sheet state change, so a late fix cannot pull the map back.
+        cameraIntents.request(CameraOwner.MANUAL)
         if (recenterIntent.waiting) recenterIntent.onManualGesture()
         if (nav == null) {
             plannerFitAllowed = false
@@ -2074,6 +2082,7 @@ class AppModel {
             return
         }
         fitGeneration++ // an in-flight overview/two-finger fit must not overwrite this tap
+        cameraIntents.request(CameraOwner.FOLLOW)
         followLatestFreshOrWait(n)
     }
 
@@ -2083,6 +2092,7 @@ class AppModel {
      */
     private fun followLatestFreshOrWait(n: Navigator) {
         n.following = true
+        cameraIntents.request(CameraOwner.FOLLOW)
         val f = location.last?.takeIf { recenterModel(it)?.fresh == true }
         // With no fresh fix the waiting intent stays armed; the one GPS status card explains it.
         if (f != null) followCamera(n, f, animated = true)
@@ -2093,6 +2103,7 @@ class AppModel {
         val n = nav ?: return
         clearPreview()
         n.following = false
+        cameraIntents.request(CameraOwner.OVERVIEW)
         val line = n.progress?.let { Geo.slice(n.route.polyline, it.alongMeters, Geo.length(n.route.polyline)) } ?: n.route.polyline
         frame(line, bottomFraction = 0.25f, top = 200)
     }
@@ -2387,6 +2398,7 @@ class AppModel {
         if (n != null) {
             n.following = true
             fitGeneration++
+            cameraIntents.request(CameraOwner.FOLLOW)
             followCamera(n, f, animated = true)
             return
         }
@@ -2456,6 +2468,7 @@ class AppModel {
         browseFollowing = false
         if (nav == null) browseLook = MapLook.NORTH
         val generation = ++fitGeneration
+        val cameraTicket = cameraIntents.request(CameraOwner.OVERVIEW)
         if (points.size == 1) {
             MapCam.animate(m, CameraPosition.Builder().target(points[0]).zoom(MapCam.zoomFor(1200.0, points[0].lat, mapWidthDp))
                 .tilt(0.0).bearing(0.0).build(), ms = 300)
@@ -2470,7 +2483,8 @@ class AppModel {
         val expectedPreview = previewIndex
         MapCam.fit(m, scope, b, intArrayOf(left, top, right, bottomPad), ms = 600,
             widthDp = mapWidthDp, heightDp = mapHeightDp, valid = {
-                m === map && generation == fitGeneration && nav?.following != true &&
+                m === map && generation == fitGeneration && cameraIntents.isCurrent(cameraTicket) &&
+                    nav?.following != true &&
                     nav?.route?.id == expectedRouteId && previewIndex == expectedPreview &&
                     (routeToken == null || (routeKey != null && routeFrameRequest.accepts(routeToken, selectedRouteKey(directions))))
             })

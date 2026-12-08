@@ -86,17 +86,22 @@ class NavGlide {
     fun fix(n: Navigator, loc: Fix, across: Double, pitch: Double = 50.0, jump: Boolean) {
         nav = n
         val p = n.progress
+        // A single unconfirmed route jump must not use its raw speed to coast the arrow.
+        val accepted = n.routeFixAccepted
         val routeFix = PuckFix(
             lat = loc.lat,
             lng = loc.lng,
             accuracyMeters = loc.accuracy,
-            speedMps = loc.speed,
-            courseDeg = if (loc.courseKnown) loc.course else -1.0,
+            speedMps = if (accepted) loc.speed else 0.0,
+            courseDeg = if (accepted && loc.courseKnown) loc.course else -1.0,
             ageSeconds = loc.ageMs / 1000.0,
             alongMeters = p?.alongMeters,
             offRoute = p?.offRoute ?: true,
             offsetMeters = p?.offsetMeters ?: Double.MAX_VALUE,
             routeBearingDeg = p?.routeBearing ?: 0.0,
+            maneuverAlongMeters = n.nextManeuver
+                ?.takeIf { it.type != ManeuverType.STRAIGHT && it.type != ManeuverType.ARRIVE }
+                ?.alongMeters,
         )
         puck.push(n.route.polyline, routeFix, n.route.mode, elapsedRealtime() / 1000.0, jump)
         targetAcross = across
