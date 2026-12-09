@@ -80,6 +80,14 @@ object Kite {
         LocationService.visible = true
         LocationService.refreshPermission()
         Fmt.h24 = LocalFormat.is24Hour
+        // A stationary app can return from the background without another camera-idle callback.
+        // Ask for the current viewport now; the settled cache makes an unchanged city free.
+        model.map?.let { m ->
+            model.kiteMap?.let { km ->
+                km.loadRail(m)
+                km.loadTransitLineStops(m)
+            }
+        }
     }
 
     /** Out of sight and not driving: GPS off to save the battery (back on when Kite is opened again). */

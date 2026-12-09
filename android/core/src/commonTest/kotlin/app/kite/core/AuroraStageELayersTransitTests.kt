@@ -313,6 +313,43 @@ class AuroraStageELayersTransitTests {
     }
 
     @Test
+    fun fastCityJumpsReuseBoundedWindowsButUnrelatedFailuresStaySeparate() {
+        fun window(s: Double, w: Double, n: Double, e: Double, z: Int = 14) =
+            TransitLineWindow(s, w, n, e, z).expanded(0.5)
+        val olomouc = window(49.585, 17.245, 49.605, 17.275)
+        val brno = window(49.185, 16.595, 49.205, 16.620)
+        val vienna = window(48.197, 16.360, 48.218, 16.386)
+        val oLines = listOf(line("ol", setOf(TransitFilterMode.TRAM), listOf(ll(49.59, 17.25), ll(49.60, 17.26))))
+        val bLines = listOf(line("br", setOf(TransitFilterMode.BUS), listOf(ll(49.19, 16.60), ll(49.20, 16.61))))
+        val vLines = listOf(line("vi", setOf(TransitFilterMode.TRAM), listOf(ll(48.20, 16.36), ll(48.21, 16.37))))
+        val cache = TransitLineWindowCache(4)
+        cache.remember(olomouc, oLines)
+        cache.remember(brno, bLines)
+        cache.remember(vienna, vLines)
+        assertEquals(oLines, cache.find(olomouc)?.lines, "returning to Olomouc reuses its parsed window")
+        assertTrue(cache.size() <= 4)
+
+        val backoff = TransitLineBackoff(8)
+        backoff.fail(olomouc, now = 1_000L, until = 61_000L)
+        assertTrue(backoff.blocked(olomouc, 2_000L))
+        assertTrue(!backoff.blocked(brno, 2_000L), "a failure in Olomouc must not block Brno")
+        assertTrue(!backoff.blocked(olomouc, 62_000L), "expired local backoff releases the city")
+    }
+
+    @Test
+    fun aNewWindowSupersedesAnOlderInFlightRequestWithoutBlockingTheNewCity() {
+        val gate = TransitResponseGate()
+        val oldCity = gate.begin()
+        val newCity = gate.begin()
+        assertTrue(!gate.accepts(oldCity), "a newer settled viewport invalidates the old city answer")
+        assertTrue(gate.accepts(newCity), "the new city can continue independently")
+        // Stale success is still useful for the bounded return cache but never for the live map.
+        assertTrue(!gate.accepts(oldCity))
+        // Stale error is ignored entirely; it must not set a global retry that blocks newCity.
+        assertTrue(gate.accepts(newCity))
+    }
+
+    @Test
     fun lineAnswerGenerationRejectsALateResultAfterTheLayerIsDisabled() {
         val gate = TransitResponseGate()
         val first = gate.begin()

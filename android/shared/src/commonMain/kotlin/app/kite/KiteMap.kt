@@ -98,8 +98,11 @@ class KiteMap(private val model: AppModel) {
     private val surveillanceCells = mutableSetOf<String>()
     private val surveillance = mutableMapOf<Long, SurveillanceCamera>()
     private var railFetch: Job? = null
-    private var railRetryAt = 0L
+    private var railFetchWindow: TransitLineWindow? = null
+    private var railRetryJob: Job? = null
     private val railGate = TransitResponseGate()
+    private val railCache = TransitLineWindowCache(4)
+    private val railBackoff = TransitLineBackoff(8)
     /** Last settled (viewport, mode, zoom) line view; never rebuilt for repeated frames. */
     private var lineViewKey = ""
     private var lineView: List<Transitous.Line> = emptyList()
@@ -152,8 +155,7 @@ class KiteMap(private val model: AppModel) {
     private var wazeAskedAt = 0L
     private var wazeRetryQueued = false
     private var lastWazeKey = ""
-    private data class RailBox(val s: Double, val w: Double, val n: Double, val e: Double, val z: Int)
-    private var railBox: RailBox? = null
+    private var railBox: TransitLineWindow? = null
     private fun now() = nowMillis()
 
     /**
@@ -1196,18 +1198,16 @@ class KiteMap(private val model: AppModel) {
         val active = TransitLayers.lineDataAllowed(zoom, s.transitLines, s.transitFilterModes) &&
             model.transitLine == null && (model.nav == null || model.transitJourney != null)
         if (!active) {
-            // Clearing a mode chip only hides the settled geometry: toggling it back on must not
-            // refetch or reparse. Layer off, leaving browse or zooming out still drops the cache.
-            val keepForMode = s.transitLines && s.transitFilterModes.isEmpty() &&
-                model.transitLine == null && (model.nav == null || model.transitJourney != null) && zoom >= 10.0
+            // A cleared mode chip or a temporary wide zoom hides geometry but must not throw the
+            // cache away: returning to the same city/zoom is a cache hit, not a heavy refetch.
+            val keepGeometry = s.transitLines && (s.transitFilterModes.isEmpty() || zoom < 10.0) &&
+                model.transitLine == null && (model.nav == null || model.transitJourney != null)
             lineStopFetch?.cancel(); lineStopFetch = null; lineStopKey = ""
             lineViewKey = ""
             if (transitLineStops.isNotEmpty()) {
                 transitLineStops = emptyList(); transitLineStopsVersion++
             }
-            if (keepForMode) {
-                // The line request already in flight may still settle into the hidden cache; it
-                // cannot draw while no mode is selected, and toggling back on reuses it.
+            if (keepGeometry) {
                 if (lastTransitLineKey.isNotEmpty()) {
                     lastTransitLineKey = ""
                     render()
@@ -1216,50 +1216,95 @@ class KiteMap(private val model: AppModel) {
             }
             railGate.invalidate()
             railFetch?.cancel(); railFetch = null
+            railFetchWindow = null
+            railRetryJob?.cancel(); railRetryJob = null
             railBox = null
+            railCache.clear()
+            railBackoff.clear()
             if (transitLines.isNotEmpty()) {
                 transitLines = emptyList(); transitLinesVersion++; render()
             }
             return
         }
-        if (railFetch != null || now() < railRetryAt) return
         val b = m.visibleBounds ?: return
         val z = zoom.toInt()
-        railBox?.let { r ->
-            if (b.latitudeSouth >= r.s && b.longitudeWest >= r.w && b.latitudeNorth <= r.n &&
-                b.longitudeEast <= r.e && abs(z - r.z) <= 2) return
+        val view = TransitLineWindow(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, z)
+        // Already committed for this view.
+        railBox?.let { r -> if (r.contains(view) && abs(z - r.zoom) <= 2) return }
+
+        // Returning to a recently visited city: reuse the window immediately.
+        railCache.find(view)?.let { hit ->
+            railGate.invalidate()
+            railFetch?.cancel(); railFetch = null; railFetchWindow = null
+            railRetryJob?.cancel(); railRetryJob = null
+            railBox = hit.window
+            transitLines = hit.lines
+            transitLinesVersion++
+            lineViewKey = ""
+            render()
+            loadTransitLineStops(m)
+            return
         }
-        val dLat = (b.latitudeNorth - b.latitudeSouth) * 0.5; val dLng = (b.longitudeEast - b.longitudeWest) * 0.5
-        val box = RailBox(b.latitudeSouth - dLat, b.longitudeWest - dLng, b.latitudeNorth + dLat, b.longitudeEast + dLng, z)
+
+        // A request for an old city must not hold the new camera-idle view hostage.
+        if (railFetch != null) {
+            val fw = railFetchWindow
+            if (fw != null && fw.contains(view) && abs(z - fw.zoom) <= 2) return
+            railGate.invalidate()
+            railFetch?.cancel(); railFetch = null; railFetchWindow = null
+        }
+        if (railBackoff.blocked(view, now())) {
+            scheduleRailRetry()
+            return
+        }
+        railRetryJob?.cancel(); railRetryJob = null
+        val box = view.expanded(0.5)
         val request = railGate.begin()
+        railFetchWindow = box
         railFetch = scope.launch {
             val lines = try {
-                Transitous.lines(box.s, box.w, box.n, box.e, min(z, 14))
+                Transitous.lines(box.south, box.west, box.north, box.east, min(z, 14))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
-            if (railFetch === coroutineContext[Job]) railFetch = null
+            if (railFetch === coroutineContext[Job]) {
+                railFetch = null
+                railFetchWindow = null
+            }
             klog("KiteTrace", "transit lines: ${lines?.size ?: "failed"} at zoom $z (${Transitous.linesNote})")
             // A layer switch, trip selection or newer request invalidates this answer before it
             // can repopulate the map or re-enable a disabled layer.
-            if (!railGate.accepts(request)) return@launch
+            if (!railGate.accepts(request)) {
+                if (lines != null && lines.isNotEmpty() && model.settings.transitLines) {
+                    railCache.remember(box, lines)
+                }
+                return@launch
+            }
             if (!model.settings.transitLines || model.transitLine != null) return@launch
             if (lines == null) {
-                railRetryAt = now() + 60_000
+                railBackoff.fail(box, now(), now() + 60_000)
+                if (transitLines.isNotEmpty()) {
+                    transitLines = emptyList(); transitLinesVersion++; lineViewKey = ""; render()
+                }
+                scheduleRailRetry()
                 return@launch
             }
             val current = map ?: return@launch
             val cb = current.visibleBounds ?: return@launch
-            if (cb.latitudeSouth < box.s || cb.longitudeWest < box.w ||
-                cb.latitudeNorth > box.n || cb.longitudeEast > box.e ||
-                abs(current.cameraPosition.zoom.toInt() - z) > 2
-            ) {
-                // The traveller moved while this was in flight; ask for the view they see now.
+            val currentView = TransitLineWindow(
+                cb.latitudeSouth, cb.longitudeWest, cb.latitudeNorth, cb.longitudeEast,
+                current.cameraPosition.zoom.toInt(),
+            )
+            if (!box.contains(currentView) || abs(current.cameraPosition.zoom.toInt() - z) > 2) {
+                // This answer belongs to the city the traveller left; keep it cached for the
+                // return journey and chase the settled view they actually see now.
+                if (lines.isNotEmpty()) railCache.remember(box, lines)
                 loadRail(current)
                 return@launch
             }
+            if (lines.isNotEmpty()) railCache.remember(box, lines)
             railBox = box
             transitLines = lines
             transitLinesVersion++
@@ -1268,6 +1313,16 @@ class KiteMap(private val model: AppModel) {
             loadTransitLineStops(current)
             // The feed may answer the box in more than one piece; keep filling the view.
             loadRail(current)
+        }
+    }
+
+    /** A bounded wake-up for a failed same-window fetch; new cities are not blocked. */
+    private fun scheduleRailRetry() {
+        railRetryJob?.cancel()
+        railRetryJob = scope.launch {
+            delay(60_000)
+            val current = map ?: return@launch
+            if (model.settings.transitLines) loadRail(current)
         }
     }
 
@@ -1294,7 +1349,8 @@ class KiteMap(private val model: AppModel) {
     fun restoreTransitLayersAfterTrip() {
         val m = map ?: return
         railBox = null
-        railRetryAt = 0L
+        railRetryJob?.cancel(); railRetryJob = null
+        railBackoff.clear()
         lineStopKey = ""
         lineViewKey = ""
         transitStopBox = null

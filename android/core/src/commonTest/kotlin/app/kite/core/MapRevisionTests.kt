@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.TimeSource
 
@@ -154,6 +155,33 @@ class MapRevisionTests {
             ))).map { it.id },
         )
         assertFalse(TransitLayers.BACKGROUND_LINE_CASING)
+    }
+
+    @Test
+    fun cachedCityWindowReusesTheSameTransitOverlayIdentities() {
+        val line = Transitous.Line(
+            points = listOf(a, b, c), color = 0xC2410CL, metro = true, names = listOf("1"),
+            modes = setOf(TransitFilterMode.TRAM), pathSource = "ROUTED", routeIdx = 1, routeId = "tram-1",
+            key = "transitous:tram-1:1:${Geo.revision(listOf(a, b, c))}",
+        )
+        val window = TransitLineWindow(51.49, -0.13, 51.51, -0.10, 14).expanded(0.5)
+        val cache = TransitLineWindowCache(4)
+        cache.remember(window, listOf(line))
+        val hit = cache.find(window)
+        assertNotNull(hit)
+        val parts = TransitLayers.parts(hit.lines.single()).mapIndexed { i, part ->
+            MapOverlayLine(
+                id = TransitLayers.partKey(hit.lines.single(), i, part),
+                role = MapOverlayPlanner.roleOf(TransitLayers.partKey(hit.lines.single(), i, part)),
+                revision = TransitLayers.partRevision(hit.lines.single(), i, part),
+                pointCount = part.size,
+            )
+        }
+        val rendered = MapOverlayPlanner.normalize(parts).map { MapOverlayRendered(it.id, it.revision, it.pointCount) }
+        repeat(100) {
+            assertEquals(0, MapOverlayPlanner.plan(rendered, parts).mutationCount,
+                "reusing a cached city window must not churn native overlays")
+        }
     }
 
     @Test

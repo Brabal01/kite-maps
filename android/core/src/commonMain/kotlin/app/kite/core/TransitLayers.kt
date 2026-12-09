@@ -411,3 +411,70 @@ object TransitLayers {
             .distinctBy { it.routeIdx?.toString() ?: it.routeId ?: lineKey(it) }
             .take(max(0, limit))
 }
+
+/** One requested transit-line viewport, including the provider's zoom bucket. */
+data class TransitLineWindow(
+    val south: Double,
+    val west: Double,
+    val north: Double,
+    val east: Double,
+    val zoom: Int,
+) {
+    fun contains(other: TransitLineWindow): Boolean =
+        other.south >= south && other.west >= west && other.north <= north && other.east <= east
+
+    /** A wider request window keeps a small pan reusable without repeated heavy fetches. */
+    fun expanded(fraction: Double): TransitLineWindow {
+        val dLat = (north - south) * fraction
+        val dLng = (east - west) * fraction
+        return copy(south = south - dLat, west = west - dLng, north = north + dLat, east = east + dLng)
+    }
+
+    val key: String get() = fmt("%.3f,%.3f,%.3f,%.3f:%d", south, west, north, east, zoom)
+}
+
+/** Bounded LRU of parsed line windows; returning to a recent city is cheap and drawable. */
+class TransitLineWindowCache(private val maxEntries: Int = 4) {
+    data class Hit(val window: TransitLineWindow, val lines: List<Transitous.Line>)
+    private val entries = LinkedHashMap<String, Hit>()
+
+    fun find(view: TransitLineWindow): Hit? {
+        val found = entries.values.firstOrNull { e ->
+            e.window.contains(view) && kotlin.math.abs(e.window.zoom - view.zoom) <= 2
+        } ?: return null
+        // Touch the hit so the four most recently visited cities survive a fast jump chain.
+        entries.remove(found.window.key)
+        entries[found.window.key] = found
+        return found
+    }
+
+    fun remember(window: TransitLineWindow, lines: List<Transitous.Line>) {
+        entries.remove(window.key)
+        entries[window.key] = Hit(window, lines)
+        while (entries.size > maxEntries) entries.remove(entries.keys.first())
+    }
+
+    fun clear() = entries.clear()
+    fun size(): Int = entries.size
+}
+
+/** Failure windows are local to the requested box; city A cannot block city B. */
+class TransitLineBackoff(private val maxEntries: Int = 8) {
+    private val untilByKey = LinkedHashMap<String, Pair<TransitLineWindow, Long>>()
+
+    fun blocked(view: TransitLineWindow, now: Long): Boolean {
+        val expired = untilByKey.filterValues { it.second <= now }.keys
+        for (key in expired) untilByKey.remove(key)
+        return untilByKey.values.any { (window, until) ->
+            until > now && window.contains(view) && kotlin.math.abs(window.zoom - view.zoom) <= 2
+        }
+    }
+
+    fun fail(window: TransitLineWindow, now: Long, until: Long) {
+        untilByKey.remove(window.key)
+        untilByKey[window.key] = window to until
+        while (untilByKey.size > maxEntries) untilByKey.remove(untilByKey.keys.first())
+    }
+
+    fun clear() = untilByKey.clear()
+}
