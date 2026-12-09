@@ -98,6 +98,8 @@ private class RouteGeometry(val routeId: String, val count: Int, val cum: Double
 }
 
 private var geometryCache: RouteGeometry? = null
+/** One stable traveled boundary across progress noise; reset by route/geometry identity. */
+private val traveledProgressHold = RouteProgressHold()
 private var lastFeedLog: String? = null
 private var lastRouteLog: String? = null
 private var lastSignalLog: String? = null
@@ -375,10 +377,17 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 )
             }
             val rawFrom = nav?.progress?.alongMeters ?: 0.0
-            val from = rawFrom.coerceIn(0.0, max(0.0, total - 0.5))
-            // Near the destination the slice can collapse to a single point. Keep the last few
-            // metres visible instead of dropping the line: the arrival pin still needs context.
+            // A stable cut means a tiny progress jitter cannot recreate both the gray done slice
+            // and the blue ahead slice. A route/geometry identity change or arrival rebases the
+            // anchor; both slices below consume the same value, so their join is exact.
             val arrived = nav?.arrived == true
+            val from = when {
+                nav == null || arrived -> {
+                    traveledProgressHold.reset()
+                    rawFrom.coerceIn(0.0, max(0.0, total - 0.5))
+                }
+                else -> traveledProgressHold.update("${mainRoute.id}:${geo.hash}", rawFrom, total)
+            }
             val ahead: List<LatLng> = when {
                 arrived && total > 2.0 -> Geo.slice(mainRoute.polyline, max(0.0, total - 30.0), total, geo.cum)
                 from > 1.0 && total > from + 1.0 -> Geo.slice(mainRoute.polyline, from, total, geo.cum)
@@ -402,7 +411,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 }
             }
             // Solid Aurora blue core for both driving and walking (R03/R08/R09). Width is in MapKit
-            // points, not MapLibre pixels: 6.2 pt plus a 1 pt casing each side matches the 12 px
+            // points, not MapLibre pixels: 6.7 pt plus the coherent native casing matches the
             // reference line at the same pedestrian scale on a 2x/3x phone.
             if (ahead.size >= 2) {
                 polylines += MapPolylineItem(

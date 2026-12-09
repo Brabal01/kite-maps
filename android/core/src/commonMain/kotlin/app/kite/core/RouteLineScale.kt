@@ -9,7 +9,7 @@ import kotlin.math.max
  */
 object RouteLineScale {
     /** Base core width of the accepted navigation route, in renderer points. */
-    const val NAVIGATION_CORE_WIDTH = 6.2
+    const val NAVIGATION_CORE_WIDTH = 6.7
 
     const val MIN_ZOOM = 10.0
     const val MAX_ZOOM = 18.0

@@ -184,12 +184,12 @@ class AuroraStageAOverlayPlanTests {
     }
 
     @Test
-    fun newAlternativeReportsOrderChangeInsteadOfAppendingAboveTheRoute() {
+    fun newAlternativeIsInsertedBelowTheRouteWithoutAReorderFlash() {
         val host = FakeHost()
         host.apply(snapshot(alternatives = listOf("alt-a"), activeRevision = 1L))
         val plan = host.apply(snapshot(alternatives = listOf("alt-a", "alt-b"), activeRevision = 1L))
         assertEquals(listOf("alt-b"), plan.added)
-        assertTrue(plan.orderChanged, "a newly appended alternative would otherwise land above the active route")
+        assertFalse(plan.orderChanged, "the host inserts the new alternative above its desired predecessor")
         assertTrue(plan.ids.indexOf("alt-b") < plan.ids.indexOf("route-main-A"))
     }
 

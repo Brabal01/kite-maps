@@ -156,17 +156,29 @@ object MapOverlayPlanner {
         }.map { it.id }
         val removed = rendered.map { it.id }.filter { it !in desired }
 
-        // The host removes stale objects, keeps untouched objects where they are, and appends
-        // recreated/added ones in desired order. Compare that real result with the target order.
-        val touched = (added + changed).toSet()
-        val naive = rendered.map { it.id }.filter { it in desired && it !in touched } +
-            ordered.map { it.id }.filter { it in touched }
+        // The native host now replaces a changed object in its old slot and inserts an added one
+        // directly above its desired predecessor. Simulate that real result; only an addition with
+        // no existing predecessor (it has to be appended on top) or genuinely crossed kept rows
+        // requires an order reconciliation.
+        val predicted = rendered.map { it.id }.filter { it in desired }.toMutableList()
+        val orderedIds = ordered.map { it.id }
+        for (id in orderedIds) {
+            if (id !in added) continue
+            val position = orderedIds.indexOf(id)
+            val predecessor = orderedIds.getOrNull(position - 1)
+            if (predecessor != null && predecessor in predicted) {
+                predicted.add(predicted.indexOf(predecessor) + 1, id)
+            } else {
+                // addOverlay(level:) appends at the top when there is no valid anchor.
+                predicted.add(0, id)
+            }
+        }
         return MapOverlayPlan(
             ordered = ordered,
             added = added,
             changed = changed,
             removed = removed,
-            orderChanged = naive != ordered.map { it.id },
+            orderChanged = predicted != orderedIds,
         )
     }
 

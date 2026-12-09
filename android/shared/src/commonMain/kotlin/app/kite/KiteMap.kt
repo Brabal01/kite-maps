@@ -1901,7 +1901,10 @@ class KiteMap(private val model: AppModel) {
         lastRouteKey = key
         // A transit ride keeps its line colour; ordinary routes stay Aurora blue. The driven part
         // shares the exact core width so a progress slice cannot show a step at a bend.
-        val activeBase = if (main?.colorHex != null) 8f else 10f
+        // Match the native Apple core's modestly wider navigation stroke; transit keeps its own
+        // provider-scaled width. The casing follows the same base instead of a fixed 12 px.
+        val activeBase = if (main?.colorHex != null) 8f else
+            (RouteLineScale.NAVIGATION_CORE_WIDTH * 1.6).toFloat()
         style.getLayer("vela-route-line")?.setProperties(
             lineColor(c(main?.colorHex ?: MapLineStyle.activeColor(dark))),
             lineWidth(routeWidth(activeBase)),
@@ -1910,7 +1913,7 @@ class KiteMap(private val model: AppModel) {
         // The active route keeps a subtle contrast edge; while choosing, the picked route is stronger.
         style.getLayer("vela-route-edge")?.setProperties(
             lineOpacity(if (n == null && alts.isNotEmpty()) 0.9f else 0.5f),
-            lineWidth(routeWidth(12f)),
+            lineWidth(routeWidth(activeBase + 2f)),
         )
         val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null
         val previewAlts = alts.map { polyline(it.polyline, mapOf("color" to hex(if (dark) 0x64748BL else 0x8B97ADL))) }

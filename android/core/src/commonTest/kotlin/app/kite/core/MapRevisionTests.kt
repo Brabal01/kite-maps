@@ -2,6 +2,7 @@ package app.kite.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.TimeSource
@@ -56,6 +57,42 @@ class MapRevisionTests {
         assertNotEquals(Geo.sliceRevision(revision, 10.0, 100.0), Geo.sliceRevision(revision, 20.0, 100.0))
         assertNotEquals(Geo.sliceRevision(revision, 0.0, 100.0), Geo.sliceRevision(revision, 0.0, 120.0))
         assertEquals(Geo.sliceRevision(revision, 10.0, 100.0), Geo.sliceRevision(revision, 10.0, 100.0))
+    }
+
+    @Test
+    fun progressJitterHoldsOneTraveledBoundaryAndRebasesOnlyForRealChanges() {
+        val hold = RouteProgressHold(minAdvanceMeters = 1.0)
+        val key = "route-A:${Geo.revision(listOf(a, b, c))}"
+        assertEquals(100.0, hold.update(key, 100.0, 500.0), 1e-9)
+        for (raw in listOf(100.2, 99.7, 100.9, 99.1, 100.4)) {
+            assertEquals(100.0, hold.update(key, raw, 500.0), 1e-9, "progress noise must not churn the slice")
+        }
+        assertEquals(101.2, hold.update(key, 101.2, 500.0), 1e-9, "genuine forward progress releases the hold")
+        assertEquals(101.2, hold.update(key, 100.8, 500.0), 1e-9, "small backtrack is still jitter")
+        assertEquals(20.0, hold.update("route-B:42", 20.0, 500.0), 1e-9, "a new route rebases")
+        assertEquals(20.0, hold.update("route-B:42", 20.4, 500.0), 1e-9)
+        hold.reset()
+        assertEquals(0.0, hold.update("route-B:42", 0.0, 500.0), 1e-9)
+    }
+
+    @Test
+    fun aChangedTraveledSliceIsAnInPlaceReplacementWithNoOrderChurn() {
+        val rendered = listOf(
+            MapOverlayRendered("casing:route-done", 1L, 6),
+            MapOverlayRendered("route-done", 1L, 6),
+            MapOverlayRendered("casing:route-main-A", 1L, 8),
+            MapOverlayRendered("route-main-A", 1L, 8),
+        )
+        val incoming = listOf(
+            MapOverlayLine("casing:route-done", MapOverlayRole.DRIVEN_CASING, 2L, 6),
+            MapOverlayLine("route-done", MapOverlayRole.DRIVEN, 2L, 6),
+            MapOverlayLine("casing:route-main-A", MapOverlayRole.ACTIVE_ROUTE_CASING, 1L, 8),
+            MapOverlayLine("route-main-A", MapOverlayRole.ACTIVE_ROUTE, 1L, 8),
+        )
+        val plan = MapOverlayPlanner.plan(rendered, incoming)
+        assertEquals(listOf("casing:route-done", "route-done"), plan.changed)
+        assertTrue(plan.added.isEmpty() && plan.removed.isEmpty())
+        assertFalse(plan.orderChanged, "the replacement occupies the same role slots; no reorder flash")
     }
 
     @Test

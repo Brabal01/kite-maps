@@ -60,6 +60,23 @@ class PreviewGeometryTests {
     }
 
     @Test
+    fun traveledAndUpcomingSlicesShareTheExactJoinCoordinate() {
+        val line = listOf(
+            LatLng(49.5900, 17.2500),
+            LatLng(49.5930, 17.2510),
+            LatLng(49.5960, 17.2530),
+            LatLng(49.6000, 17.2550),
+        )
+        val cum = Geo.cumulative(line)
+        val cut = cum[1] + 17.5
+        val done = Geo.slice(line, 0.0, cut, cum)
+        val ahead = Geo.slice(line, cut, cum.last(), cum)
+        assertTrue(done.size >= 2 && ahead.size >= 2)
+        assertEquals(done.last(), ahead.first(), "the gray and blue strokes can never open a gap at the seam")
+        assertEquals(done.last(), Geo.point(line, cut, cum))
+    }
+
+    @Test
     fun aSouthboundApproachPointsSouthUp() {
         val line = listOf(LatLng(0.010, 0.0), LatLng(0.0, 0.0))
         assertEquals(180.0, PreviewCamera.arrivalBearing(line, Geo.length(line))!!, 0.5)

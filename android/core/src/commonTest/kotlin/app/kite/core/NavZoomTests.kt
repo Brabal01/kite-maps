@@ -52,6 +52,15 @@ class NavZoomTests {
     }
 
     @Test
+    fun navigationStrokeIsModestlyWiderWithoutBreakingTheThinnerRoles() {
+        assertEquals(6.7, RouteLineScale.NAVIGATION_CORE_WIDTH, 0.0001)
+        val nav = RouteLineScale.width(RouteLineScale.NAVIGATION_CORE_WIDTH, 16.0)
+        assertTrue(nav > RouteLineScale.width(RouteLineScale.NAVIGATION_CORE_WIDTH - 0.5, 16.0))
+        assertTrue(nav > RouteLineScale.width(TransitStyle.WALK_WIDTH, 16.0))
+        assertTrue(nav > RouteLineScale.width(4.8, 16.0), "alternatives remain slimmer")
+    }
+
+    @Test
     fun walkStrokeIsUniformAtOneZoomAndSmoothlyThinnerWhenZoomedOut() {
         val near = RouteLineScale.width(TransitStyle.WALK_WIDTH, 16.0)
         val mid = RouteLineScale.width(TransitStyle.WALK_WIDTH, 14.0)

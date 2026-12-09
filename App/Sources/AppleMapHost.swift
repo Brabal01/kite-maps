@@ -515,12 +515,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             }
 
             overlayMembershipChanged = true
-            if let old = renderedPolylines[item.id] {
-                if isOverlayAttached(old) { mapView.removeOverlay(old) }
+            let old = renderedPolylines[item.id]
+            guard count >= 2 else {
+                if let old, isOverlayAttached(old) { mapView.removeOverlay(old) }
                 renderedPolylines.removeValue(forKey: item.id)
                 renderedPolylineStyle.removeValue(forKey: item.id)
-            }
-            guard count >= 2 else {
                 // The role is not drawable, so the next role no longer has an immediate anchor.
                 previousDesired = nil
                 continue
@@ -541,16 +540,21 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             poly.isAlternative = item.isAlternative
             poly.routeIndex = item.routeIndex
             poly.revision = item.revision
+            // Attach the replacement first, then detach the old object. A changed traveled/active
+            // slice must never leave an unattached frame for MapKit to render; the old and new
+            // strokes overlap inside this same main-thread transaction. The old object stays in
+            // its position as the fallback anchor when no desired predecessor is available.
+            let oldAttached = old.map { isOverlayAttached($0) } ?? false
             renderedPolylines[item.id] = poly
             renderedPolylineStyle[item.id] = styleKey
-            // Insert the new object directly above its desired predecessor when that predecessor
-            // is already in this level. insertOverlay(_:above:) is for a detached/new object here;
-            // a moving overlay is handled by enforceOverlayOrder below after removal.
             if let anchor = previousDesired, isOverlayAttached(anchor) {
                 mapView.insertOverlay(poly, above: anchor)
+            } else if let old, oldAttached {
+                mapView.insertOverlay(poly, above: old)
             } else {
                 mapView.addOverlay(poly, level: .aboveLabels)
             }
+            if let old, oldAttached { mapView.removeOverlay(old) }
             previousDesired = poly
         }
 

@@ -33,6 +33,17 @@ class AuroraStageCRouteTests {
     }
 
     @Test
+    fun navigationCoreWidthIsModestlyWiderWhileTheHierarchyStaysIntact() {
+        assertEquals(6.7, RouteLineScale.NAVIGATION_CORE_WIDTH, 0.0001)
+        val nav = RouteLineScale.width(RouteLineScale.NAVIGATION_CORE_WIDTH, 16.0)
+        val walk = RouteLineScale.width(TransitStyle.WALK_WIDTH, 16.0)
+        val alternative = RouteLineScale.width(4.8, 16.0)
+        assertTrue(nav > 6.2 * RouteLineScale.scaleAt(16.0), "the accepted route is wider than before")
+        assertTrue(nav > walk && nav > alternative, "navigation stays the strongest hierarchy")
+        assertTrue(RouteLineScale.casingWidth(RouteLineScale.NAVIGATION_CORE_WIDTH, 2.0, 16.0) > nav)
+    }
+
+    @Test
     fun progressAndWalkWidthsUseTheSameCurveWithoutAWidthStep() {
         // The driven part and the active route share one core width; only colour/alpha marks
         // progress, so a slice boundary cannot look like a step at a bend (Photo 5).
@@ -71,7 +82,7 @@ class AuroraStageCRouteTests {
     fun everyRoleUsesTheSameScaleAtAGivenZoom() {
         val zoom = 15.3
         val scale = RouteLineScale.scaleAt(zoom)
-        for (base in listOf(4.6, 4.8, 5.2, 6.2, 8.6)) {
+        for (base in listOf(4.6, 4.8, 5.2, 6.2, 6.7, 8.6)) {
             assertEquals(base * scale, RouteLineScale.width(base.toDouble(), zoom), 1e-9)
         }
     }
