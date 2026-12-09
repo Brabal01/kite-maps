@@ -80,4 +80,11 @@ object PreviewLayout {
     fun destinationLabel(name: String, previewing: Boolean): String = if (previewing) "" else name
     fun speedBadgeVisible(following: Boolean): Boolean = following
     fun sideRailVisible(following: Boolean): Boolean = following
+    /** The single always-discoverable comparison entry lives on the active driving right rail. */
+    fun alternativeRoutesActionVisible(
+        mode: TravelMode,
+        arrived: Boolean,
+        following: Boolean,
+        transitJourney: Boolean,
+    ): Boolean = mode == TravelMode.DRIVE && !arrived && following && !transitJourney
 }

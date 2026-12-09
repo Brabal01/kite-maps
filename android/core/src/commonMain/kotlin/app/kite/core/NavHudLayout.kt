@@ -40,6 +40,10 @@ object NavHudLayout {
         bottomGapDp: Float = 6f,
     ): Float = max(0f, sheetDp + navigationBarDp + bottomGapDp)
 
+    /** Full panel cover from a measured top edge to the screen bottom, including safe-area gap. */
+    fun fullBottomCoverDp(containerHeightDp: Float, panelTopDp: Float): Float =
+        max(0f, containerHeightDp - panelTopDp)
+
     fun anchor(
         heightDp: Float,
         bottomInsetDp: Float,

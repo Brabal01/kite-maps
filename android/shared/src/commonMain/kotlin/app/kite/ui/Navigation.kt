@@ -377,6 +377,24 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                     Text(detail, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
                 }
             }
+            if (PreviewLayout.alternativeRoutesActionVisible(
+                    nav.route.mode, nav.arrived, nav.following, model.transitJourney != null,
+                )
+            ) {
+                MapFab(
+                    Icons.Filled.AltRoute,
+                    tint = if (nav.alternativesOpen) Aurora.accent(dark) else null,
+                    size = 48.dp,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Alternative routes. Compare ETAs without leaving guidance"
+                    },
+                ) {
+                    // One entry in both collapsed and expanded states; an already-open comparison
+                    // just ensures its sheet is visible instead of firing a duplicate request.
+                    expanded = true
+                    if (!nav.alternativesOpen) model.requestAlternativeRoutes()
+                }
+            }
             MapFab(Icons.Outlined.Layers, size = 48.dp) { model.showLayers = true }
             if (!tight) {
                 // 3D, 2D or north up: one tap each, and the drive carries on.
@@ -419,14 +437,19 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         // One bottom sheet for all states. Fully collapsed keeps only a handle and the next action;
         // ending the trip is inside the expanded sheet, never the result of a downward swipe.
         Box(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
-                .padding(horizontal = 12.dp).padding(bottom = 6.dp)
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .onGloballyPositioned { coords ->
-                    // Actual rendered panel cover, not just the detent target: Large Dynamic Type
-                    // or a taller collapsed row can only raise the follow anchor, never lower it.
-                    val measured = coords.size.height / density.density
+                    // The observer is outside navigationBarsPadding()/6 dp, so its height is the
+                    // full rendered cover. Large Dynamic Type may make the row taller, but it can
+                    // only raise the follow anchor, never lower it.
+                    val measured = NavHudLayout.fullBottomCoverDp(
+                        h.value,
+                        h.value - coords.size.height / density.density,
+                    )
                     if (abs(measured - measuredBottomCoverDp) > 0.5f) measuredBottomCoverDp = measured
-                },
+                }
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp).padding(bottom = 6.dp),
         ) {
             val shape = RoundedCornerShape(28.dp)
             Column(
@@ -521,12 +544,6 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                         if (previewing) "Follow" else "Preview") {
                                         if (previewing) model.endManeuverPreview(true) else { expanded = false; model.previewManeuver(1) }
                                     }
-                                }
-                                if (nav.route.mode == TravelMode.DRIVE && model.transitJourney == null && !nav.arrived) {
-                                    AlternativeRoutesAction(onClick = {
-                                        expanded = true
-                                        model.requestAlternativeRoutes()
-                                    })
                                 }
                                 if (tight) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1481,28 +1498,6 @@ fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) 
                 Text("Use it", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark), maxLines = 1, softWrap = false)
             }
         }
-    }
-}
-
-/** The explicit way into Stage F's comparison list; hidden for transit and non-drive trips. */
-@Composable
-private fun AlternativeRoutesAction(onClick: () -> Unit) {
-    val dark = LocalDark.current
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(18.dp))
-            .background(Vela.chip(dark)).tap(onClick)
-            .semantics { contentDescription = "Alternative routes. Compare ETAs without leaving guidance" }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(24.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text("Alternative routes", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
-            Text("Compare ETAs without leaving guidance", fontSize = 12.sp, color = secondaryText, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
-        }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(22.dp))
     }
 }
 
