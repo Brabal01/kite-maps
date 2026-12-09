@@ -18,7 +18,8 @@ data class TrafficFlowSegment(
     val freeFlowKmh: Double? = null,
     /** Source observation time. Unknown age (0) is rejected, never treated as fresh. */
     val observedAtMillis: Long = 0L,
-    val confidence: Double = 1.0,
+    /** Known provider quality, or null when the source documents no score (an authorized feed). */
+    val confidence: Double? = null,
     /** Provider context, kept for evidence/attribution; never used as geometry. */
     val street: String? = null,
     val region: String? = null,
@@ -47,6 +48,7 @@ data class TrafficFlowPolicy(
 data class TrafficFlowMatch(
     val segmentId: String,
     val span: TrafficSpan,
+    val observedAtMillis: Long,
     val coverageFraction: Double,
     val medianOffsetMeters: Double,
     val headingDeltaDegrees: Double,
@@ -104,7 +106,10 @@ object TrafficFlowMatcher {
             val line = sanitize(segment.line)
             if (line.size < 2) continue
             val level = segment.effectiveLevel() ?: continue
-            if (!segment.confidence.isFinite() || segment.confidence < policy.minConfidence) continue
+            // Unknown quality is allowed only for an authorized feed with no documented score
+            // (Brno); every geometric, freshness and direction threshold below still applies.
+            val confidence = segment.confidence
+            if (confidence != null && (!confidence.isFinite() || confidence < policy.minConfidence)) continue
             if (segment.observedAtMillis <= 0L) continue
             val age = nowMillis - segment.observedAtMillis
             if (age < 0L || age > policy.maxObservationAgeMs) continue
@@ -155,6 +160,7 @@ object TrafficFlowMatcher {
                 TrafficFlowMatch(
                     segmentId = segment.id,
                     span = TrafficSpan(level, start, intervalLength),
+                    observedAtMillis = segment.observedAtMillis,
                     coverageFraction = coverage,
                     medianOffsetMeters = medianOffset,
                     headingDeltaDegrees = headingDelta,
@@ -184,29 +190,35 @@ object TrafficFlowMatcher {
 object TrafficFlowRoute {
     fun apply(route: Route, fetch: TrafficFlowFetch, nowMillis: Long): Route {
         if (route.mode != TravelMode.DRIVE) return route
-        // A failed refresh keeps the last confirmed regional spans. Any successful answer,
+        // Expire old observations even on a failed refresh: each span owns its source UTC.
+        val current = expire(route, nowMillis)
+        // A failed refresh keeps the still-fresh confirmed regional spans. Any successful answer,
         // including NOT_COVERED and EMPTY, clears only the regional layer; provider-native
         // Google spans in Route.trafficSpans are never overwritten.
-        if (fetch.state == TrafficFlowFetchState.FAILED) return route
+        if (fetch.state == TrafficFlowFetchState.FAILED) return current
         val segments = if (fetch.state == TrafficFlowFetchState.OK) fetch.segments else emptyList()
-        val spans = TrafficFlowMatcher.match(route.polyline, segments, nowMillis)
-            .map { TrafficSpan(it.span.level, it.span.startMeters, it.span.lengthMeters) }
-            .sortedBy { it.startMeters }
-        return route.copy(
-            measuredTrafficSpans = spans,
-            trafficAttribution = if (spans.isEmpty()) null else fetch.source.attribution,
-            trafficObservedAtMillis = if (spans.isEmpty()) null else nowMillis,
+        val measured = TrafficFlowMatcher.match(route.polyline, segments, nowMillis)
+            .map {
+                MeasuredTrafficSpan(
+                    span = TrafficSpan(it.span.level, it.span.startMeters, it.span.lengthMeters),
+                    observedAtMillis = it.observedAtMillis,
+                )
+            }
+            .sortedBy { it.span.startMeters }
+        return current.copy(
+            measuredTrafficSpans = measured,
+            trafficAttribution = if (measured.isEmpty()) null else fetch.source.attribution,
         )
     }
 
-    /** Clear a painted regional interval once its observation is older than the source contract. */
+    /** Clear each regional interval once its own source observation is older than the contract. */
     fun expire(route: Route, nowMillis: Long, maxAgeMs: Long = BrnoWazeFlow.maxObservationAgeMs): Route {
-        val at = route.trafficObservedAtMillis ?: return route
-        if (nowMillis - at in 0..maxAgeMs) return route
+        if (route.measuredTrafficSpans.isEmpty()) return route
+        val kept = route.measuredTrafficSpans.filter { nowMillis - it.observedAtMillis in 0..maxAgeMs }
+        if (kept.size == route.measuredTrafficSpans.size) return route
         return route.copy(
-            measuredTrafficSpans = emptyList(),
-            trafficAttribution = null,
-            trafficObservedAtMillis = null,
+            measuredTrafficSpans = kept,
+            trafficAttribution = if (kept.isEmpty()) null else route.trafficAttribution,
         )
     }
 }

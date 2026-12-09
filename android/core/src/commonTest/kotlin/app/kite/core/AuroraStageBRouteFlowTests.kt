@@ -36,7 +36,7 @@ class AuroraStageBRouteFlowTests {
     private fun route(
         line: List<LatLng> = capturedRoute,
         spans: List<TrafficSpan> = emptyList(),
-        measuredSpans: List<TrafficSpan> = emptyList(),
+        measuredSpans: List<MeasuredTrafficSpan> = emptyList(),
         attribution: String? = null,
     ) = Route(
         mode = TravelMode.DRIVE,
@@ -63,7 +63,7 @@ class AuroraStageBRouteFlowTests {
         assertEquals(observedAt, s.observedAtMillis)
         assertEquals("Černopolní", s.street)
         assertEquals("Brno", s.region)
-        assertEquals(1.0, s.confidence, "the feed documents no quality score; do not invent one")
+        assertNull(s.confidence, "the feed documents no quality score; unknown stays explicit")
         assertTrue(s.line.size >= 2)
         assertEquals(BrnoWazeFlow.attribution, "Waze + City of Brno · CC BY")
         assertEquals("CC BY", BrnoWazeFlow.license)
@@ -90,7 +90,8 @@ class AuroraStageBRouteFlowTests {
         assertTrue(decorated.trafficSpans.isEmpty(), "regional flow is not provider-native traffic")
         assertEquals(1, decorated.measuredTrafficSpans.size)
         assertEquals("Waze + City of Brno · CC BY", decorated.trafficAttribution)
-        assertEquals(now, decorated.trafficObservedAtMillis)
+        assertEquals(observedAt, decorated.measuredTrafficSpans.single().observedAtMillis,
+            "expiry belongs to the source observation, not the fetch clock")
         val intervals = RouteTraffic.intervals(decorated, traveledMeters = 0.0)
         assertEquals(1, intervals.size)
         assertEquals(3, intervals.single().level)
@@ -105,29 +106,30 @@ class AuroraStageBRouteFlowTests {
         {"features":[{"attributes":{"uuid":"multi","pubMillis":$observedAt,"level":3,
           "speedKMH":8,"street":"Test","city":"Brno","country":"EZ"},
           "geometry":{"paths":[
-            [[16.617697,49.205502],[16.617866,49.20503],[999,49.0]],
-            [[16.6182,49.2037],[16.6184,49.2036]]
+            [[16.617697,49.205502],[16.617866,49.20503],[999,49.0],[16.6182,49.2037],[16.6184,49.2036]],
+            [[16.6186,49.2035],[16.6188,49.2034]]
           ]}}]}
         """.trimIndent()
         val segments = BrnoWazeFlow.parse(json.encodeToByteArray())
-        assertEquals(2, segments.size)
-        assertEquals(setOf("multi:0", "multi:1"), segments.map { it.id }.toSet())
-        val first = segments.first { it.id == "multi:0" }
-        assertTrue(first.line.none { it.lng > 180.0 || it.lng == 999.0 })
-        assertFalse(first.line.any { it.lat == 49.0 && it.lng == 999.0 })
-        // The gap between the two paths is never closed by a synthetic vertex.
-        assertTrue(segments.none { it.line.size > 3 })
+        assertEquals(3, segments.size)
+        assertEquals(setOf("multi:0:0", "multi:0:1", "multi:1:0"), segments.map { it.id }.toSet())
+        assertTrue(segments.all { s -> s.line.none { it.lng > 180.0 || it.lng == 999.0 } })
+        // The invalid point splits the first path; the two valid pieces and the second path stay
+        // independent and are never joined by a synthetic vertex.
+        assertTrue(segments.none { it.line.size > 2 })
     }
 
     @Test
     fun arbitraryUndocumentedWazeLevelsDoNotDropKnownSeverity() {
+        assertNull(BrnoWazeFlow.severity(0))
         assertEquals(1, BrnoWazeFlow.severity(1))
         assertEquals(2, BrnoWazeFlow.severity(2))
         assertEquals(2, BrnoWazeFlow.severity(3))
         assertEquals(3, BrnoWazeFlow.severity(4))
-        assertEquals(3, BrnoWazeFlow.severity(9))
-        assertEquals(3, BrnoWazeFlow.severity(100))
-        assertNull(BrnoWazeFlow.severity(0))
+        assertEquals(3, BrnoWazeFlow.severity(5))
+        assertNull(BrnoWazeFlow.severity(6))
+        assertNull(BrnoWazeFlow.severity(9))
+        assertNull(BrnoWazeFlow.severity(100))
         assertNull(BrnoWazeFlow.severity(-1))
     }
 
@@ -149,18 +151,23 @@ class AuroraStageBRouteFlowTests {
     }
 
     @Test
-    fun olderFlowExpiresPerObservationWithoutTouchingProviderTraffic() {
+    fun olderFlowExpiresPerObservationAndFailedRefreshKeepsOnlyTheFreshSpan() {
         val providerSpans = listOf(TrafficSpan(2, 40.0, 80.0))
         val painted = route(
             spans = providerSpans,
-            measuredSpans = listOf(TrafficSpan(3, 0.0, Geo.length(capturedRoute))),
+            measuredSpans = listOf(
+                MeasuredTrafficSpan(TrafficSpan(3, 0.0, Geo.length(capturedRoute)), now - 4 * 60_000L),
+                MeasuredTrafficSpan(TrafficSpan(1, 20.0, 30.0), now - 60_000L),
+            ),
             attribution = BrnoWazeFlow.attribution,
-        ).copy(trafficObservedAtMillis = now)
-        val expired = TrafficFlowRoute.expire(painted, now + BrnoWazeFlow.maxObservationAgeMs + 1)
+        )
+        // Advance past the older observation but not the fresher one.
+        val later = now + 90_000L
+        val expired = TrafficFlowRoute.expire(painted, later)
         assertEquals(providerSpans, expired.trafficSpans, "regional expiry never wipes provider spans")
-        assertTrue(expired.measuredTrafficSpans.isEmpty())
-        assertNull(expired.trafficAttribution)
-        assertNull(expired.trafficObservedAtMillis)
+        assertEquals(1, expired.measuredTrafficSpans.size)
+        assertEquals(now - 60_000L, expired.measuredTrafficSpans.single().observedAtMillis)
+        assertEquals(BrnoWazeFlow.attribution, expired.trafficAttribution)
 
         val empty = TrafficFlowRoute.apply(
             painted,
@@ -183,12 +190,14 @@ class AuroraStageBRouteFlowTests {
         val failed = TrafficFlowRoute.apply(
             painted,
             TrafficFlowFetch(BrnoWazeFlow.source, state = TrafficFlowFetchState.FAILED, error = "network"),
-            now,
+            later,
         )
         assertEquals(providerSpans, failed.trafficSpans)
-        assertEquals(painted.measuredTrafficSpans, failed.measuredTrafficSpans,
-            "a transient failure keeps confirmed regional colour")
-        // The renderer's common input still contains both owned layers after the regional failure.
+        assertEquals(1, failed.measuredTrafficSpans.size,
+            "a failed refresh keeps only the observation that is still fresh")
+        assertEquals(now - 60_000L, failed.measuredTrafficSpans.single().observedAtMillis)
+        assertEquals(BrnoWazeFlow.attribution, failed.trafficAttribution)
+        // The renderer's common input still contains provider and still-fresh regional layers.
         assertEquals(2, failed.effectiveTrafficSpans.size)
         assertTrue(RouteTraffic.intervals(failed, 0.0).isNotEmpty())
     }

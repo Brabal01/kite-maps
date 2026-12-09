@@ -158,46 +158,74 @@ object BrnoWazeFlow {
             val wazeLevel = a["level"].int() ?: continue
             val level = severity(wazeLevel) ?: continue
             val paths = f["geometry"].asMap()?.get("paths").asList() ?: continue
-            paths.forEachIndexed { part, rawPath ->
-                val line = rawPath.asList().orEmpty().mapNotNull { point ->
-                    val xy = point.asList() ?: return@mapNotNull null
-                    val lng = xy.getOrNull(0).num() ?: return@mapNotNull null
-                    val lat = xy.getOrNull(1).num() ?: return@mapNotNull null
-                    if (!lat.isFinite() || !lng.isFinite() || abs(lat) > 90.0 || abs(lng) > 180.0) {
-                        return@mapNotNull null
+            val multiplePaths = paths.size > 1
+            paths.forEachIndexed { pathIndex, rawPath ->
+                val parts = splitPath(rawPath)
+                val multipleParts = multiplePaths || parts.size > 1
+                parts.forEachIndexed { partIndex, line ->
+                    val segment = TrafficFlowSegment(
+                        id = if (multipleParts) "$uuid:$pathIndex:$partIndex" else uuid,
+                        line = line,
+                        bearingDegrees = Geo.bearing(line.first(), line.last()),
+                        level = level,
+                        speedKmh = a["speedKMH"].num(),
+                        observedAtMillis = observedAt,
+                        // The feed documents no quality score. Unknown quality is explicit; the
+                        // matcher still applies geometry, direction, freshness and coverage gates.
+                        confidence = null,
+                        street = a["street"] as? String,
+                        region = (a["city"] as? String) ?: region,
+                        country = a["country"] as? String,
+                    )
+                    val old = latest[segment.id]
+                    if (old == null || segment.observedAtMillis >= old.observedAtMillis) {
+                        latest[segment.id] = segment
                     }
-                    LatLng(lat, lng)
-                }.distinctBy { "${it.lat},${it.lng}" }
-                if (line.size < 2) return@forEachIndexed
-                val segment = TrafficFlowSegment(
-                    id = if (paths.size == 1) uuid else "$uuid:$part",
-                    line = line,
-                    bearingDegrees = Geo.bearing(line.first(), line.last()),
-                    level = level,
-                    speedKmh = a["speedKMH"].num(),
-                    observedAtMillis = observedAt,
-                    // The feed documents no quality score. Presence of a fresh, directed row is
-                    // the evidence; Kite does not invent a confidence value.
-                    confidence = 1.0,
-                    street = a["street"] as? String,
-                    region = (a["city"] as? String) ?: region,
-                    country = a["country"] as? String,
-                )
-                val old = latest[segment.id]
-                if (old == null || segment.observedAtMillis >= old.observedAtMillis) {
-                    latest[segment.id] = segment
                 }
             }
         }
         return latest.values.toList()
     }
 
-    /** Waze's explicit jam level, not an inferred speed ratio. Any future level >=4 stands still. */
-    fun severity(wazeLevel: Int): Int? = when {
-        wazeLevel == 1 -> 1
-        wazeLevel == 2 -> 2
-        wazeLevel == 3 -> 2
-        wazeLevel >= 4 -> 3
+    /**
+     * A malformed path is rejected. A bad point splits the path into independent valid pieces;
+     * the missing stretch is never bridged with a straight line.
+     */
+    private fun splitPath(rawPath: Any?): List<List<LatLng>> {
+        val points = rawPath.asList() ?: return emptyList()
+        val out = mutableListOf<List<LatLng>>()
+        var current = mutableListOf<LatLng>()
+        fun flush() {
+            if (current.size >= 2) out += current
+            current = mutableListOf()
+        }
+        for (rawPoint in points) {
+            val xy = rawPoint.asList()
+            val lng = xy?.getOrNull(0).num()
+            val lat = xy?.getOrNull(1).num()
+            val valid = lng != null && lat != null &&
+                lng.isFinite() && lat.isFinite() && abs(lat) <= 90.0 && abs(lng) <= 180.0
+            if (!valid) {
+                flush()
+                continue
+            }
+            val point = LatLng(lat, lng)
+            if (current.lastOrNull()?.distanceTo(point) ?: 1.0 < 0.1) continue
+            current.add(point)
+        }
+        flush()
+        return out
+    }
+
+    /**
+     * Only the documented Brno/Waze 0–5 jam levels are accepted. 0 means no jam and produces no
+     * paint; 1 slow, 2–3 heavy, 4–5 stopped. Arbitrary values above 5 are rejected, never guessed.
+     */
+    fun severity(wazeLevel: Int): Int? = when (wazeLevel) {
+        0 -> null
+        1 -> 1
+        2, 3 -> 2
+        4, 5 -> 3
         else -> null
     }
 

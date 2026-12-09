@@ -323,7 +323,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 if (i >= 0) spokenStage[i] = if (first.alongMeters < 40) 3 else if (first.alongMeters < 300) 2 else 1
             }
             if (route0.mode == TravelMode.DRIVE) {
-                refreshMeasuredFlow(force = route0.trafficObservedAtMillis == null)
+                refreshMeasuredFlow(force = route0.measuredTrafficSpans.isEmpty())
             }
         }
     }
@@ -1140,8 +1140,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 if (stopped || arrived || route.id != routeId || routeGeneration != generation) return@launch
                 val next = TrafficFlowRoute.expire(decorated, now())
                 if (next.measuredTrafficSpans != route.measuredTrafficSpans ||
-                    next.trafficAttribution != route.trafficAttribution ||
-                    next.trafficObservedAtMillis != route.trafficObservedAtMillis
+                    next.trafficAttribution != route.trafficAttribution
                 ) {
                     route = next
                 }
@@ -1159,7 +1158,6 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         route = route.copy(
             measuredTrafficSpans = emptyList(),
             trafficAttribution = null,
-            trafficObservedAtMillis = null,
         )
     }
 
@@ -1571,7 +1569,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
         onRouteChanged?.invoke()
         // A preview route may already carry fresh measured flow; a reroute/candidate may not.
-        refreshMeasuredFlow(force = fresh.trafficObservedAtMillis == null)
+        refreshMeasuredFlow(force = fresh.measuredTrafficSpans.isEmpty())
     }
 
     /** Something the app needs to tell the driver mid-drive, where a notice wouldn't be seen. */

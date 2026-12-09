@@ -954,7 +954,6 @@ class AppModel {
                 else it.copy(
                     measuredTrafficSpans = emptyList(),
                     trafficAttribution = null,
-                    trafficObservedAtMillis = null,
                 )
             }
         }

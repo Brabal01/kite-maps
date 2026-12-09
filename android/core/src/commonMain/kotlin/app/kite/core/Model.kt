@@ -147,6 +147,12 @@ data class SpeedLimit(val startMeters: Double, val kmh: Double?)
 /** A congested stretch of the route: level 1 slow, 2 heavy, 3 stopped. */
 data class TrafficSpan(val level: Int, val startMeters: Double, val lengthMeters: Double)
 
+/** One measured regional span with the source observation time that owns its expiry. */
+data class MeasuredTrafficSpan(
+    val span: TrafficSpan,
+    val observedAtMillis: Long,
+)
+
 data class Route(
     var mode: TravelMode,
     var polyline: List<LatLng>,
@@ -160,7 +166,7 @@ data class Route(
     /** Provider-native measured spans (for example Google's own congestion). */
     var trafficSpans: List<TrafficSpan> = emptyList(),
     /** Separately owned regional flow spans (Brno Waze); expiry never touches [trafficSpans]. */
-    var measuredTrafficSpans: List<TrafficSpan> = emptyList(),
+    var measuredTrafficSpans: List<MeasuredTrafficSpan> = emptyList(),
     /** Speed limits along the route, from OpenStreetMap. */
     var speedLimits: List<SpeedLimit> = emptyList(),
     /** "google", "osm", "valhalla" or "apple": shown, so a fallback is never silent. */
@@ -169,8 +175,6 @@ data class Route(
     var stepsComplete: Boolean = true,
     /** Visible attribution when measured flow paints this route; null when it uses provider spans only. */
     var trafficAttribution: String? = null,
-    /** Observation time of [trafficSpans] when they came from a measured flow feed. */
-    var trafficObservedAtMillis: Long? = null,
     val id: String = newId(),
     /** Transit line colour while an active ride follows a provider shape; null for ordinary routes. */
     var colorHex: Long? = null,
@@ -179,7 +183,8 @@ data class Route(
 
     /** The common interval input both renderers consume; provider and regional spans coexist. */
     val effectiveTrafficSpans: List<TrafficSpan>
-        get() = if (measuredTrafficSpans.isEmpty()) trafficSpans else trafficSpans + measuredTrafficSpans
+        get() = if (measuredTrafficSpans.isEmpty()) trafficSpans
+        else trafficSpans + measuredTrafficSpans.map { it.span }
 
     /** The limit at [meters] along the route. */
     fun speedLimit(meters: Double): Double? = speedLimits.lastOrNull { it.startMeters <= meters }?.kmh
