@@ -31,6 +31,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withTimeoutOrNull
 import app.kite.core.GpsStatusRules
 import app.kite.core.KeyValue
@@ -129,7 +130,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 LocationService.heading, model.searchActive, model.searchFocused, model.searching,
                 model.kiteMap?.transitLinesVersion, model.kiteMap?.transitStopsVersion,
                 model.kiteMap?.transitLineStopsVersion, model.kiteMap?.transitVehicleVersion)
-        }.collect { kiteMap.render() }
+        }.conflate().collect { kiteMap.render() }
     }
     // Kept on while driving; once arrived the phone goes in a pocket, so the screen may sleep.
     val screenOn = model.transitJourney != null || model.nav?.let { !it.arrived } ?: (model.cruise != null)

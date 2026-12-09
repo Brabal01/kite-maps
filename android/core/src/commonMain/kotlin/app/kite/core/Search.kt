@@ -6,7 +6,7 @@ import kotlinx.coroutines.async
 /** Photon, the OpenStreetMap geocoder: names, cities and addresses (not categories). Used when Google fails. */
 object Photon {
     const val base = "https://photon.komoot.io/api/"
-    private val langs = setOf("en", "de", "fr", "it")
+    private val langs = setOf("en", "cs", "de", "fr", "it")
     private const val UA = "KiteMaps-Android/0.7 (+https://github.com/matteofx1/kite-maps)"
 
     suspend fun search(query: String, near: LatLng?, limit: Int = 20, boxKm: Double? = null): List<Place> {
@@ -18,7 +18,7 @@ object Photon {
             val dLng = boxKm / (111.0 * kotlin.math.cos(near.lat * kotlin.math.PI / 180).coerceAtLeast(0.2))
             url += "&bbox=${(near.lng - dLng).plain()},${(near.lat - dLat).plain()},${(near.lng + dLng).plain()},${(near.lat + dLat).plain()}"
         }
-        val lang = systemLanguage()
+        val lang = AppLanguageChoice.code
         url += "&lang=" + if (lang in langs) lang else "en"
         return parse(Http.get(url, mapOf("User-Agent" to UA), Http.client(15)).body, near)
     }

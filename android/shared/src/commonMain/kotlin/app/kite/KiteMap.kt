@@ -75,6 +75,9 @@ class KiteMap(private val model: AppModel) {
     private var lastTransitVehicleKey = ""
     private var lastSignalsKey = ""
     private var lastMeasureKey = ""
+    /** Stage G debug evidence: cheap counters, never part of rendering. */
+    var renderPasses = 0; private set
+    var lastRenderMillis = 0L; private set
     private val cameras = mutableMapOf<Long, RoadCamera>()
     private val cameraCells = mutableSetOf<String>()
     private var cameraFetch: Job? = null
@@ -733,6 +736,8 @@ class KiteMap(private val model: AppModel) {
         val m = map ?: return
         val style = style ?: return
         if (!styleReady) return
+        val started = now()
+        renderPasses++
         val s = model.settings
         val navigating = model.nav != null
         // The driving view with no route gets the driving map too, without the route line.
@@ -786,6 +791,11 @@ class KiteMap(private val model: AppModel) {
         loadTransitLineStops(m)
         loadTransitStops(m)
         loadTransitVehicles(m)
+        lastRenderMillis = now() - started
+        if (isDebugBuild && renderPasses % 30 == 0) {
+            klog("KiteRender", "passes=$renderPasses last=${lastRenderMillis}ms " +
+                "mode=${model.tab} layers=${model.showLayers} nav=${model.nav != null}")
+        }
     }
 
     /**
@@ -1782,6 +1792,10 @@ class KiteMap(private val model: AppModel) {
         val list = if (showList) model.visibleResults else emptyList()
         val target = model.nav?.destination ?: model.directions?.destination ?: model.selected
         val stops = model.nav?.stops ?: model.directions?.stops ?: emptyList()
+        val previewing = model.nav?.let { n ->
+            model.previewIndex != null && model.previewRouteId == n.route.id &&
+                model.previewRouteGeneration == n.routeGeneration
+        } == true
         val key = "${list.joinToString(",") { it.id }}|${target?.id ?: ""}|${model.directions?.reversed ?: false}|${model.nav == null}|${stops.joinToString(",") { it.id }}|${model.previewIndex ?: -1}|${model.transitJourney?.phaseIndex ?: -1}|${model.transitRideStatus?.currentStopId ?: model.transitRideStatus?.currentStopName}/${model.transitRideStatus?.nextStopId ?: model.transitRideStatus?.nextStopName}"
         if (key == lastResultsKey) return
         lastResultsKey = key
@@ -1793,7 +1807,8 @@ class KiteMap(private val model: AppModel) {
         })
         val sel = mutableListOf<Feature>()
         if (target != null) {
-            sel.add(point(target.location, mapOf("id" to target.id, "icon" to "pin-selected", "anchor" to "bottom", "label" to target.name)))
+            sel.add(point(target.location, mapOf("id" to target.id, "icon" to "pin-selected", "anchor" to "bottom",
+                "label" to PreviewLayout.destinationLabel(target.name, previewing))))
             stops.forEachIndexed { i, stop -> sel.add(point(stop.location, mapOf("id" to "stop$i", "icon" to "pin-stop", "anchor" to "center", "label" to stop.name))) }
             val d = model.directions
             val me = model.userLatLng

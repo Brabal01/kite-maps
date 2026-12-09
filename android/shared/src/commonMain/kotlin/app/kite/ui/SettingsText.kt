@@ -1,10 +1,10 @@
 package app.kite.ui
 
+import app.kite.AppSettings
 import app.kite.MapEngineKind
 import app.kite.MapPlaces
 import app.kite.ThemeMode
 import app.kite.UnitsMode
-import app.kite.systemLanguage
 import app.kite.core.AppLanguage
 import app.kite.core.MapZoom
 import app.kite.core.RouterChoice
@@ -14,7 +14,12 @@ import app.kite.core.WazeAlert
 
 /** Settings-only localization labels; all visible Settings labels go through here. */
 object SettingsText {
-    val language: AppLanguage get() = AppLanguage.of(systemLanguage())
+    val language: AppLanguage get() = AppSettings.appLanguage
+
+    fun languageName(lang: AppLanguage): String = when (lang) {
+        AppLanguage.EN -> "English"
+        AppLanguage.CS -> "Čeština"
+    }
 
     fun pick(cs: String, en: String, lang: AppLanguage = language): String =
         if (lang == AppLanguage.CS) cs else en

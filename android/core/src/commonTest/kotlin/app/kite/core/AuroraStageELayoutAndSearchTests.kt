@@ -121,4 +121,36 @@ class AuroraStageELayoutAndSearchTests {
         requests.cancel()
         assertFalse(requests.isCurrent(new))
     }
+
+    @Test
+    fun photoSixPreviewClearsLabelsWrapsTextAndFreesTheBottomCluster() {
+        assertEquals("", PreviewLayout.destinationLabel("Dropped pin", previewing = true),
+            "the selected/destination label is suppressed while previewing, so only Instruction preview remains")
+        assertEquals("Dropped pin", PreviewLayout.destinationLabel("Dropped pin", previewing = false))
+        assertTrue(PreviewLayout.HEADER_MAX_LINES >= 2)
+        assertTrue(PreviewLayout.INSTRUCTION_MAX_LINES >= 3, "arrival and long maneuver names need room to wrap")
+        assertTrue(PreviewLayout.MIN_TOUCH_TARGET_DP >= 44)
+        assertFalse(PreviewLayout.speedBadgeVisible(following = false),
+            "the back-to-guidance pill owns the bottom-left while previewing")
+        assertFalse(PreviewLayout.sideRailVisible(following = false),
+            "3D/voice controls stand down while the map is being reviewed")
+        assertTrue(PreviewLayout.speedBadgeVisible(following = true))
+        assertTrue(PreviewLayout.sideRailVisible(following = true))
+    }
+
+    @Test
+    fun emptyLoadingAndConcurrentNavigationStatesStayLocalAndOrdered() {
+        assertEquals(SheetRevealPhase.MINIMUM, SheetReveal.phase(96f, 96f, 240f, 760f))
+        assertFalse(SheetReveal.showsBody(96f, 96f), "an empty/loading panel keeps its handle only")
+        assertEquals(SheetRevealPhase.MEDIUM, SheetReveal.phase(400f, 96f, 240f, 760f))
+        assertTrue(SheetReveal.showsBody(140f, 96f), "loaded content reveals only after real room exists")
+
+        val requests = LatestRequest()
+        val first = requests.begin()
+        val second = requests.begin()
+        assertFalse(requests.isCurrent(first), "a newer navigation/snapshot request owns the answer")
+        assertTrue(requests.isCurrent(second))
+        requests.cancel()
+        assertFalse(requests.isCurrent(second), "closing the panel invalidates a late answer")
+    }
 }

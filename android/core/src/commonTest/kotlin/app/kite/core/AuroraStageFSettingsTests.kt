@@ -139,7 +139,7 @@ class AuroraStageFSettingsTests {
         assertTrue(SettingsPreferenceContract.validate())
         assertEquals(SettingsPreferenceContract.specs.size, SettingsPreferenceContract.keys.size)
         val required = setOf(
-            "theme", "mapEngine", "mapPlaces", "units", "voice", "voiceAlertsOnly", "traffic", "satellite",
+            "theme", "appLanguage", "mapEngine", "mapPlaces", "units", "voice", "voiceAlertsOnly", "traffic", "satellite",
             "terrain", "transitLines", "transitStops", "transitVehicles", "transitFilterModes", "transitSource",
             "avoidTolls", "avoidHighways", "routeProvider", "noGoogle", "speedCameras", "surveillanceCameras",
             "plateCameras", "cameraWarnings", "speedingAlert", "mapZoom", "driveLook", "waze", "wazeAsked",
@@ -149,11 +149,31 @@ class AuroraStageFSettingsTests {
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
+        assertEquals("EN", SettingsPreferenceContract.spec("appLanguage")?.defaultValue)
         assertEquals("AUTO", SettingsPreferenceContract.spec("transitSource")?.defaultValue)
         assertEquals("empty", SettingsPreferenceContract.spec("transitFilterModes")?.defaultValue)
         assertEquals("120", SettingsPreferenceContract.spec("wazeMaxAge")?.defaultValue)
         assertEquals("POLICE,ACCIDENT,HAZARD,WEATHER", SettingsPreferenceContract.spec("wazeKinds")?.defaultValue)
         assertEquals("platform-default", SettingsPreferenceContract.spec("mapEngine")?.defaultValue)
+    }
+
+    @Test
+    fun englishIsTheDefaultEvenOnACzechSystemAndExplicitCzechSurvives() {
+        // A Czech iPhone must not switch the whole UI by itself.
+        assertEquals(AppLanguage.EN, AppLanguagePolicy.defaultForSystem("cs"))
+        assertEquals(AppLanguage.EN, AppLanguagePolicy.resolve(saved = null, legacy = null, systemLanguage = "cs-CZ"))
+        // A deliberate choice, including the legacy key from an older build, is preserved.
+        assertEquals(AppLanguage.CS, AppLanguagePolicy.resolve(saved = "CS", legacy = null, systemLanguage = "en-GB"))
+        assertEquals(AppLanguage.EN, AppLanguagePolicy.resolve(saved = "EN", legacy = "CS", systemLanguage = "cs-CZ"))
+        assertEquals(AppLanguage.CS, AppLanguagePolicy.resolve(saved = null, legacy = "cs", systemLanguage = "en-GB"))
+        // The same effective choice drives provider/voice language codes.
+        AppLanguageChoice.language = AppLanguage.EN
+        assertEquals("en", AppLanguageChoice.code)
+        assertEquals("en-US", AppLanguageChoice.tag)
+        AppLanguageChoice.language = AppLanguage.CS
+        assertEquals("cs", AppLanguageChoice.code)
+        assertEquals("cs-CZ", AppLanguageChoice.tag)
+        AppLanguageChoice.language = AppLanguage.EN
     }
 
     @Test

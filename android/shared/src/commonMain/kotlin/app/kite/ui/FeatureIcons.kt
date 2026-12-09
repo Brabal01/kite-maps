@@ -66,6 +66,7 @@ fun featureIconVector(role: FeatureRole): ImageVector = when (role) {
     FeatureRole.DIAGNOSTICS -> Icons.Filled.BugReport
     FeatureRole.CREDITS -> Icons.Filled.Description
     FeatureRole.THEME -> Icons.Filled.Contrast
+    FeatureRole.LANGUAGE -> Icons.Filled.Translate
     FeatureRole.UNITS -> Icons.Filled.Straighten
     FeatureRole.PARKING -> Icons.Filled.LocalParking
     FeatureRole.ZOOM -> Icons.Filled.ZoomIn

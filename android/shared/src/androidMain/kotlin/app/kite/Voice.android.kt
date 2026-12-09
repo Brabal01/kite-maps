@@ -1,5 +1,6 @@
 package app.kite
 
+import app.kite.core.AppLanguage
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -51,7 +52,8 @@ actual object Speech {
     private fun setUp(t: TextToSpeech) {
         runCatching {
             t.setAudioAttributes(attrs)
-            val lang = Locale.getDefault().takeIf { it.language == "en" } ?: if (Fmt.yards) Locale.UK else Locale.US
+            val lang = if (AppSettings.appLanguage == AppLanguage.CS) Locale("cs", "CZ")
+            else if (Fmt.yards) Locale.UK else Locale.US
             val ok = runCatching {
                 t.setLanguage(lang) >= TextToSpeech.LANG_AVAILABLE || t.setLanguage(Locale.UK) >= TextToSpeech.LANG_AVAILABLE ||
                     t.setLanguage(Locale.US) >= TextToSpeech.LANG_AVAILABLE

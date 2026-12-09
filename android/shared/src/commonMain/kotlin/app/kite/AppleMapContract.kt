@@ -595,13 +595,15 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // 2. Selected / destination pin + stops + origin pin.
     val target = nav?.destination ?: dir?.destination ?: model.selected
     val stops = nav?.stops ?: dir?.stops ?: emptyList()
+    val previewing = nav != null && model.previewIndex != null &&
+        model.previewRouteId == nav.route.id && model.previewRouteGeneration == nav.routeGeneration
 
     if (target != null) {
         pins += MapPinItem(
             id = "selected:${target.id}",
             lat = target.location.lat,
             lng = target.location.lng,
-            title = target.name,
+            title = PreviewLayout.destinationLabel(target.name, previewing),
             subtitle = target.category ?: target.address ?: "",
             kind = "selected",
             colorHex = 0xFF1680L,

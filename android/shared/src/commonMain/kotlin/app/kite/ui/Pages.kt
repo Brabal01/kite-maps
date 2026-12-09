@@ -806,6 +806,9 @@ private fun MapSettings() {
         }
     }
     SettingsGroup(SettingsText.pick("Vzhled a jednotky", "Appearance & units", lang)) {
+        PickRow(SettingsText.pick("Jazyk", "Language", lang), FeatureRole.LANGUAGE,
+            s.appLanguage, AppLanguage.entries.toList(), { SettingsText.languageName(it) }) { s.appLanguage = it }
+        RowDivider()
         PickRow(SettingsText.pick("Motiv", "Theme", lang), FeatureRole.THEME,
             s.theme, ThemeMode.entries.toList(), { SettingsText.theme(it, lang) }) { s.theme = it }
         RowDivider()

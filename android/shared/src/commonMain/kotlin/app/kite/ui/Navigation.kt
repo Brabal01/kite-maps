@@ -355,7 +355,9 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         )
 
         // Right rail: layers, 3D/2D/north, voice. It rides on the actual sheet edge plus ~10 pt.
-        Column(
+        // While reviewing the route it stands down, so the back-to-guidance pill and the sheet own
+        // the bottom cluster without overlapping any speed or map control.
+        if (PreviewLayout.sideRailVisible(nav.following)) Column(
             Modifier.align(Alignment.BottomEnd).padding(end = 16.dp).padding(bottom = controlsLift),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -387,8 +389,11 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                 }
             }
         }
-        // Speed is the one left-hand number, kept clear of the panel and the arrow.
-        if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight) {
+        // Speed is the one left-hand number, kept clear of the panel and the arrow. During a
+        // preview/recentre state it yields the bottom cluster to the back-to-guidance pill.
+        if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight &&
+            PreviewLayout.speedBadgeVisible(nav.following)
+        ) {
             Box(Modifier.align(Alignment.BottomStart).padding(start = 16.dp).padding(bottom = controlsLift)) {
                 SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitChangeAhead)
             }
@@ -1117,8 +1122,8 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
             ) {
                 Icon(Icons.Filled.Visibility, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
                 Text("Instruction preview", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText,
-                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                Spacer(Modifier.weight(1f))
+                    maxLines = PreviewLayout.HEADER_MAX_LINES, overflow = TextOverflow.Ellipsis,
+                    lineHeight = 17.sp, modifier = Modifier.weight(1f))
                 PreviewAction(Icons.Filled.KeyboardArrowLeft, "Previous instruction") { model.previewManeuver(-1) }
                 PreviewAction(Icons.Filled.KeyboardArrowRight, "Next instruction") { model.previewManeuver(1) }
                 PreviewAction(Icons.Filled.MyLocation, "Recentre preview") { model.recenterPreview() }
@@ -1150,9 +1155,11 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
                 val parts = Banner.split(head)
                 if (parts != null) {
                     Text(parts.first, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.86f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(parts.second, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+                    Text(parts.second, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                        maxLines = PreviewLayout.INSTRUCTION_MAX_LINES, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
                 } else {
-                    Text(head, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+                    Text(head, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                        maxLines = PreviewLayout.INSTRUCTION_MAX_LINES, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
                 }
                 if (refs.isNotEmpty()) Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { refs.forEach { RoadShield(it) } }
                 else if (m?.type == ManeuverType.ROUNDABOUT) m.road?.takeUnless { it.contains("roundabout", ignoreCase = true) }?.let {

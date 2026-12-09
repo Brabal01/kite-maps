@@ -23,13 +23,15 @@ class GoogleClient {
         val shared = GoogleClient()
         const val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
         const val secChUa = "\"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"156\", \"Google Chrome\";v=\"156\""
-        const val searchEndpoint = "https://www.google.com/search?tbm=map&authuser=0&hl=en-GB&gl=gb"
-        const val directionsEndpoint = "https://www.google.com/maps/preview/directions?authuser=0&hl=en-GB&gl=gb"
-        const val suggestEndpoint = "https://www.google.com/s?tbm=map&gs_ri=maps&suggest=p&authuser=0&hl=en-GB&gl=gb"
+        const val searchEndpointBase = "https://www.google.com/search?tbm=map&authuser=0&gl=gb"
+        const val directionsEndpointBase = "https://www.google.com/maps/preview/directions?authuser=0&gl=gb"
+        const val suggestEndpointBase = "https://www.google.com/s?tbm=map&gs_ri=maps&suggest=p&authuser=0&gl=gb"
+        val searchEndpoint: String get() = "$searchEndpointBase&hl=${AppLanguageChoice.code}"
+        val directionsEndpoint: String get() = "$directionsEndpointBase&hl=${AppLanguageChoice.code}"
+        val suggestEndpoint: String get() = "$suggestEndpointBase&hl=${AppLanguageChoice.code}"
         const val suggestPb = "!2i5!4m12!1m3!1d{SPAN}!2d{LNG}!3d{LAT}!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1" +
             "!7i20!10b1!12m6!1m2!18b1!30b1!2m2!1i203!2i100!19m4!1m3!1i1!2i1!3i1!20m1!1e1"
-        const val sessionWarmUrl = "https://www.google.com/maps?hl=en-GB&gl=gb"
-        private const val acceptLanguage = "en-GB,en;q=0.9"
+        val sessionWarmUrl: String get() = "https://www.google.com/maps?hl=${AppLanguageChoice.code}&gl=gb"
     }
 
     private val cookies = Http.MemoryCookies(listOf("SOCS" to "CAESHAgBEhIaAB", "CONSENT" to "YES+").map { (n, v) ->
@@ -111,7 +113,7 @@ class GoogleClient {
         val h = mutableMapOf(
             "User-Agent" to userAgent,
             "Accept" to if (xhr) "*/*" else "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            "Accept-Language" to acceptLanguage,
+            "Accept-Language" to AppLanguageChoice.acceptLanguage,
             "Sec-CH-UA" to secChUa,
             "Sec-CH-UA-Mobile" to "?0",
             "Sec-CH-UA-Platform" to "\"Windows\"",

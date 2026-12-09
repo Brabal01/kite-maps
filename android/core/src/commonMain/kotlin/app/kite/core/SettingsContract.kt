@@ -10,6 +10,34 @@ enum class AppLanguage {
     }
 }
 
+/**
+ * Stage G: Aurora's UI is English unless the person explicitly chose Czech. A Czech phone
+ * locale alone must not opt in; a saved choice (or the legacy key from earlier builds) survives
+ * an upgrade.
+ */
+object AppLanguagePolicy {
+    fun defaultForSystem(systemLanguage: String?): AppLanguage = AppLanguage.EN
+
+    fun resolve(saved: String?, legacy: String?, systemLanguage: String?): AppLanguage =
+        when {
+            !saved.isNullOrBlank() -> AppLanguage.of(saved)
+            !legacy.isNullOrBlank() -> AppLanguage.of(legacy)
+            else -> defaultForSystem(systemLanguage)
+        }
+}
+
+/**
+ * The one effective language for the UI, voice and supported provider instructions. It defaults
+ * to English; the Settings preference updates it explicitly.
+ */
+object AppLanguageChoice {
+    var language: AppLanguage = AppLanguage.EN
+    val code: String get() = if (language == AppLanguage.CS) "cs" else "en"
+    val tag: String get() = if (language == AppLanguage.CS) "cs-CZ" else "en-US"
+    val acceptLanguage: String
+        get() = if (language == AppLanguage.CS) "cs-CZ,cs;q=0.9,en;q=0.5" else "en-GB,en;q=0.9"
+}
+
 /** A Czech/English pair kept together so no screen can ship only one half of a label. */
 data class LocalizedText(val cs: String, val en: String) {
     fun text(lang: AppLanguage): String = when (lang) {
@@ -67,6 +95,7 @@ enum class FeatureRole(val key: String, val color: Long) {
     DIAGNOSTICS("diagnostics", 0x64748B),
     CREDITS("credits", 0x475569),
     THEME("theme", 0x4438FF),
+    LANGUAGE("language", 0x64748B),
     UNITS("units", 0x0891B2),
     PARKING("parking", 0x2563EB),
     ZOOM("zoom", 0x0F766E),
@@ -293,6 +322,7 @@ data class SettingsPreferenceSpec(val key: String, val defaultValue: String)
 object SettingsPreferenceContract {
     val specs: List<SettingsPreferenceSpec> = listOf(
         SettingsPreferenceSpec("theme", "SYSTEM"),
+        SettingsPreferenceSpec("appLanguage", "EN"),
         SettingsPreferenceSpec("mapEngine", "platform-default"),
         SettingsPreferenceSpec("mapPlaces", "APPLE"),
         SettingsPreferenceSpec("units", "AUTO"),

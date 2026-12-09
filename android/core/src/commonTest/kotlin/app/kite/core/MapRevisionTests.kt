@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.TimeSource
 
 /**
  * Regression for the native renderer's "same id + same point count" trap: a re-route or a shifted
@@ -55,5 +56,39 @@ class MapRevisionTests {
         assertNotEquals(Geo.sliceRevision(revision, 10.0, 100.0), Geo.sliceRevision(revision, 20.0, 100.0))
         assertNotEquals(Geo.sliceRevision(revision, 0.0, 100.0), Geo.sliceRevision(revision, 0.0, 120.0))
         assertEquals(Geo.sliceRevision(revision, 10.0, 100.0), Geo.sliceRevision(revision, 10.0, 100.0))
+    }
+
+    @Test
+    fun repeatedDenseSnapshotsProduceNoOverlayMutationsAndStayLocal() {
+        // Same shape as a dense real viewport: 2,000 owned lines across the draw roles.
+        val lines = (0 until 2_000).map { i ->
+            MapOverlayLine(
+                id = when {
+                    i == 0 -> "route-main-bench"
+                    i % 7 == 0 -> "alt-bench-$i"
+                    i % 11 == 0 -> "traffic-bench-$i"
+                    else -> "base-bench-$i"
+                },
+                role = when {
+                    i == 0 -> MapOverlayRole.ACTIVE_ROUTE
+                    i % 7 == 0 -> MapOverlayRole.ALTERNATIVE
+                    i % 11 == 0 -> MapOverlayRole.TRAFFIC
+                    else -> MapOverlayRole.BASE
+                },
+                revision = 40_000L + i,
+                pointCount = 8,
+            )
+        }
+        val ordered = MapOverlayPlanner.normalize(lines)
+        val rendered = ordered.map { MapOverlayRendered(it.id, it.revision, it.pointCount) }
+        val mark = TimeSource.Monotonic.markNow()
+        var mutations = 0
+        repeat(200) {
+            mutations += MapOverlayPlanner.plan(rendered, lines).mutationCount
+        }
+        val elapsedMs = mark.elapsedNow().inWholeMilliseconds
+        println("Stage G dense overlay proof: lines=${lines.size} unchangedFrames=200 mutations=$mutations elapsed=${elapsedMs}ms")
+        assertEquals(0, mutations, "an unchanged dense viewport must not touch a single overlay")
+        assertTrue(elapsedMs < 2_000, "200 unchanged dense plans should stay local, took ${elapsedMs}ms")
     }
 }

@@ -34,7 +34,7 @@ object ValhallaRouting {
         val body = LinkedHashMap<String, Any?>()
         body["locations"] = locations
         body["costing"] = costing(mode)
-        body["directions_options"] = mapOf("units" to "kilometers", "language" to "en-US")
+        body["directions_options"] = mapOf("units" to "kilometers", "language" to AppLanguageChoice.tag)
         // Required at the top level (not inside directions_options) for lane guidance.
         body["turn_lanes"] = true
         body["alternates"] = if (alternatives) 2 else 0

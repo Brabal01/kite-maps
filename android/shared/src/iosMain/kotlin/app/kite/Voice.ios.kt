@@ -1,5 +1,6 @@
 package app.kite
 
+import app.kite.core.AppLanguage
 import platform.AVFAudio.*
 import platform.AudioToolbox.*
 import platform.Foundation.*
@@ -21,8 +22,8 @@ actual object Speech {
     init { synth.delegate = delegate }
 
     private fun language(): String {
-        val pref = NSLocale.preferredLanguages.firstOrNull() as? String ?: "en-GB"
-        return if (pref.startsWith("en")) pref else if (Fmt.yards) "en-GB" else "en-US"
+        return if (AppSettings.appLanguage == AppLanguage.CS) "cs-CZ"
+        else if (Fmt.yards) "en-GB" else "en-US"
     }
 
     private fun voice(): AVSpeechSynthesisVoice? {
@@ -33,7 +34,8 @@ actual object Speech {
     }
 
     actual fun warmUp(voiceMissing: (Boolean) -> Unit) {
-        voiceMissing(AVSpeechSynthesisVoice.speechVoices().none { (it as? AVSpeechSynthesisVoice)?.language?.startsWith("en") == true })
+        val code = if (AppSettings.appLanguage == AppLanguage.CS) "cs" else "en"
+        voiceMissing(AVSpeechSynthesisVoice.speechVoices().none { (it as? AVSpeechSynthesisVoice)?.language?.startsWith(code) == true })
     }
 
     private fun session(active: Boolean) {

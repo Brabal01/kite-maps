@@ -286,6 +286,7 @@ class AppModel {
     private val searchRequests = LatestRequest()
 
     init {
+        AppLanguageChoice.language = AppSettings.appLanguage
         location.onUpdate = { locationChanged(it) }
         // Kite.start() may already have seeded a cached fix before this model existed. Publish a
         // genuinely current one through the same path as a live fix; an old cache must not start

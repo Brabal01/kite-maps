@@ -1,14 +1,15 @@
 package app.kite.ui
 
-import app.kite.systemLanguage
+import app.kite.AppSettings
+import app.kite.core.AppLanguage
 
 /**
  * The Stage B strings that must exist in Czech and English. The rest of Kite's older UI is still
  * English; this object centralizes the navigation-stop and lane wording so no screen invents a
- * half-localized variant.
+ * half-localized variant. The effective language is the same Settings choice used everywhere else.
  */
 object NavText {
-    private val czech: Boolean get() = systemLanguage().lowercase().startsWith("cs")
+    private val czech: Boolean get() = AppSettings.appLanguage == AppLanguage.CS
 
     fun pick(cs: String, en: String): String = if (czech) cs else en
 

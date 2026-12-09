@@ -259,6 +259,16 @@ class AuroraStageDRailwaySheetTests {
     // 4. Sheet policy is live-height-driven, clipped and never target-detent-driven.
 
     @Test
+    fun previewAndSheetClearancesStayInsideTheSafeArea() {
+        assertEquals("", PreviewLayout.destinationLabel("Dropped pin", previewing = true))
+        assertTrue(PreviewLayout.HEADER_MAX_LINES >= 2)
+        assertTrue(PreviewLayout.INSTRUCTION_MAX_LINES >= 3)
+        assertTrue(PreviewLayout.MIN_TOUCH_TARGET_DP >= 44)
+        assertFalse(PreviewLayout.speedBadgeVisible(following = false))
+        assertFalse(PreviewLayout.sideRailVisible(following = false))
+    }
+
+    @Test
     fun sheetBandsFollowTheActualHeightAndNotTheTargetDetent() {
         val min = 96f
         val peek = 230f

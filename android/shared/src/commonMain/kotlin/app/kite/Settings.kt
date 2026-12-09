@@ -28,14 +28,20 @@ object AppSettings {
 
     private val d: PrefStore by lazy { PrefStore("settings") }
 
-    private class Pref<T>(val key: String, val read: (PrefStore) -> T, val write: (PrefStore, T) -> Unit) :
-        ReadWriteProperty<Any?, T> {
+    private class Pref<T>(
+        val key: String,
+        val read: (PrefStore) -> T,
+        val write: (PrefStore, T) -> Unit,
+        val onRead: (T) -> Unit = {},
+        val onWrite: (T) -> Unit = {},
+    ) : ReadWriteProperty<Any?, T> {
         private var state: androidx.compose.runtime.MutableState<T>? = null
-        private fun s() = state ?: mutableStateOf(read(d)).also { state = it }
+        private fun s() = state ?: mutableStateOf(read(d)).also { state = it; onRead(it.value) }
         override fun getValue(thisRef: Any?, property: KProperty<*>): T = s().value
         override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
             s().value = value
             write(d, value)
+            onWrite(value)
         }
     }
 
@@ -50,6 +56,15 @@ object AppSettings {
 
     var theme: ThemeMode by Pref("theme", { p -> ThemeMode.entries.firstOrNull { it.name == p.getString("theme") } ?: ThemeMode.SYSTEM },
         { e, v -> e.putString("theme", v.name) })
+    /**
+     * Stage G: English is the default even on a Czech phone. An explicit saved choice, including
+     * the legacy `language` key, survives; the system locale is not consulted unless both are absent.
+     */
+    var appLanguage: AppLanguage by Pref("appLanguage",
+        { p -> AppLanguagePolicy.resolve(p.getString("appLanguage"), p.getString("language"), systemLanguage()) },
+        { e, v -> e.putString("appLanguage", v.name) },
+        onRead = { AppLanguageChoice.language = it },
+        onWrite = { AppLanguageChoice.language = it })
     var mapEngine: MapEngineKind by Pref("mapEngine", { p ->
         val saved = MapEngineKind.entries.firstOrNull { it.name == p.getString("mapEngine") }
         val def = if (isIos) MapEngineKind.APPLE else MapEngineKind.MAPLIBRE

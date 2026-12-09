@@ -219,4 +219,11 @@ class AuroraStageAOverlayPlanTests {
         }
         assertTrue(host.plans.size == 37)
     }
+
+    @Test
+    fun previewKeepsOneMapLabelAndExplicitAlternativesBelowTheRoute() {
+        assertEquals("", PreviewLayout.destinationLabel("Selected place", previewing = true))
+        assertEquals("Selected place", PreviewLayout.destinationLabel("Selected place", previewing = false))
+        assertEquals(MapOverlayRole.ALTERNATIVE, MapOverlayPlanner.roleOf("alt-nav-route-1"))
+    }
 }

@@ -65,3 +65,19 @@ object DrivingLayout {
 
     fun isTight(heightDp: Float, fontScale: Float): Boolean = heightDp < 700f || fontScale > 1.3f
 }
+
+/**
+ * Stage G's Photo 6 clearance rules. The maneuver banner may wrap; its preview header gets its
+ * own width instead of being squeezed by action buttons. While reviewing the route (not
+ * following), the speed badge and the right-side rail stand down so the back-to-guidance pill,
+ * the sheet and the map labels cannot collide.
+ */
+object PreviewLayout {
+    const val HEADER_MAX_LINES = 2
+    const val INSTRUCTION_MAX_LINES = 3
+    const val MIN_TOUCH_TARGET_DP = 44
+
+    fun destinationLabel(name: String, previewing: Boolean): String = if (previewing) "" else name
+    fun speedBadgeVisible(following: Boolean): Boolean = following
+    fun sideRailVisible(following: Boolean): Boolean = following
+}

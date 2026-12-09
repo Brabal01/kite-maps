@@ -5,6 +5,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
 import app.kite.core.*
 import app.kite.map.*
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import platform.UIKit.UIView
 import kotlin.math.abs
@@ -409,6 +410,8 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     // Push updated snapshot into the native MKMapView whenever AppModel, settings, theme or GPS change.
     LaunchedEffect(controller, dark) {
         val s = AppSettings
+        var snapshotBuilds = 0
+        var lastSnapshotMs = 0L
         snapshotFlow {
             // Read every state value that affects map rendering.
             model.mapTick
@@ -463,10 +466,18 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             s.saved
             LocationService.authorized
             val fix = LocationService.last
-            buildMapRenderSnapshot(model, dark, fix)
-        }.distinctUntilChanged().collect { snap ->
+            val started = nowMillis()
+            val built = buildMapRenderSnapshot(model, dark, fix)
+            lastSnapshotMs = nowMillis() - started
+            snapshotBuilds++
+            built
+        }.distinctUntilChanged().conflate().collect { snap ->
             if (disposed[0]) return@collect
             snapshotTicket[0] += 1
+            if (isDebugBuild && snapshotBuilds % 30 == 0) {
+                klog("KiteSnapshot", "builds=$snapshotBuilds last=${lastSnapshotMs}ms " +
+                    "lines=${snap.polylines.size} pins=${snap.pins.size} signals=${snap.signals.size}")
+            }
             controller.render(snap.copy(generation = snapshotTicket[0]))
         }
     }
