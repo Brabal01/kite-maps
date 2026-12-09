@@ -343,53 +343,79 @@ fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String)
 @Composable
 fun DepartureBoard(model: AppModel, place: Place) {
     val setting = AppSettings.transitSource
+    val dark = LocalDark.current
     val primary = TransitSourcePolicy.boardPrimary(setting, place.location, place.source)
     val fallback = TransitSourcePolicy.boardFallback(setting, place.location, place.source, primary)
-    // A map stop pin keeps its provider identity. In Automatic, a reliably paired stop from the
-    // complementary provider contributes supplementary departures; an unpairable stop never does.
-    val tappedStop = if (setting == TransitProvider.AUTO) model.kiteMap?.transitStopForPlace(place) else null
-    val supplement = when {
-        setting != TransitProvider.AUTO || tappedStop == null -> null
-        tappedStop.provider == TransitProvider.OBEHY -> TransitProvider.TRANSITOUS
-        tappedStop.provider == TransitProvider.TRANSITOUS -> TransitProvider.OBEHY
-        else -> null
-    }
-    var board by remember(place.id, primary, fallback, supplement) { mutableStateOf<Transitous.Board?>(null) }
-    var loaded by remember(place.id, primary, fallback, supplement) { mutableStateOf(false) }
-    var error by remember(place.id, primary, fallback, supplement) { mutableStateOf<String?>(null) }
-    var retry by remember(place.id, primary, fallback, supplement) { mutableIntStateOf(0) }
-    LaunchedEffect(place.id, primary, fallback, supplement, retry) {
+    // A map stop pin keeps its provider identity. A stop opened from a full line keeps its
+    // provider-prefixed id even when the transit layer is no longer cached.
+    val tappedStop = model.kiteMap?.transitStopForPlace(place)
+    val pinnedStop = TransitBoardLookup.sourceStop(place, tappedStop)
+    var board by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableStateOf<Transitous.Board?>(null) }
+    var loaded by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableStateOf(false) }
+    var error by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableStateOf<String?>(null) }
+    var nearbyHubs by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableStateOf(emptyList<TransitStopPlace>()) }
+    var retry by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableIntStateOf(0) }
+    LaunchedEffect(place.id, setting, primary, fallback, tappedStop?.pinId, retry) {
+        fun boardStopId(stop: TransitStopPlace): String =
+            if (stop.provider == TransitProvider.TRANSITOUS) stop.parentId.ifBlank { stop.id } else stop.id
+
+        /** The exact provider stop when its identity is known; a radius query only as a last resort. */
         suspend fun fetch(provider: TransitProvider): Transitous.Board? = runCatching {
+            val exact = pinnedStop?.takeIf { it.provider == provider }?.let(::boardStopId)
+                ?: TransitBoardLookup.stopIdFor(place.id, provider)
             if (provider == TransitProvider.OBEHY) {
-                val direct = place.id.removePrefix("${TransitProvider.OBEHY.key}:").takeIf { it != place.id }
-                if (direct != null) Obehy.departuresForStop(direct) else Obehy.departures(place.location)
-            } else Transitous.departures(place.location)
+                if (exact != null) Obehy.departuresForStop(exact) else Obehy.departures(place.location)
+            } else {
+                if (exact != null) Transitous.departuresForStop(exact, place.name)
+                else Transitous.departures(place.location)
+            }
         }.getOrNull()
 
-        suspend fun pairedSupplement(): Transitous.Board? {
-            val provider = supplement ?: return null
-            val sourceStop = model.kiteMap?.transitStopForPlace(place) ?: return null
+        /**
+         * In Automatic both providers contribute when the tapped stop is verified. The strict
+         * pair covers the same stop under another provider id; distinct coach/rail companion
+         * hubs inside the same station also contribute their own board, capped and never a
+         * radius board from an unrelated place.
+         */
+        suspend fun supplementBoards(
+            sourceStop: TransitStopPlace,
+            provider: TransitProvider,
+        ): Pair<Transitous.Board?, List<TransitStopPlace>> {
+            val center = sourceStop.location
             val dLat = 60.0 / 111_320.0
-            val dLng = 60.0 / (111_320.0 * cos(place.location.lat * PI / 180.0))
+            val dLng = 60.0 / (111_320.0 * cos(center.lat * PI / 180.0))
             val candidates = runCatching {
                 if (provider == TransitProvider.TRANSITOUS) {
                     Transitous.stops(
-                        place.location.lat - dLat, place.location.lng - dLng,
-                        place.location.lat + dLat, place.location.lng + dLng, limit = 20,
+                        center.lat - dLat, center.lng - dLng,
+                        center.lat + dLat, center.lng + dLng, limit = 20,
                     )
                 } else {
                     Obehy.stops(
-                        place.location.lat - dLat, place.location.lng - dLng,
-                        place.location.lat + dLat, place.location.lng + dLng, limit = 20,
+                        center.lat - dLat, center.lng - dLng,
+                        center.lat + dLat, center.lng + dLng, limit = 20,
                     )
                 }
             }.getOrNull().orEmpty()
-            val paired = TransitStopPairing.pair(sourceStop, candidates) ?: return null
-            return runCatching {
-                if (provider == TransitProvider.OBEHY) Obehy.departuresForStop(paired.id)
-                // Use the exact paired stop id, never another radius search around its point.
-                else Transitous.departuresForStop(paired.id, paired.name)
-            }.getOrNull()
+            val paired = TransitStopPairing.pair(sourceStop, candidates)
+            // A large terminal can expose several commercial coach feeds under different names.
+            // Four distinct companion names plus the strict pair stay bounded per 30 s cycle.
+            val companions = TransitStopPairing.companionHubs(sourceStop, candidates)
+                .filter { it.pinId != paired?.pinId }
+                .take(4)
+            val stops = (listOfNotNull(paired) + companions).distinctBy { it.pinId }
+            if (stops.isEmpty()) return null to emptyList()
+            val rows = stops.flatMap { stop ->
+                runCatching {
+                    // Use the exact resolved stop id, never another radius search around its point.
+                    if (provider == TransitProvider.OBEHY) Obehy.departuresForStop(boardStopId(stop), limit = 20)
+                    else Transitous.departuresForStop(boardStopId(stop), stop.name, limit = 20)
+                }.getOrNull()?.departures.orEmpty()
+            }
+            if (rows.isEmpty()) return null to companions
+            return Transitous.Board(
+                sourceStop.name, rows, sourceStop.id, provider,
+            ) to companions
         }
 
         // Resolve MOTIS trip ids to exact Oběhy `(jdf:trip:..., serviceDate)` identities before
@@ -408,22 +434,40 @@ fun DepartureBoard(model: AppModel, place: Place) {
 
         while (true) {
             val firstRaw = fetch(primary)
-            // Only a verified map-stop identity may combine the two providers. A generic place
-            // does not get an unpaired nearest board mixed in; the complementary source is used
-            // alone only when the primary source failed.
-            val secondProvider = when {
-                supplement != null -> supplement
-                tappedStop == null && firstRaw == null -> fallback
+            // The board's own stop id is an exact provider identity even for a generic search
+            // place that had to use the nearest-stop query.
+            val verifiedSource = pinnedStop ?: TransitBoardLookup.sourceStop(place, primary, firstRaw)
+            val supplementNow = when {
+                setting != TransitProvider.AUTO -> null
+                verifiedSource != null -> if (verifiedSource.provider == TransitProvider.OBEHY) {
+                    TransitProvider.TRANSITOUS
+                } else {
+                    TransitProvider.OBEHY
+                }
+                firstRaw == null -> fallback
                 else -> null
             }
-            val first = if (secondProvider != null) enrichForMerge(firstRaw, primary) else firstRaw
-            val secondRaw = when {
-                supplement != null -> pairedSupplement()
-                secondProvider != null -> fallback?.let { fetch(it) }
-                else -> null
+            val first = enrichForMerge(firstRaw, primary)
+            var hubs = emptyList<TransitStopPlace>()
+            val second = when {
+                supplementNow == null -> null
+                verifiedSource != null -> {
+                    val (supplement, companions) = supplementBoards(verifiedSource, supplementNow)
+                    hubs = companions
+                    enrichForMerge(supplement, supplementNow)
+                }
+                else -> enrichForMerge(fallback?.let { fetch(it) }, fallback)
             }
-            val second = if (secondProvider != null) enrichForMerge(secondRaw, secondProvider) else secondRaw
-            val chosen = if (second != null) TransitSourcePolicy.mergeBoards(first, second) else first
+            // A verified tapped stop may use the conservative unmatched-id comparison. A plain
+            // manual fallback keeps unrelated provider rows separate.
+            val chosen = if (second != null) {
+                TransitSourcePolicy.mergeBoards(
+                    first, second, verifiedStop = verifiedSource != null,
+                )
+            } else {
+                first
+            }
+            if (hubs != nearbyHubs) nearbyHubs = hubs
             // A transient failure keeps the last valid board; a successful empty answer is shown.
             if (chosen != null) {
                 board = chosen
@@ -486,6 +530,21 @@ fun DepartureBoard(model: AppModel, place: Place) {
                                         color = if (late > 0) Vela.closed else Vela.open)
                                 }
                             }
+                        }
+                    }
+                }
+                if (nearbyHubs.isNotEmpty()) {
+                    Text("Nearby hubs", fontSize = KType.caption, color = secondaryText)
+                    for (hub in nearbyHubs) {
+                        TextButton(
+                            onClick = { model.openTransitStopPlace(hub) },
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Text(
+                                listOfNotNull(hub.name, hub.code).joinToString(" · "),
+                                fontSize = KType.subheadline, color = Vela.accentText(dark),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

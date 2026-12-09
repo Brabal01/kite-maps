@@ -73,31 +73,167 @@ object TransitSourcePolicy {
         else -> primary
     }
 
-    fun mergeBoards(primary: Transitous.Board?, fallback: Transitous.Board?): Transitous.Board? {
+    /**
+     * Combine the two boards for one verified stop. [verifiedStop] is true only when the caller
+     * resolved the complementary board from the same tapped stop or a verified nearby companion
+     * hub; it enables the conservative unmatched-id comparison below. Ordinary manual fallback
+     * leaves it false so unrelated provider rows cannot be collapsed.
+     */
+    fun mergeBoards(
+        primary: Transitous.Board?,
+        fallback: Transitous.Board?,
+        verifiedStop: Boolean = false,
+    ): Transitous.Board? {
         if (primary == null) return fallback
         if (fallback == null) return primary
-        val ordered = (primary.departures + fallback.departures).sortedBy { it.time }
+        // Planned time orders the calls; predicted time can move a delayed call past a later one.
+        val ordered = (primary.departures + fallback.departures).sortedWith(
+            compareBy({ it.scheduled ?: it.time }, { it.time }),
+        )
         val rows = mutableListOf<Transitous.Departure>()
         for (row in ordered) {
             val key = departureKey(row)
-            val compatible = rows.withIndex().firstOrNull { (_, existing) ->
-                departureKey(existing) == key && !platformsConflict(existing, row)
+            val exact = rows.withIndex().filter { (_, existing) ->
+                departureKey(existing) == key && exactPlatformsCompatible(existing, row)
             }
-            if (compatible == null) {
-                // A new identity, or the same service at a different concrete platform.
-                rows += row
+            if (exact.isNotEmpty()) {
+                // A confirmed trip/platform call: a live observation replaces a scheduled row.
+                val index = exact.first().index
+                rows[index] = preferObservation(rows[index], row, primary.provider)
                 continue
             }
-            // Confirmed identity: a real-time observation beats a scheduled row. Otherwise keep
-            // the primary-provider row (first in the merged order) rather than inventing data.
-            if (row.realtime && !compatible.value.realtime) rows[compatible.index] = row
+            if (verifiedStop) {
+                // No shared trip id (Oběhy jdf:trip vs MOTIS cz-DPMO trip, or an unresolved
+                // FlixBus row). Only one unique, fully matching scheduled call may collapse.
+                val compatible = rows.withIndex().filter { (_, existing) ->
+                    sameUnmatchedCall(existing, row)
+                }
+                if (compatible.size == 1) {
+                    val index = compatible.single().index
+                    rows[index] = preferObservation(rows[index], row, primary.provider)
+                    continue
+                }
+            }
+            // A new identity, an ambiguous collision, or a genuinely separate platform call.
+            rows += row
         }
         if (rows.isEmpty()) return primary
         val providers = rows.map { it.provider }.distinct()
         return primary.copy(
-            departures = rows.sortedBy { it.time },
+            // Display order is the predicted departure, then the planned call as a stable tie-break.
+            // A +10 min delayed 13:57 call must sit after an on-time 14:00 call, so the UI's
+            // `take(8)` never drops an earlier actual departure. The merge scan above still uses
+            // planned time, where delayed and scheduled observations of one call belong together.
+            departures = rows.sortedWith(compareBy({ it.time }, { it.scheduled ?: it.time })),
             provider = if (providers.size == 1) providers.single() else TransitProvider.AUTO,
         )
+    }
+
+    /**
+     * Exact trip ids remain the strongest identity. A platform conflict is a duplicate only when
+     * one observation is scheduled and the other is live (a real platform change). Two live rows
+     * at different platforms are separate calls and both stay visible.
+     */
+    private fun exactPlatformsCompatible(a: Transitous.Departure, b: Transitous.Departure): Boolean {
+        if (!platformsConflict(a, b)) return true
+        return a.realtime != b.realtime
+    }
+
+    /**
+     * Unmatched provider ids may describe one physical call only when every independent fact
+     * agrees: shared service day, planned call time, line/mode, direction/headsign, and no
+     * conflicting concrete platform. Two candidates are always ambiguous and stay separate.
+     */
+    private fun sameUnmatchedCall(a: Transitous.Departure, b: Transitous.Departure): Boolean {
+        if (a.provider == b.provider) return false
+        if (a.scheduled == null || b.scheduled == null) return false
+        if (a.scheduled != b.scheduled) return false
+        val day = a.serviceDate
+        if (day.isNullOrBlank() || day != b.serviceDate) return false
+        if (!linesAgree(a.line, b.line)) return false
+        if (!modesAgree(a, b)) return false
+        if (!directionsAgree(a, b)) return false
+        // Without a shared trip id, a platform difference is ambiguous: it can be a live change
+        // or two genuinely separate calls. Keep both visible; only an exact trip identity may
+        // collapse a confirmed platform change.
+        if (platformsConflict(a, b)) return false
+        return true
+    }
+
+    private fun preferObservation(
+        keep: Transitous.Departure,
+        other: Transitous.Departure,
+        preferredProvider: TransitProvider,
+    ): Transitous.Departure {
+        // A live observation is authoritative for the displayed time. When both are live (or both
+        // scheduled), the primary board's provider stays authoritative; the other only supplies
+        // stable fields such as a verified platform, route colour or a readable headsign alias.
+        val live = when {
+            keep.realtime != other.realtime -> if (keep.realtime) keep else other
+            keep.provider == preferredProvider -> keep
+            other.provider == preferredProvider -> other
+            else -> keep
+        }
+        val rest = if (live === keep) other else keep
+        return live.copy(
+            line = live.line.ifBlank { rest.line },
+            mode = live.mode.ifBlank { rest.mode },
+            color = live.color ?: rest.color,
+            textColor = live.textColor ?: rest.textColor,
+            headsign = mergedHeadsign(live.headsign, rest.headsign),
+            routeId = live.routeId ?: rest.routeId,
+            directionId = live.directionId ?: rest.directionId,
+            stopId = live.stopId ?: rest.stopId,
+            scheduled = live.scheduled ?: rest.scheduled,
+            serviceDate = live.serviceDate ?: rest.serviceDate,
+            cancelled = live.cancelled || rest.cancelled,
+            platform = live.platform?.takeIf { it.isNotBlank() } ?: rest.platform,
+            delayMinutes = if (live.realtime) live.delayMinutes ?: rest.delayMinutes else live.delayMinutes,
+        )
+    }
+
+    /** Municipality-prefixed aliases are the same direction; keep the shorter readable label. */
+    private fun mergedHeadsign(a: String, b: String): String {
+        if (a.isBlank()) return b
+        if (b.isBlank() || a == b) return a
+        val left = TransitStopPairing.normalizeStopName(a)
+        val right = TransitStopPairing.normalizeStopName(b)
+        return if (left.isNotEmpty() && left == right) {
+            if (b.length < a.length || (b.length == a.length && !b.contains(',') && a.contains(','))) b else a
+        } else {
+            a
+        }
+    }
+
+    private fun linesAgree(a: String, b: String): Boolean {
+        val left = Place.fold(a.trim())
+        val right = Place.fold(b.trim())
+        return left.isNotEmpty() && left == right
+    }
+
+    private fun modesAgree(a: Transitous.Departure, b: Transitous.Departure): Boolean {
+        val left = modeFamily(a) ?: return false
+        val right = modeFamily(b) ?: return false
+        return left == right
+    }
+
+    /** A coach is still a road bus; a shared JDF/MOTIS mirror may label the same call either way. */
+    private fun modeFamily(d: Transitous.Departure): String? {
+        return when (val mode = TransitFilterMode.fromRaw(d.mode, d.routeType)) {
+            TransitFilterMode.BUS, TransitFilterMode.COACH -> "bus"
+            null -> d.mode.trim().lowercase().takeIf { it.isNotEmpty() }
+            else -> mode.key
+        }
+    }
+
+    /** Municipality prefixes and comma-separated headsign aliases are the same direction. */
+    private fun directionsAgree(a: Transitous.Departure, b: Transitous.Departure): Boolean {
+        val left = TransitStopPairing.normalizeStopName(a.headsign)
+        val right = TransitStopPairing.normalizeStopName(b.headsign)
+        if (left.isNotEmpty() && right.isNotEmpty()) return left == right
+        val leftId = a.directionId?.trim().orEmpty()
+        val rightId = b.directionId?.trim().orEmpty()
+        return leftId.isNotEmpty() && leftId == rightId
     }
 
     private fun platformsConflict(a: Transitous.Departure, b: Transitous.Departure): Boolean {
@@ -147,6 +283,100 @@ object TransitStopPairing {
 
         // No shared identity: only a tight, unique, normalised-name match is safe.
         return pool.filter { namesMatch(primary.name, it.name) }.singleOrNull()
+    }
+
+    /**
+     * Distinct nearby hubs inside one verified station complex: a coach/rail terminal often has
+     * its own provider name and platform only metres from the local stop (`Praha,ÚAN Florenc` vs
+     * `Prague (Central Bus Station Florenc)`). The strict [pair] above must not force those names
+     * together, but their boards are still relevant. A tight, mode-compatible candidate qualifies
+     * when it either shares a distinctive non-generic station token (`Florenc`) or both names are
+     * unambiguously bus terminals in the same municipality (`Olomouc,aut.nádr.` vs
+     * `Olomouc (bus station)`). Ordinary street stops never qualify. The caller bounds how many
+     * companions it queries.
+     */
+    fun companionHubs(
+        primary: TransitStopPlace,
+        candidates: List<TransitStopPlace>,
+        maxMeters: Double = 60.0,
+    ): List<TransitStopPlace> {
+        if (primary.name.isBlank()) return emptyList()
+        val pool = candidates.filter { candidate ->
+            candidate.provider != primary.provider &&
+                candidate.location.distanceTo(primary.location) <= maxMeters &&
+                modesCompatible(primary, candidate) &&
+                !namesMatch(primary.name, candidate.name) &&
+                (
+                    (hasLongDistanceMode(candidate) && sharesStationToken(primary.name, candidate.name)) ||
+                        busTerminalsAgree(primary.name, candidate.name)
+                    )
+        }
+        // Several commercial feeds can describe one terminal; keep one stop per normalized name
+        // and let the caller bound how many companion boards it asks for.
+        return pool.groupBy { normalizeStopName(it.name) }
+            .values
+            .mapNotNull { group -> group.minByOrNull { it.location.distanceTo(primary.location) } }
+            .sortedBy { it.location.distanceTo(primary.location) }
+    }
+
+    private fun hasLongDistanceMode(stop: TransitStopPlace): Boolean =
+        stop.modes.any {
+            TransitFilterMode.fromRaw(it) == TransitFilterMode.COACH ||
+                TransitFilterMode.fromRaw(it) == TransitFilterMode.TRAIN
+        }
+
+    /**
+     * Two bus/coach terminals in the same municipality are one station complex even when their
+     * provider names share no distinctive token (`Olomouc,aut.nádr.` vs `Olomouc (bus station)`).
+     * Both names must carry a terminal indicator, their available place/municipality tokens must
+     * not conflict, and a shared distinctive token must not conflict either.
+     */
+    private fun busTerminalsAgree(a: String, b: String): Boolean {
+        if (!isBusTerminal(a) || !isBusTerminal(b)) return false
+        val leftPlace = terminalPlaceTokens(a)
+        val rightPlace = terminalPlaceTokens(b)
+        if (leftPlace.isNotEmpty() && rightPlace.isNotEmpty() && leftPlace.intersect(rightPlace).isEmpty()) {
+            return false
+        }
+        val leftStation = stationTokens(a)
+        val rightStation = stationTokens(b)
+        if (leftStation.isNotEmpty() && rightStation.isNotEmpty() && leftStation.intersect(rightStation).isEmpty()) {
+            return false
+        }
+        return true
+    }
+
+    private fun isBusTerminal(name: String): Boolean {
+        val normalized = " ${normalizeStopName(name)} "
+        return busTerminalIndicators.any { normalized.contains(" $it ") }
+    }
+
+    /**
+     * Names of the place around a terminal, without the terminal words and abbreviations. The
+     * full name is used (not only the part after the Czech comma) so an English `Olomouc (Bus
+     * Station)` and a Czech `Olomouc,aut.nádr.` both retain `olomouc`.
+     */
+    private fun terminalPlaceTokens(name: String): Set<String> =
+        normalizeFullName(name)
+            .split(' ')
+            .filter { it.length >= 3 && it !in terminalWords }
+            .toSet()
+
+    /** Normalize the whole name, including a municipality prefix, without dropping it. */
+    private fun normalizeFullName(name: String): String =
+        normalizeStopName(name.replace(',', ' '))
+
+    private fun sharesStationToken(a: String, b: String): Boolean {
+        val left = stationTokens(a)
+        val right = stationTokens(b)
+        return left.any { it in right }
+    }
+
+    private fun stationTokens(name: String): Set<String> {
+        val normalized = normalizeStopName(name)
+        return normalized.split(' ')
+            .filter { it.length >= 4 && it !in genericStationWords }
+            .toSet()
     }
 
     private fun sharesIdentity(a: TransitStopPlace, b: TransitStopPlace): Boolean =
@@ -204,6 +434,27 @@ object TransitStopPairing {
         return out.filter { it.isNotEmpty() }.toSet()
     }
 
+    /**
+     * Words that describe a station type rather than identify a place. A shared `nádraží` or
+     * `bus station` must never pair two unrelated stops; a distinctive token (`Florenc`,
+     * `Pavlovičky`) may.
+     */
+    private val genericStationWords = setOf(
+        "autobusove", "bus", "central", "hlavni", "nadrazi", "station", "terminal",
+        "zastavka", "stanice", "prague", "praha", "olomouc", "brno", "ostrava", "plzen",
+    )
+
+    private val busTerminalIndicators = setOf(
+        "autobusove nadrazi", "aut nadrazi", "autobusove terminal", "autobusovy terminal",
+        "uan", "bus station", "bus terminal", "coach station", "coach terminal", "zob",
+    )
+
+    private val terminalWords = setOf(
+        "autobusove", "autobus", "autobusova", "autobusovy", "aut", "bus", "coach",
+        "central", "hl", "hlavni", "n", "nadr", "nadrazi", "podchod", "station",
+        "stanice", "terminal", "uan", "zastavka", "zob",
+    )
+
     private fun municipality(name: String): String {
         val comma = name.indexOf(',')
         return if (comma > 0) normalizeStopName(name.substring(0, comma)) else ""
@@ -247,6 +498,84 @@ object TransitStopPairing {
             }
         }
         return tokens.joinToString(" ")
+    }
+}
+
+/**
+ * Automatic map-stop coverage. Oběhy remains the primary pin source inside Czechia; Transitous
+ * coach stops in the same viewport are added only when no Oběhy stop already represents them.
+ * This keeps a FlixBus/coach hub discoverable with the Stops layer or Coach filter without
+ * duplicating the ordinary street/station pins and without changing manual source choices.
+ */
+object TransitStopDiscovery {
+    fun autoCoachStops(
+        primary: List<TransitStopPlace>,
+        transitous: List<TransitStopPlace>?,
+        center: LatLng? = null,
+        maxCoachStops: Int = 60,
+    ): List<TransitStopPlace> {
+        if (transitous.isNullOrEmpty() || maxCoachStops <= 0) return primary
+        val added = transitous.asSequence()
+            .filter { it.provider == TransitProvider.TRANSITOUS }
+            .filter { stop -> stop.modes.any { TransitFilterMode.fromRaw(it) == TransitFilterMode.COACH } }
+            .distinctBy { it.pinId }
+            .sortedBy { stop -> center?.let { stop.location.distanceTo(it) } ?: 0.0 }
+            .take(maxCoachStops)
+            .filter { candidate ->
+                primary.none { existing -> TransitStopPairing.pair(existing, listOf(candidate)) != null }
+            }
+            .toList()
+        if (added.isEmpty()) return primary
+        return (primary + added).distinctBy { it.pinId }
+    }
+}
+
+/**
+ * The exact stop a departure board must ask for. A tapped provider pin or a stop opened from a
+ * full line already carries the provider and stop id; re-running a radius search after that can
+ * silently board a different stop (or lose a coach hub). Only a generic/search place without a
+ * provider stop identity falls back to the provider's nearest-stop query.
+ */
+object TransitBoardLookup {
+    fun providerOf(place: Place): TransitProvider? = when (place.source) {
+        TransitProvider.OBEHY.key -> TransitProvider.OBEHY
+        TransitProvider.TRANSITOUS.key -> TransitProvider.TRANSITOUS
+        else -> null
+    }
+
+    fun stopIdFor(placeId: String, provider: TransitProvider): String? {
+        val prefix = "${provider.key}:"
+        if (!placeId.startsWith(prefix)) return null
+        return placeId.removePrefix(prefix).takeIf { it.isNotBlank() }
+    }
+
+    /** A tapped pin wins; otherwise a provider-prefixed place id is enough to preserve identity. */
+    fun sourceStop(place: Place, tapped: TransitStopPlace?): TransitStopPlace? {
+        if (tapped != null) return tapped
+        val provider = providerOf(place) ?: return null
+        val id = stopIdFor(place.id, provider) ?: return null
+        return TransitStopPlace(
+            provider = provider,
+            id = id,
+            parentId = id,
+            name = place.name,
+            location = place.location,
+        )
+    }
+
+    /**
+     * When a generic search place used the provider's nearest-board query, the returned board
+     * still names the exact provider stop; use that as the source for a verified supplement.
+     */
+    fun sourceStop(place: Place, provider: TransitProvider, board: Transitous.Board?): TransitStopPlace? {
+        val id = board?.stopId?.takeIf { it.isNotBlank() } ?: return null
+        return TransitStopPlace(
+            provider = provider,
+            id = id,
+            parentId = id,
+            name = board.stop.ifBlank { place.name },
+            location = board.stopLocation ?: place.location,
+        )
     }
 }
 

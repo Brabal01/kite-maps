@@ -136,7 +136,8 @@ object Obehy {
         val r = Http.getOrNull("$base/stops?near=${plain(point.lat)},${plain(point.lng)}&radius=${radius.roundToInt()}&limit=5", headers, client) ?: return null
         if (r.code != 200) return null
         val first = parseStops(r.body).firstOrNull() ?: return null
-        return departuresForStop(first.id, limit)
+        val board = departuresForStop(first.id, limit) ?: return null
+        return board.copy(stop = board.stop.ifBlank { first.name }, stopLocation = first.location)
     }
 
     fun parseDepartures(data: ByteArray): Transitous.Board? {

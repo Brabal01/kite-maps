@@ -67,6 +67,72 @@ class TransitDetailTests {
     }
 
     @Test
+    fun aTransitousFlixbusStopTimeKeepsCoachTerminalAndTimetableState() {
+        val json = """
+        {"stopTimes":[{"place":{"name":"Prague (Central Bus Station Florenc)",
+          "stopId":"eu-flixbus_dcbc6452-9603-11e6-9066-549f350fcb0c",
+          "departure":"2026-12-09T12:50:00Z","scheduledDeparture":"2026-12-09T12:50:00Z",
+          "stopCode":"PRA","modes":["COACH"]},
+          "mode":"COACH","realTime":false,"headsign":"Vienna Erdberg (Busterminal VIB)",
+          "tripId":"20261209_08:00_eu-flixbus_060-64-0800122026-B#WIG-00",
+          "routeId":"eu-flixbus_060","directionId":"0","routeShortName":"FlixBus 060",
+          "agencyName":"FlixBus-eu","routeType":3,"tripCancelled":false}]}
+        """.trimIndent()
+        val row = Transitous.parseStopTimes(
+            json.encodeToByteArray(), "Prague (Central Bus Station Florenc)",
+            "eu-flixbus_dcbc6452-9603-11e6-9066-549f350fcb0c",
+        ).single()
+        assertEquals("FlixBus 060", row.line)
+        assertEquals("COACH", row.mode)
+        assertEquals(TransitFilterMode.COACH, TransitFilterMode.fromRaw(row.mode, row.routeType))
+        assertEquals("Vienna Erdberg (Busterminal VIB)", row.headsign)
+        assertEquals("PRA", row.platform)
+        assertEquals("2026-12-09", row.serviceDate, "the service day comes from the MOTIS trip id")
+        assertEquals(row.scheduled, row.time)
+        assertFalse(row.realtime, "a timetable-only FlixBus row is never live")
+        assertNull(row.delayMinutes)
+        assertEquals(TransitProvider.TRANSITOUS, row.provider)
+
+        val unknown = Obehy.parseEnrichment(
+            """
+            {"legs":[{"motis_trip_id":"20261209_08:00_eu-flixbus_060-64-0800122026-B#WIG-00",
+              "outcome":"unknown_dataset","trip":null,"line":null,"realtime":null,"calls":[]}]}
+            """.trimIndent().encodeToByteArray(),
+        )
+        val unchanged = Obehy.applyDepartureEnrichment(listOf(row), unknown).single()
+        assertEquals(TransitProvider.TRANSITOUS, unchanged.provider)
+        assertEquals(row.tripId, unchanged.tripId)
+        assertFalse(unchanged.realtime)
+    }
+
+    @Test
+    fun anObehyLiveDepartureKeepsPlannedPredictedAndPlatformIdentitySeparate() {
+        val json = """
+        {"stop":{"location_id":"jdf:stop:20164","name":"Olomouc,Pavlovická"},
+         "departures":[{"trip_id":"jdf:trip:895004:261019:129","service_date":"2026-12-09",
+           "location_id":"jdf:stop:20164","sequence":18,
+           "line":{"route_id":"jdf:route:895004","short_name":"4",
+             "mode":"tram","color":"#7a0200","text_color":"#ffffff"},
+           "headsign":"Olomouc,Pavlovičky","scheduled":"2026-12-09T13:57:00+01:00",
+           "estimated":"2026-12-09T14:00:07+01:00","delay_min":3,"punctuality":"late",
+           "status":"predicted","source_class":"gps","platform":null}]}
+        """.trimIndent()
+        val row = assertNotNull(Obehy.parseDepartures(json.encodeToByteArray())).departures.single()
+        assertEquals("4", row.line)
+        assertEquals("tram", row.mode)
+        assertEquals(0x7A0200L, row.color)
+        assertEquals("Olomouc,Pavlovičky", row.headsign)
+        assertEquals("2026-12-09", row.serviceDate)
+        assertEquals("jdf:trip:895004:261019:129", row.tripId)
+        assertNotNull(row.scheduled)
+        assertTrue(row.time > row.scheduled)
+        assertEquals(3, row.delayMinutes)
+        assertTrue(row.realtime)
+        assertNull(row.platform, "a missing provider platform is not invented")
+        assertEquals(TransitProvider.OBEHY, row.provider)
+    }
+
+    @Test
     fun aFullTripDetailParsesTheWholeService() {
         val json = """
         {"startTime":"2026-12-07T20:02:00Z","endTime":"2026-12-07T21:05:00Z","duration":3780,"transfers":0,

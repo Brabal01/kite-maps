@@ -325,6 +325,80 @@ class AuroraStageGTransitSourcesTests {
         assertFalse(invalid.partial)
     }
 
+    @Test
+    fun theAutomaticPlannerKeepsTheTransitousFlixbusCoachExactAndNeverLive() {
+        // Live Transitous plan (2026-12-09 14:35 Europe/Prague) Florenc -> Brno: FlixBus 857,
+        // agency FlixBus-eu, no realtime, exact MOTIS trip id. Oběhy has no A→B planner and its
+        // enrichment must leave an unresolved coach untouched.
+        val plan = """
+        {"itineraries":[{"startTime":"2026-12-09T13:34:00Z","endTime":"2026-12-09T16:21:00Z",
+          "duration":10020,"transfers":0,"legs":[
+          {"mode":"WALK","startTime":"2026-12-09T13:34:00Z","endTime":"2026-12-09T13:35:00Z",
+           "duration":60,"distance":80,"from":{"name":"Start","lat":50.0893,"lon":14.4401},
+           "to":{"name":"Prague (Central Bus Station Florenc)","stopId":"eu-flixbus_PRA","lat":50.08935,"lon":14.44005}},
+          {"mode":"COACH","startTime":"2026-12-09T13:35:00Z","endTime":"2026-12-09T15:55:00Z",
+           "duration":8400,"realTime":false,"headsign":"Brno (bus station Hotel Grand)",
+           "tripId":"20261209_13:35_eu-flixbus_857-4-1335122026-PRA#BRN-00",
+           "routeId":"eu-flixbus_857","directionId":"0","routeShortName":"FlixBus 857",
+           "agencyName":"FlixBus-eu","routeColor":null,
+           "from":{"name":"Prague (Central Bus Station Florenc)","stopId":"eu-flixbus_PRA",
+             "lat":50.08935,"lon":14.44005,"departure":"2026-12-09T13:35:00Z"},
+           "to":{"name":"Brno (bus station Hotel Grand)","stopId":"eu-flixbus_BRN",
+             "lat":49.1899,"lon":16.6120,"arrival":"2026-12-09T15:55:00Z"}},
+          {"mode":"WALK","startTime":"2026-12-09T15:55:00Z","endTime":"2026-12-09T16:21:00Z",
+           "duration":1560,"distance":1300,"from":{"name":"Brno (bus station Hotel Grand)","lat":49.1899,"lon":16.6120},
+           "to":{"name":"End","lat":49.1951,"lon":16.6068}}
+        ]}]}
+        """.trimIndent()
+        val trip = Transitous.parse(plan.encodeToByteArray()).single()
+        val ride = trip.rides.single()
+        assertEquals(TransitProvider.TRANSITOUS, trip.provider)
+        assertEquals(TransitProvider.TRANSITOUS, ride.provider)
+        assertEquals("COACH", ride.mode)
+        assertEquals("FlixBus 857", ride.line)
+        assertEquals("FlixBus-eu", ride.agencyName)
+        assertEquals(TransitFilterMode.COACH, TransitFilterMode.fromRaw(ride.mode, ride.routeType))
+        assertFalse(ride.realtime)
+        assertEquals("20261209_13:35_eu-flixbus_857-4-1335122026-PRA#BRN-00", ride.tripId)
+
+        val unknown = Obehy.parseEnrichment(
+            """
+            {"legs":[{"motis_trip_id":"20261209_13:35_eu-flixbus_857-4-1335122026-PRA#BRN-00",
+              "outcome":"unknown_dataset","detail":"Oběhy has no data of this dataset",
+              "trip":null,"line":null,"realtime":null,"calls":[]}]}
+            """.trimIndent().encodeToByteArray(),
+        )
+        val unchanged = Obehy.applyEnrichment(listOf(trip), unknown).single()
+        assertEquals(TransitProvider.TRANSITOUS, unchanged.provider)
+        assertEquals("20261209_13:35_eu-flixbus_857-4-1335122026-PRA#BRN-00", unchanged.rides.single().tripId)
+        assertFalse(unchanged.rides.single().realtime, "an unresolved timetable coach is never made live")
+    }
+
+    @Test
+    fun anEmptyPrimaryStillShowsTheOnlyCoachSourceAndASparseCompanionNeverLeaks() {
+        val coach = Transitous.Departure(
+            line = "FlixBus 060", mode = "COACH", color = null, textColor = null,
+            headsign = "Vienna Erdberg (Busterminal VIB)", time = 1_500L,
+            delayMinutes = null, routeType = 3, tripId = "flix-060",
+            stopId = "flix-stop", scheduled = 1_500L, realtime = false,
+            platform = "PRA", provider = TransitProvider.TRANSITOUS, serviceDate = "2026-12-09",
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(
+            board(TransitProvider.OBEHY), board(TransitProvider.TRANSITOUS, coach), verifiedStop = true,
+        ))
+        assertEquals(listOf("flix-060"), merged.departures.map { it.tripId })
+        assertEquals(TransitProvider.TRANSITOUS, merged.provider)
+        assertFalse(merged.departures.single().realtime)
+
+        // No primary answer and no fallback answer is still a real failure, not an empty board.
+        assertNull(TransitSourcePolicy.mergeBoards(null, null))
+        // A valid empty primary with a valid empty fallback is a real empty state.
+        val empty = assertNotNull(TransitSourcePolicy.mergeBoards(
+            board(TransitProvider.OBEHY), board(TransitProvider.TRANSITOUS),
+        ))
+        assertTrue(empty.departures.isEmpty())
+    }
+
     private fun trip(id: String, line: String, headsign: String): TransitTrip {
         val leg = TransitLeg(
             isWalk = false, mode = "bus", line = line, path = listOf(prague, olomouc),

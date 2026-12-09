@@ -358,6 +358,441 @@ class AuroraMhdFollowUpTests {
         )
     }
 
+    private val obehyLine4Fixture = """
+        {"stop":{"location_id":"jdf:stop:20164","name":"Olomouc,Pavlovická"},
+         "departures":[
+          {"trip_id":"jdf:trip:895004:261019:129","service_date":"2026-12-09",
+           "location_id":"jdf:stop:20164","sequence":18,
+           "line":{"route_id":"jdf:route:895004","short_name":"4",
+             "long_name":"Nová Ulice - Náměstí Republiky - Hlavní nádraží - Pavlovičky",
+             "mode":"tram","color":"#7a0200","text_color":"#ffffff"},
+           "headsign":"Olomouc,Pavlovičky","scheduled":"2026-12-09T13:57:00+01:00",
+           "estimated":"2026-12-09T14:00:07+01:00","delay_min":3,"status":"predicted",
+           "platform":null},
+          {"trip_id":"jdf:trip:895004:261019:133","service_date":"2026-12-09",
+           "location_id":"jdf:stop:20164","sequence":18,
+           "line":{"route_id":"jdf:route:895004","short_name":"4",
+             "long_name":"Nová Ulice - Náměstí Republiky - Hlavní nádraží - Pavlovičky",
+             "mode":"tram","color":"#7a0200","text_color":"#ffffff"},
+           "headsign":"Olomouc,Pavlovičky","scheduled":"2026-12-09T14:12:00+01:00",
+           "estimated":"2026-12-09T14:14:08+01:00","delay_min":2,"status":"predicted",
+           "platform":null}
+         ]}
+    """.trimIndent()
+
+    private val transitousLine4Fixture = """
+        {"stopTimes":[
+          {"place":{"name":"Pavlovická","stopId":"cz-DPMO_000000000700001",
+            "departure":"2026-12-09T12:57:00Z","scheduledDeparture":"2026-12-09T12:57:00Z",
+            "stopCode":"7","modes":["TRAM"]},
+           "mode":"TRAM","realTime":false,"headsign":"Pavlovičky",
+           "tripId":"20261209_13:29_cz-DPMO_426_3_129_1162","routeId":"cz-DPMO_426",
+           "directionId":"0","routeShortName":"4","routeType":0},
+          {"place":{"name":"Pavlovická","stopId":"cz-DPMO_000000000700001",
+            "departure":"2026-12-09T13:12:00Z","scheduledDeparture":"2026-12-09T13:12:00Z",
+            "stopCode":"7","modes":["TRAM"]},
+           "mode":"TRAM","realTime":false,"headsign":"Pavlovičky",
+           "tripId":"20261209_13:44_cz-DPMO_426_4_133_1163","routeId":"cz-DPMO_426",
+           "directionId":"0","routeShortName":"4","routeType":0}
+        ]}
+    """.trimIndent()
+
+    private fun row(
+        line: String,
+        tripId: String?,
+        provider: TransitProvider,
+        time: Long,
+        scheduled: Long? = time,
+        headsign: String = "Pavlovičky",
+        serviceDate: String = "2026-12-09",
+        realtime: Boolean = false,
+        platform: String? = null,
+        routeType: Int? = 0,
+        mode: String = "TRAM",
+        delay: Int? = null,
+    ) = Transitous.Departure(
+        line = line, mode = mode, color = null, textColor = null, headsign = headsign,
+        time = time, delayMinutes = delay, routeType = routeType, tripId = tripId,
+        stopId = "stop-1", scheduled = scheduled, realtime = realtime,
+        platform = platform, provider = provider, serviceDate = serviceDate,
+    )
+
+    private fun flixbusRow(realTime: Boolean) = Transitous.parseStopTimes(
+        """
+        {"stopTimes":[{"place":{"name":"Prague (Central Bus Station Florenc)",
+          "stopId":"eu-flixbus_dcbc6452-9603-11e6-9066-549f350fcb0c",
+          "departure":"${if (realTime) "2026-12-09T13:00:00Z" else "2026-12-09T12:50:00Z"}",
+          "scheduledDeparture":"2026-12-09T12:50:00Z",
+          "stopCode":"PRA","modes":["COACH"]},
+          "mode":"COACH","realTime":$realTime,"headsign":"Vienna Erdberg (Busterminal VIB)",
+          "tripId":"20261209_08:00_eu-flixbus_060-64-0800122026-B#WIG-00",
+          "routeId":"eu-flixbus_060","directionId":"0","routeShortName":"FlixBus 060",
+          "agencyName":"FlixBus-eu","routeType":3}]}
+        """.trimIndent().encodeToByteArray(),
+        "Prague (Central Bus Station Florenc)",
+        "eu-flixbus_dcbc6452-9603-11e6-9066-549f350fcb0c",
+    ).single()
+
+    @Test
+    fun mergedBoardsOrderByPredictedTimeAndPreferThePrimaryProviderOnALiveTie() {
+        // A 13:57 call delayed by ten minutes must sit after the on-time 14:00 departure, so the
+        // board's take(8) cannot hide an earlier actual departure behind a late one.
+        val delayed = row(
+            "4", "delayed-4", TransitProvider.OBEHY, 1_600L, scheduled = 1_000L,
+            realtime = true, delay = 10,
+        )
+        val onTime = row(
+            "4", "on-time-4", TransitProvider.TRANSITOUS, 1_500L, scheduled = 1_500L,
+        )
+        val ordered = assertNotNull(TransitSourcePolicy.mergeBoards(
+            board(TransitProvider.OBEHY, delayed),
+            board(TransitProvider.TRANSITOUS, onTime),
+        ))
+        assertEquals(listOf("on-time-4", "delayed-4"), ordered.departures.map { it.tripId })
+        assertEquals(1_000L, ordered.departures[1].scheduled, "planned and predicted times stay separate")
+
+        // The same exact trip is observed live by both providers. Even though the supplement has
+        // the earlier predicted timestamp, the primary board's provider owns the merged row.
+        val primaryLive = row(
+            "13", "trip-13", TransitProvider.OBEHY, 2_000L, scheduled = 2_000L, realtime = true,
+        )
+        val supplementLive = row(
+            "13", "trip-13", TransitProvider.TRANSITOUS, 1_900L, scheduled = 1_900L, realtime = true,
+        )
+        val tied = assertNotNull(TransitSourcePolicy.mergeBoards(
+            board(TransitProvider.OBEHY, primaryLive),
+            board(TransitProvider.TRANSITOUS, supplementLive),
+        ))
+        assertEquals(1, tied.departures.size)
+        assertEquals(TransitProvider.OBEHY, tied.departures.single().provider)
+        assertEquals(2_000L, tied.departures.single().time)
+    }
+
+    @Test
+    fun aRegionalBusTerminalPairsWithItsTransitousCoachHubButAStreetStopDoesNot() {
+        // Live Olomouc pattern: Oběhy `jdf:stop:21043` and Transitous FlixBus `eu-flixbus_…` are
+        // 22 m apart, but the names are `Olomouc,aut.nádr.` and `Olomouc (bus station)`. Both
+        // station words are generic, so the old token-only rule returned an empty set.
+        val obehyTerminal = stop(
+            TransitProvider.OBEHY, "jdf:stop:21043", "jdf:stop:21043",
+            name = "Olomouc,aut.nádr.", at = LatLng(49.58802171428571, 17.285590285714285),
+            modes = listOf("bus"),
+        )
+        val flixBusStation = stop(
+            TransitProvider.TRANSITOUS, "eu-flixbus_df9aca49-5f85-4d31-9afe-09979a8721b2",
+            "eu-flixbus_df9aca49-5f85-4d31-9afe-09979a8721b2",
+            name = "Olomouc (bus station)", at = LatLng(49.58818, 17.285751),
+            modes = listOf("COACH"),
+        )
+        assertEquals(
+            listOf(flixBusStation),
+            TransitStopPairing.companionHubs(obehyTerminal, listOf(flixBusStation)),
+        )
+
+        // A street stop at the same point must not inherit the terminal hub.
+        val streetStop = stop(
+            TransitProvider.OBEHY, "jdf:stop:20164", "jdf:stop:20164",
+            name = "Olomouc,Pavlovická", at = obehyTerminal.location, modes = listOf("bus"),
+        )
+        assertTrue(TransitStopPairing.companionHubs(streetStop, listOf(flixBusStation)).isEmpty())
+
+        // Two bus terminals in different municipalities are not one complex.
+        val otherCity = stop(
+            TransitProvider.OBEHY, "jdf:stop:other", "jdf:stop:other",
+            name = "Brno,aut.nádr.", at = obehyTerminal.location, modes = listOf("bus"),
+        )
+        assertTrue(TransitStopPairing.companionHubs(otherCity, listOf(flixBusStation)).isEmpty())
+
+        // The real `Aut.nádraží podchod` stop is ~97 m away, outside the 60 m companion radius;
+        // it remains a separate boarding point and must not borrow the bus-station board.
+        val podchod = stop(
+            TransitProvider.OBEHY, "jdf:stop:7837", "jdf:stop:7837",
+            name = "Olomouc,aut.nádr.podchod",
+            at = LatLng(49.588643720825196, 17.284584141011567),
+            modes = listOf("tram", "bus"),
+        )
+        assertTrue(TransitStopPairing.companionHubs(podchod, listOf(flixBusStation)).isEmpty())
+    }
+
+    @Test
+    fun automaticMapStopsAddUnpairedTransitousCoachHubsWithoutDuplicatingObehyPins() {
+        val base = LatLng(50.089428, 14.440806)
+        val obehyFlorenc = stop(
+            TransitProvider.OBEHY, "jdf:stop:25976", "jdf:stop:25976",
+            name = "Praha,ÚAN Florenc", at = base, modes = listOf("bus"),
+        )
+        val mirror = stop(
+            TransitProvider.TRANSITOUS, "cz-JDF-merged_jdf:stop:25976:unspecified",
+            "cz-JDF-merged_jdf:stop:25976", name = "Praha,ÚAN Florenc",
+            at = Geo.destination(base, 0.0, 1.0), modes = listOf("COACH", "BUS"),
+        )
+        val flix = stop(
+            TransitProvider.TRANSITOUS, "eu-flixbus_dcbc6452-9603-11e6-9066-549f350fcb0c",
+            "eu-flixbus_dcbc6452-9603-11e6-9066-549f350fcb0c",
+            name = "Prague (Central Bus Station Florenc)",
+            at = Geo.destination(base, 0.0, 55.0), modes = listOf("COACH"),
+        )
+        val cityBus = stop(
+            TransitProvider.TRANSITOUS, "cz-PID_U689Z3P", "cz-PID_U689Z3P",
+            name = "Florenc", at = Geo.destination(base, 0.0, 20.0), modes = listOf("BUS"),
+        )
+        val auto = TransitStopDiscovery.autoCoachStops(
+            listOf(obehyFlorenc), listOf(mirror, flix, cityBus),
+        )
+        assertEquals(setOf(obehyFlorenc, flix), auto.toSet())
+        assertEquals(2, auto.size, "the paired JDF mirror is not duplicated and a city bus is not added")
+
+        // A failed Transitous supplement leaves the valid Oběhy pins untouched.
+        assertEquals(listOf(obehyFlorenc), TransitStopDiscovery.autoCoachStops(listOf(obehyFlorenc), null))
+    }
+
+    @Test
+    fun liveLine4DelaysAndMunicipalityHeadsignAliasesMergeToTheirPlannedCall() {
+        // Live provider evidence (2026-12-09 13:56 Europe/Prague): Oběhy planned 13:57/14:12 with
+        // predicted 14:00 (+3) / 14:14 (+2); Transitous had the same planned calls with the MOTIS
+        // trip ids and platform 7. `/journeys/enrich` answered `unknown_dataset` for the DPMO
+        // dataset, so the ids never met; the conservative scheduled-call comparison must merge.
+        val primary = assertNotNull(Obehy.parseDepartures(obehyLine4Fixture.encodeToByteArray()))
+        val transitousRows = Transitous.parseStopTimes(
+            transitousLine4Fixture.encodeToByteArray(), "Pavlovická", "cz-DPMO_000000000700001",
+        )
+        assertEquals(listOf("2026-12-09", "2026-12-09"), transitousRows.map { it.serviceDate },
+            "the MOTIS service day is retained from the trip-id prefix")
+        assertEquals(listOf("7", "7"), transitousRows.map { it.platform })
+
+        val supplement = board(TransitProvider.TRANSITOUS, *transitousRows.toTypedArray())
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, supplement, verifiedStop = true))
+        assertEquals(2, merged.departures.size, "one physical line 4 call per planned time, not four rows")
+        assertEquals(0, merged.departures.count { it.line == "4" && it.provider == TransitProvider.TRANSITOUS },
+            "the delayed Oběhy observation owns the call")
+        val first = merged.departures[0]
+        assertEquals("jdf:trip:895004:261019:129", first.tripId)
+        assertEquals(TransitProvider.OBEHY, first.provider)
+        assertTrue(first.realtime)
+        assertEquals(3, first.delayMinutes)
+        assertEquals("7", first.platform, "the verified Transitous platform supplements the Oběhy row")
+        assertEquals("Pavlovičky", first.headsign, "the municipality-prefixed alias stays, but the readable headsign wins")
+        assertEquals(
+            TransitStopPairing.normalizeStopName("Olomouc,Pavlovičky"),
+            TransitStopPairing.normalizeStopName(first.headsign),
+        )
+        assertTrue(first.time > (first.scheduled ?: 0L), "the +3 min prediction is the displayed time")
+        assertEquals(merged.departures.map { it.time }.sorted(), merged.departures.map { it.time })
+        assertEquals(2, merged.departures[1].delayMinutes)
+        assertEquals("7", merged.departures[1].platform)
+    }
+
+    @Test
+    fun aConfirmedLivePlatformChangeReplacesTheScheduledPlatformWithoutDuplicating() {
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("13", "trip-13", TransitProvider.OBEHY, 1_000L, platform = "1"),
+        )
+        val supplement = board(
+            TransitProvider.TRANSITOUS,
+            row("13", "trip-13", TransitProvider.TRANSITOUS, 1_060L, scheduled = 1_000L, platform = "2", realtime = true),
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, supplement))
+        assertEquals(1, merged.departures.size, "the same confirmed trip moved platform; it is one call")
+        val moved = merged.departures.single()
+        assertEquals("2", moved.platform)
+        assertEquals(1_060L, moved.time)
+        assertTrue(moved.realtime)
+        assertEquals(TransitProvider.TRANSITOUS, moved.provider)
+    }
+
+    @Test
+    fun anUnmatchedPlatformDifferenceIsAmbiguousAndStaysSeparate() {
+        // Only an exact trip id confirms a platform change. Without it, the same line/time could
+        // be a changed live platform or two genuinely separate calls, so both remain visible.
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("4", "jdf:trip:895004:261019:129", TransitProvider.OBEHY, 1_000L,
+                headsign = "Olomouc,Pavlovičky", platform = "7"),
+        )
+        val supplement = board(
+            TransitProvider.TRANSITOUS,
+            row("4", "20261209_13:29_cz-DPMO_426_3_129_1162", TransitProvider.TRANSITOUS, 1_060L,
+                scheduled = 1_000L, headsign = "Pavlovičky", platform = "9", realtime = true, delay = 1),
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, supplement, verifiedStop = true))
+        assertEquals(2, merged.departures.size)
+        assertEquals(setOf("7", "9"), merged.departures.map { it.platform }.toSet())
+    }
+
+    @Test
+    fun conflictingDirectionsOrConcretePlatformsRemainSeparateCalls() {
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("4", "obehy-4", TransitProvider.OBEHY, 1_000L, headsign = "Pavlovičky", platform = "7"),
+        )
+        val otherDirection = board(
+            TransitProvider.TRANSITOUS,
+            row("4", "cz-4-novau", TransitProvider.TRANSITOUS, 1_000L, headsign = "Nová Ulice", platform = "7"),
+        )
+        val differentPlatform = board(
+            TransitProvider.TRANSITOUS,
+            row("4", "cz-4-p9", TransitProvider.TRANSITOUS, 1_000L, headsign = "Pavlovičky", platform = "9"),
+        )
+        assertEquals(2, assertNotNull(TransitSourcePolicy.mergeBoards(primary, otherDirection, verifiedStop = true)).departures.size)
+        assertEquals(2, assertNotNull(TransitSourcePolicy.mergeBoards(primary, differentPlatform, verifiedStop = true)).departures.size)
+    }
+
+    @Test
+    fun differentLineIdentitiesAtTheSameMinuteNeverMerge() {
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("4", "obehy-4", TransitProvider.OBEHY, 1_000L),
+        )
+        val otherLine = board(
+            TransitProvider.TRANSITOUS,
+            row("6", "cz-6", TransitProvider.TRANSITOUS, 1_000L),
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, otherLine, verifiedStop = true))
+        assertEquals(2, merged.departures.size)
+        assertEquals(setOf("4", "6"), merged.departures.map { it.line }.toSet())
+    }
+
+    @Test
+    fun sameNumberDistinctCallsStaySeparateAndAmbiguousCollisionsAreNotGuessed() {
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("4", "obehy-a", TransitProvider.OBEHY, 1_000L, headsign = "Pavlovičky"),
+            row("4", "obehy-b", TransitProvider.OBEHY, 1_000L, headsign = "Nová Ulice"),
+        )
+        val supplement = board(
+            TransitProvider.TRANSITOUS,
+            row("4", "cz-a", TransitProvider.TRANSITOUS, 1_000L, headsign = "Pavlovičky"),
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, supplement, verifiedStop = true))
+        assertEquals(2, merged.departures.size, "only the matching direction merges; the other branch stays")
+        assertTrue(merged.departures.any { it.headsign == "Nová Ulice" })
+
+        // Two equally matching primary rows make the unmatched-id comparison ambiguous.
+        val ambiguous = board(
+            TransitProvider.OBEHY,
+            row("4", "obehy-c1", TransitProvider.OBEHY, 1_000L),
+            row("4", "obehy-c2", TransitProvider.OBEHY, 1_000L),
+        )
+        val noisy = board(
+            TransitProvider.TRANSITOUS,
+            row("4", "cz-c", TransitProvider.TRANSITOUS, 1_000L),
+        )
+        assertEquals(3, assertNotNull(TransitSourcePolicy.mergeBoards(ambiguous, noisy, verifiedStop = true)).departures.size)
+    }
+
+    @Test
+    fun aNightCallNeverMergesAcrossServiceDays() {
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("4", "obehy-night", TransitProvider.OBEHY, 1_000L, serviceDate = "2026-12-09"),
+        )
+        val nextDay = board(
+            TransitProvider.TRANSITOUS,
+            row("4", "cz-night", TransitProvider.TRANSITOUS, 1_000L, serviceDate = "2026-12-10"),
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, nextDay, verifiedStop = true))
+        assertEquals(2, merged.departures.size)
+        assertEquals(setOf("2026-12-09", "2026-12-10"), merged.departures.map { it.serviceDate }.toSet())
+    }
+
+    @Test
+    fun aTimetableFlixbusCoachSurvivesAutoMergeAndNeverBecomesLive() {
+        val flix = flixbusRow(realTime = false)
+        assertEquals("FlixBus 060", flix.line)
+        assertEquals("COACH", flix.mode)
+        assertEquals("PRA", flix.platform, "the coach terminal code stays a verified platform/stop code")
+        assertEquals("2026-12-09", flix.serviceDate)
+        assertFalse(flix.realtime)
+        assertNull(flix.delayMinutes)
+
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("100", "jdf:trip:141100:260614:21", TransitProvider.OBEHY, 1_000L,
+                headsign = "Karlovy Vary,terminál", routeType = 3, mode = "BUS"),
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(
+            primary, board(TransitProvider.TRANSITOUS, flix), verifiedStop = true,
+        ))
+        assertEquals(2, merged.departures.size, "a FlixBus/coach service unique to Transitous survives")
+        val coach = merged.departures.single { it.line == "FlixBus 060" }
+        assertEquals(TransitProvider.TRANSITOUS, coach.provider)
+        assertEquals("20261209_08:00_eu-flixbus_060-64-0800122026-B#WIG-00", coach.tripId,
+            "the exact coach trip link is preserved for selection")
+        assertFalse(coach.realtime, "merging must never invent live status for a timetable coach")
+        assertNull(coach.delayMinutes)
+
+        // The same coach with a real provider prediction keeps its own live state.
+        val liveCoach = flixbusRow(realTime = true)
+        assertTrue(liveCoach.realtime)
+        assertEquals(10, liveCoach.delayMinutes)
+    }
+
+    @Test
+    fun anObehyFlorencTapDiscoversTheNearbyFlixbusHubButNotAnUnrelatedCoachStop() {
+        val base = LatLng(50.089428, 14.440806)
+        val obehy = stop(
+            TransitProvider.OBEHY, "jdf:stop:25976", "jdf:stop:25976",
+            name = "Praha,ÚAN Florenc", at = base, modes = listOf("bus"),
+        )
+        val mirror = stop(
+            TransitProvider.TRANSITOUS, "cz-JDF-merged_jdf:stop:25976:unspecified",
+            "cz-JDF-merged_jdf:stop:25976", name = "Praha,ÚAN Florenc",
+            at = Geo.destination(base, 0.0, 1.0), modes = listOf("COACH", "BUS"),
+        )
+        val flix = stop(
+            TransitProvider.TRANSITOUS, "eu-flixbus_dcbc6452-9603-11e6-9066-549f350fcb0c",
+            "eu-flixbus_dcbc6452-9603-11e6-9066-549f350fcb0c",
+            name = "Prague (Central Bus Station Florenc)",
+            at = Geo.destination(base, 0.0, 2.0), modes = listOf("COACH"),
+        )
+        val unrelated = stop(
+            TransitProvider.TRANSITOUS, "eu-other",
+            "eu-other", name = "Praha,Anděl", at = Geo.destination(base, 0.0, 25.0),
+            modes = listOf("COACH"),
+        )
+
+        assertEquals(mirror, TransitStopPairing.pair(obehy, listOf(mirror, flix, unrelated)))
+        assertEquals(listOf(flix), TransitStopPairing.companionHubs(obehy, listOf(mirror, flix, unrelated)),
+            "the Florenc coach terminal is a distinct verified companion; Anděl is unrelated")
+
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("100", "jdf:trip:141100:260614:21", TransitProvider.OBEHY, 1_000L,
+                headsign = "Karlovy Vary,terminál", routeType = 3, mode = "BUS"),
+        )
+        val companionBoard = board(TransitProvider.TRANSITOUS, flixbusRow(realTime = false))
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, companionBoard, verifiedStop = true))
+        assertTrue(merged.departures.any { it.line == "FlixBus 060" })
+    }
+
+    @Test
+    fun theTappedProviderStopOrTheReturnedBoardStopIsPreferredOverARadiusLookup() {
+        val place = Place(
+            "obehy:jdf:stop:20164", "Olomouc,Pavlovická", LatLng(49.60205, 17.2778), "obehy",
+            category = Place.TRANSIT_STOP_CATEGORY,
+        )
+        assertEquals("jdf:stop:20164", TransitBoardLookup.stopIdFor(place.id, TransitProvider.OBEHY))
+        assertEquals("jdf:stop:20164", assertNotNull(TransitBoardLookup.sourceStop(place, null)).id)
+        assertNull(TransitBoardLookup.stopIdFor(place.id, TransitProvider.TRANSITOUS))
+
+        val tapped = stop(
+            TransitProvider.TRANSITOUS, "cz-parent", "cz-parent", name = "Pavlovická",
+            at = place.location, modes = listOf("TRAM"),
+        )
+        assertEquals(tapped, TransitBoardLookup.sourceStop(place, tapped))
+
+        val providerPoint = LatLng(49.6020, 17.2778)
+        val returned = Transitous.Board(
+            "Olomouc,Pavlovická", emptyList(), "jdf:stop:20164", TransitProvider.OBEHY,
+            stopLocation = providerPoint,
+        )
+        val fromBoard = assertNotNull(TransitBoardLookup.sourceStop(place, TransitProvider.OBEHY, returned))
+        assertEquals("jdf:stop:20164", fromBoard.id)
+        assertEquals("Olomouc,Pavlovická", fromBoard.name)
+        assertEquals(providerPoint, fromBoard.location, "the provider board stop location drives the tight hub search")
+    }
+
     @Test
     fun theAppBboxIsCanonicalAtEveryGridSizeAndCellEdge() {
         // The exact app-emitted request from Olomouc-Holice at city zoom. The old client sent the

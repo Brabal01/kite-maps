@@ -17,6 +17,14 @@ enum class TransitFilterMode(val key: String, val label: String) {
 
     companion object {
         fun fromRaw(mode: String?, routeType: Int? = null): TransitFilterMode? {
+            // GTFS route_type 3 covers both city buses and coaches. An explicit COACH provider
+            // tag must win, otherwise FlixBus/long-distance services disappear from the coach
+            // filter and are drawn as local buses.
+            when (mode?.uppercase()) {
+                "COACH", "LONG_DISTANCE_BUS" -> return COACH
+                "TROLLEYBUS", "TROLLEY_BUS" -> return TROLLEYBUS
+                "FERRY", "SHIP" -> return FERRY
+            }
             when (routeType) {
                 0, 5 -> return TRAM
                 1 -> return METRO
@@ -28,12 +36,9 @@ enum class TransitFilterMode(val key: String, val label: String) {
             return when (mode?.uppercase()) {
                 "TRAM", "CABLE_CAR", "FUNICULAR", "AERIAL_LIFT" -> TRAM
                 "BUS", "FLEX", "ODM" -> BUS
-                "TROLLEYBUS", "TROLLEY_BUS" -> TROLLEYBUS
                 "SUBWAY", "METRO" -> METRO
                 "REGIONAL_RAIL", "NIGHT_RAIL", "HIGHSPEED_RAIL", "LONG_DISTANCE", "SUBURBAN",
                 "RAIL", "TRAIN" -> TRAIN
-                "COACH", "LONG_DISTANCE_BUS" -> COACH
-                "FERRY", "SHIP" -> FERRY
                 else -> null
             }
         }

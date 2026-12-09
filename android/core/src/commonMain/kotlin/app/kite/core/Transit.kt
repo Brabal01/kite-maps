@@ -218,6 +218,8 @@ object Transitous {
         val departures: List<Departure>,
         val stopId: String? = null,
         val provider: TransitProvider = TransitProvider.TRANSITOUS,
+        /** Exact provider stop coordinates when the nearest-stop query returned them. */
+        val stopLocation: LatLng? = null,
     )
 
     /** The departure board for the stop nearest [point] (its parent station, so every platform is on one board). */
@@ -226,11 +228,11 @@ object Transitous {
         val dLng = radius / (111_320 * cos(point.lat * PI / 180))
         val r = Http.getOrNull("$base/api/v1/map/stops?min=${(point.lat - dLat).plain()},${(point.lng - dLng).plain()}&max=${(point.lat + dLat).plain()},${(point.lng + dLng).plain()}", headers, client) ?: return null
         val stops = Json.parse(r.body).asMaps() ?: return null
-        data class S(val name: String, val id: String, val parent: String?, val d: Double)
+        data class S(val name: String, val id: String, val parent: String?, val d: Double, val location: LatLng)
         val nearest = stops.mapNotNull { s ->
             val id = (s["parentId"] as? String) ?: (s["stopId"] as? String) ?: return@mapNotNull null
             val p = point(s) ?: return@mapNotNull null
-            S(s["name"] as? String ?: "", id, s["parentId"] as? String, p.distanceTo(point))
+            S(s["name"] as? String ?: "", id, s["parentId"] as? String, p.distanceTo(point), p)
         }.sortedBy { it.d }
         val first = nearest.firstOrNull() ?: return null
         val ids = nearest.filter { it.name == first.name || it.d - first.d < 25 }.map { it.id }.distinct().take(4)
@@ -241,7 +243,10 @@ object Transitous {
         }
         if (all.isEmpty()) return null
         val seen = HashSet<String>()
-        return Board(first.name, all.sortedBy { it.time }.filter { seen.add(boardRowKey(it)) }, first.parent ?: first.id)
+        return Board(
+            first.name, all.sortedBy { it.time }.filter { seen.add(boardRowKey(it)) },
+            first.parent ?: first.id, stopLocation = first.location,
+        )
     }
 
     /**
@@ -304,6 +309,7 @@ object Transitous {
             if (end != null && stopName.isNotEmpty() && end == stopName) return@mapNotNull null
             var headsign = st["headsign"] as? String ?: ""
             if (!end.isNullOrEmpty() && (headsign.isEmpty() || headsign == stopName)) headsign = end
+            val tripId = st["tripId"] as? String
             Departure(
                 line = line,
                 mode = st["mode"] as? String ?: "",
@@ -313,7 +319,7 @@ object Transitous {
                 time = time,
                 delayMinutes = delay,
                 routeType = routeType(st),
-                tripId = st["tripId"] as? String,
+                tripId = tripId,
                 routeId = st["routeId"] as? String,
                 directionId = st["directionId"]?.toString(),
                 stopId = boardStopId ?: (place["parentId"] as? String) ?: (place["stopId"] as? String),
@@ -321,8 +327,22 @@ object Transitous {
                 realtime = st["realTime"] == true,
                 cancelled = cancelled,
                 platform = (place["platform"] as? String) ?: (place["stopCode"] as? String),
+                serviceDate = (st["serviceDate"] as? String)
+                    ?: (st["service_date"] as? String)
+                    ?: serviceDateFromTripId(tripId),
             )
         }
+    }
+
+    /**
+     * MOTIS stoptimes usually carry the service day only inside the trip id prefix
+     * (`20261209_13:29_cz-DPMO_...`). Keep it so a board merge can require the same service day
+     * instead of guessing from a midnight-crossing wall-clock time.
+     */
+    private fun serviceDateFromTripId(tripId: String?): String? {
+        val prefix = tripId?.substringBefore('_') ?: return null
+        if (prefix.length != 8 || prefix.any { it !in '0'..'9' }) return null
+        return "${prefix.substring(0, 4)}-${prefix.substring(4, 6)}-${prefix.substring(6, 8)}"
     }
 
     /**

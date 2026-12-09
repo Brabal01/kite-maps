@@ -109,6 +109,7 @@ class KiteMap(private val model: AppModel) {
     private var transitStopBox: Box? = null
     private var transitStopAt = 0L
     private var transitStopProvider: TransitProvider? = null
+    private var transitStopSupplementCoach = false
     var transitStops by mutableStateOf<List<TransitStopPlace>>(emptyList()); private set
     var transitStopsVersion by mutableIntStateOf(0); private set
     /** Stops fetched from route-details for the selected Lines filter; never the standalone switch. */
@@ -1356,8 +1357,13 @@ class KiteMap(private val model: AppModel) {
         }
         if (transitStopFetch != null || now() < transitStopRetryAt) return
         val b = m.visibleBounds ?: return
-        val provider = s.transitProviderAt(m.cameraPosition.target)
-        if (transitStopProvider != null && transitStopProvider != provider) {
+        val center = m.cameraPosition.target
+        val provider = s.transitProviderAt(center)
+        // Automatic inside Oběhy coverage adds Transitous coach hubs; manual sources stay exact.
+        val supplementCoach = s.transitSource == TransitProvider.AUTO && provider == TransitProvider.OBEHY
+        if (transitStopProvider != null &&
+            (transitStopProvider != provider || transitStopSupplementCoach != supplementCoach)
+        ) {
             transitStopGate.invalidate()
             transitStops = emptyList(); transitStopsVersion++
             transitStopBox = null
@@ -1366,18 +1372,33 @@ class KiteMap(private val model: AppModel) {
         val dLat = (b.latitudeNorth - b.latitudeSouth) * 0.25; val dLng = (b.longitudeEast - b.longitudeWest) * 0.25
         val box = Box(b.latitudeSouth - dLat, b.longitudeWest - dLng, b.latitudeNorth + dLat, b.longitudeEast + dLng)
         transitStopBox?.let { r ->
-            if (provider == transitStopProvider && b.latitudeSouth >= r.s && b.longitudeWest >= r.w &&
-                b.latitudeNorth <= r.n && b.longitudeEast <= r.e && now() - transitStopAt < 60_000) return
+            if (provider == transitStopProvider && supplementCoach == transitStopSupplementCoach &&
+                b.latitudeSouth >= r.s && b.longitudeWest >= r.w &&
+                b.latitudeNorth <= r.n && b.longitudeEast <= r.e && now() - transitStopAt < 60_000
+            ) return
         }
         transitStopProvider = provider
+        transitStopSupplementCoach = supplementCoach
         val request = transitStopGate.begin()
         transitStopFetch = scope.launch {
-            val found = runCatching {
+            var found = runCatching {
                 if (provider == TransitProvider.OBEHY) Obehy.stops(box.s, box.w, box.n, box.e)
                 else Transitous.stops(box.s, box.w, box.n, box.e)
             }.getOrNull()
+            // The coach supplement is strictly best-effort: a Transitous failure never clears the
+            // valid Oběhy pins. The request gate below still rejects a late answer after a source
+            // switch, viewport reset or layer change.
+            if (found != null && supplementCoach) {
+                val coaches = runCatching { Transitous.stops(box.s, box.w, box.n, box.e) }.getOrNull()
+                found = TransitStopDiscovery.autoCoachStops(found, coaches, center)
+            }
             transitStopFetch = null
-            if (!transitStopGate.accepts(request) || provider != model.settings.transitProviderAt(m.cameraPosition.target)) return@launch
+            val stillSupplement = model.settings.transitSource == TransitProvider.AUTO &&
+                model.settings.transitProviderAt(m.cameraPosition.target) == TransitProvider.OBEHY
+            if (!transitStopGate.accepts(request) ||
+                provider != model.settings.transitProviderAt(m.cameraPosition.target) ||
+                stillSupplement != supplementCoach
+            ) return@launch
             if (found == null) {
                 transitStopRetryAt = now() + 30_000
                 return@launch
