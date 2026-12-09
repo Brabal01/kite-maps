@@ -460,8 +460,9 @@ class KiteMap(private val model: AppModel) {
         listOf(done, altEdge, altFill, edge, fill, chevrons).forEach { insert(it) }
 
         src("vela-transit")
-        val walk = line("vela-transit-walk", "vela-transit", c(0x5F6368), 5f)
-            .withProperties(lineDasharray(arrayOf(0.1f, 1.8f)), lineWidth(routeWidth(5f)))
+        val walk = line("vela-transit-walk", "vela-transit",
+            c(TransitStyle.mapColor(null, TransitLeg.Vehicle.WALK, dark)), 4.5f)
+            .withProperties(lineDasharray(arrayOf(0.2f, 2.0f)), lineWidth(routeWidth(4.5f)))
         walk.setFilter(eq(get("walk"), literal(1)))
         val approx = line("vela-transit-approx", "vela-transit", c(0x64748B), 4f)
             .withProperties(
@@ -533,6 +534,13 @@ class KiteMap(private val model: AppModel) {
         ).apply {
             minZoom = 10f
             setFilter(eq(get("stale"), literal(1)))
+        })
+        style.addLayer(SymbolLayer("vela-transit-vehicles-icons", "vela-transit-vehicles").withProperties(
+            iconImage(get("icon")), iconAllowOverlap(true), iconIgnorePlacement(true),
+            iconSize(interpolate(linear(), zoom(), stop(10, 0.34f), stop(14, 0.52f), stop(17, 0.74f))),
+        ).apply {
+            minZoom = 10f
+            setFilter(eq(get("stale"), literal(0)))
         })
 
         src("vela-signals")
@@ -770,6 +778,7 @@ class KiteMap(private val model: AppModel) {
         val vehiclesOn = (s.transitVehicles || model.transitJourney != null) && transitContext
         visible(style, "vela-transit-vehicles", vehiclesOn)
         visible(style, "vela-transit-vehicles-stale", vehiclesOn)
+        visible(style, "vela-transit-vehicles-icons", vehiclesOn)
         if (styledDriving != driving) {
             MapStyler.drive(style, driving)
             styledDriving = driving
@@ -1034,7 +1043,8 @@ class KiteMap(private val model: AppModel) {
                 "id" to "transit-vehicle:${v.provider.key}:${v.id}",
                 "stale" to if (v.stale) 1 else 0,
                 "bearing" to v.bearing,
-                "color" to hex(TransitStyle.mapColor(v.color, TransitLeg.Vehicle.of(v.mode), dark)),
+                "icon" to "vehicle-${TransitLayers.vehicleKind(v.mode)}",
+                "color" to hex(TransitStyle.mapColor(v.color, TransitLeg.Vehicle.of(v.mode.uppercase()), dark)),
             ))
         })
     }
@@ -1329,7 +1339,9 @@ class KiteMap(private val model: AppModel) {
                 if (lineStopKey != key) return@launch
                 val routeIdx = line.routeIdx ?: continue
                 val found = runCatching { Transitous.routeStops(routeIdx) }.getOrNull() ?: continue
-                all += found
+                // route-details may omit stop modes. The exact selected line is verified evidence;
+                // fill only missing values, never overwrite a provider-tagged stop.
+                all += found.map { stop -> TransitLayers.withLineModes(stop, line) }
             }
             if (lineStopKey != key) return@launch
             lineStopFetch = null
@@ -1853,8 +1865,8 @@ class KiteMap(private val model: AppModel) {
         if (n != null && pi != null) n.route.maneuvers.getOrNull(pi)?.let { m ->
             sel.add(point(m.location, mapOf("id" to "preview-turn", "icon" to "pin-selected", "anchor" to "bottom", "label" to "Preview")))
         }
-        val tripGlyph = TransitLayers.stopGlyph(
-            model.transitLine?.shownTrip?.rides?.map { it.mode }.orEmpty(),
+        val tripGlyph = TransitLayers.stopGlyphForLegs(
+            model.transitLine?.shownTrip?.rides.orEmpty(),
         )
         TransitLayers.tripStops(model.transitLine?.shownTrip).forEach { s ->
             val lat = s.lat ?: return@forEach
@@ -1879,7 +1891,7 @@ class KiteMap(private val model: AppModel) {
                     val lat = s.lat ?: return@forEachIndexed
                     val lng = s.lng ?: return@forEachIndexed
                     val next = journeyStopIsNext(s, status)
-                    val glyph = TransitLayers.stopGlyph(listOfNotNull(journey.phase?.mode))
+                    val glyph = TransitLayers.stopGlyphForMode(journey.phase?.mode, journey.phase?.routeType)
                     sel.add(point(LatLng(lat, lng), mapOf(
                         "id" to "journey-stop:${s.id ?: "${s.name}:${s.sequence}"}",
                         "icon" to if (next) "pin-selected" else glyph.key,

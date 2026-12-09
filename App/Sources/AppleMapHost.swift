@@ -24,6 +24,7 @@ private final class AuroraAnnotation: NSObject, MKAnnotation {
     var kind: String
     var colorHex: Int64
     var isSelectedPin: Bool
+    var stale: Bool = false
     var bearing: Double = 0.0
     var coneOpacity: Double = 0.0
 
@@ -35,6 +36,7 @@ private final class AuroraAnnotation: NSObject, MKAnnotation {
         kind: String,
         colorHex: Int64,
         isSelectedPin: Bool,
+        stale: Bool = false,
         bearing: Double = 0.0
     ) {
         self.pinId = pinId
@@ -44,6 +46,7 @@ private final class AuroraAnnotation: NSObject, MKAnnotation {
         self.kind = kind
         self.colorHex = colorHex
         self.isSelectedPin = isSelectedPin
+        self.stale = stale
         self.bearing = bearing
         super.init()
     }
@@ -56,6 +59,7 @@ private final class AuroraPolyline: MKPolyline {
     var lineWidth: CGFloat = 6.2
     var lineAlpha: CGFloat = 1.0
     var isDashed: Bool = false
+    var isDotted: Bool = false
     var isAlternative: Bool = false
     var routeIndex: Int32 = -1
     var revision: Int64 = 0
@@ -160,7 +164,7 @@ private func normalizedOverlayItems(
 }
 
 private func polylineStyleKey(_ item: MapPolylineItem) -> String {
-    "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.routeIndex)"
+    "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.dotted)|\(item.isAlternative)|\(item.alpha)|\(item.routeIndex)"
 }
 
 /** Ordered identity of the whole desired owned-polyline set, cheap to compare every snapshot. */
@@ -178,6 +182,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var lastSatellite: Bool?
     private var lastTraffic: Bool?
     private var lastApplePoi: Bool?
+    private var lastHideAppleTransit: Bool?
     private var lastNavigating: Bool?
     private var lastSnapshot: MapRenderSnapshot?
     /** MapKit may drop overlays/annotations after a preferredConfiguration change; re-assert once. */
@@ -189,6 +194,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var overlayOrderDirty = true
     /** A destroyed host must ignore every queued snapshot/camera mutation. */
     private var isDestroyed = false
+    /** Native glyphs are pure functions of kind/colour/label/appearance, never per-frame images. */
+    private var transitImageCache: [String: UIImage] = [:]
     /** Monotonic snapshot ticket: a late value cannot overwrite a newer configuration or route. */
     private var appliedSnapshotGeneration: Int64 = -1
     private var lastOverlayDebug = ""
@@ -269,7 +276,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         measure.delegate = self
         mapView.addGestureRecognizer(measure)
 
-        applyMapConfiguration(dark: true, satellite: false, traffic: true, applePoi: true, navigating: false)
+        applyMapConfiguration(dark: true, satellite: false, traffic: true, applePoi: true,
+                              hideAppleTransit: false, navigating: false)
     }
 
     func destroy() {
@@ -376,6 +384,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             satellite: snapshot.satellite,
             traffic: snapshot.showTraffic,
             applePoi: snapshot.showApplePoi,
+            hideAppleTransit: snapshot.hideAppleTransitPoi,
             navigating: snapshot.navigating
         )
         updateUserLocation(snapshot)
@@ -385,13 +394,18 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         debugOverlays(snapshot)
     }
 
-    private func applyMapConfiguration(dark: Bool, satellite: Bool, traffic: Bool, applePoi: Bool, navigating: Bool) {
+    private func applyMapConfiguration(
+        dark: Bool, satellite: Bool, traffic: Bool, applePoi: Bool,
+        hideAppleTransit: Bool, navigating: Bool
+    ) {
         if lastDark == dark && lastSatellite == satellite && lastTraffic == traffic &&
-            lastApplePoi == applePoi && lastNavigating == navigating { return }
+            lastApplePoi == applePoi && lastHideAppleTransit == hideAppleTransit &&
+            lastNavigating == navigating { return }
         lastDark = dark
         lastSatellite = satellite
         lastTraffic = traffic
         lastApplePoi = applePoi
+        lastHideAppleTransit = hideAppleTransit
         lastNavigating = navigating
 
         // A configuration change can drop the overlay renderers (and, on some iOS versions, the
@@ -403,7 +417,16 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         if #available(iOS 16.0, *) {
             mapView.selectableMapFeatures = applePoi ? [.pointsOfInterest] : []
         }
-        let filter: MKPointOfInterestFilter = applePoi ? .includingAll : .excludingAll
+        // Aurora owns the verified transit-stop layer. Exclude only MapKit's public-transport
+        // category so unrelated Apple POIs, standard/hybrid configs and Google mode stay intact.
+        let filter: MKPointOfInterestFilter
+        if !applePoi {
+            filter = .excludingAll
+        } else if hideAppleTransit {
+            filter = MKPointOfInterestFilter(excluding: [.publicTransport])
+        } else {
+            filter = .includingAll
+        }
         // Navigation stays flat: a realistic city with 3D buildings can hide a street-level route
         // and the puck behind extruded geometry. Browse keeps terrain.
         if satellite {
@@ -570,6 +593,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             applyRouteWidths(poly, zoom: routeZoom())
             poly.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
             poly.isDashed = item.dashed
+            poly.isDotted = item.dotted
             poly.isAlternative = item.isAlternative
             poly.routeIndex = item.routeIndex
             poly.revision = item.revision
@@ -708,7 +732,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         present.reserveCapacity(items.count)
         for item in items {
             present.insert(item.id)
-            let sig = "\(item.lat),\(item.lng)|\(item.title)|\(item.subtitle)|\(item.kind)|\(item.selected)|\(item.colorHex)"
+            let sig = "\(item.lat),\(item.lng)|\(item.title)|\(item.subtitle)|\(item.kind)|\(item.selected)|\(item.colorHex)|\(item.stale)"
             if let existing = renderedPinAnnotations[item.id] {
                 let stillOnMap = mapView.annotations.contains { ($0 as AnyObject) === existing }
                 if renderedPinSignatures[item.id] == sig && stillOnMap { continue }
@@ -719,6 +743,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 existing.kind = item.kind
                 existing.colorHex = item.colorHex
                 existing.isSelectedPin = item.selected
+                existing.stale = item.stale
                 if let v = mapView.view(for: existing) { configureMarker(v, ann: existing) }
                 renderedPinSignatures[item.id] = sig
                 if !stillOnMap { mapView.addAnnotation(existing) }
@@ -731,7 +756,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 subtitle: item.subtitle.isEmpty ? nil : item.subtitle,
                 kind: item.kind,
                 colorHex: item.colorHex,
-                isSelectedPin: item.selected
+                isSelectedPin: item.selected,
+                stale: item.stale
             )
             renderedPinAnnotations[item.id] = ann
             renderedPinSignatures[item.id] = sig
@@ -812,6 +838,15 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             view.accessibilityLabel = accessibilityTransitLabel(ann)
             view.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
             view.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
+            return
+        }
+        if isTransitVehicleKind(ann.kind) {
+            view.image = makeTransitVehicleImage(
+                kind: ann.kind, colorHex: ann.colorHex, stale: ann.stale,
+            )
+            view.accessibilityLabel = accessibilityTransitLabel(ann)
+            view.displayPriority = .defaultHigh
+            view.zPriority = .defaultUnselected
             return
         }
         guard let mv = view as? MKMarkerAnnotationView else { return }
@@ -1358,7 +1393,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         renderer.lineWidth = poly.lineWidth
         renderer.lineCap = .round
         renderer.lineJoin = .round
-        if poly.isDashed {
+        if poly.isDotted {
+            // A nearly zero dash with a round cap is a true dot; the gap leaves city zoom legible.
+            renderer.lineDashPattern = [0.1, 5.0]
+        } else if poly.isDashed {
             renderer.lineDashPattern = [2, 8]
         }
         return renderer
@@ -1445,6 +1483,19 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             v.centerOffset = CGPoint(x: 0, y: -10)
             v.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
             v.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
+            return v
+        }
+
+        if isTransitVehicleKind(ann.kind) {
+            let id = "aurora.transit-vehicle"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            v.annotation = ann
+            v.canShowCallout = false
+            v.image = makeTransitVehicleImage(kind: ann.kind, colorHex: ann.colorHex, stale: ann.stale)
+            v.accessibilityLabel = accessibilityTransitLabel(ann)
+            v.centerOffset = CGPoint(x: 0, y: -8)
+            v.displayPriority = .defaultHigh
+            v.zPriority = .defaultUnselected
             return v
         }
 
@@ -1713,16 +1764,18 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     /** A small pill with a line name; never a marker, so it reads as a label on the network. */
     private func makeTransitLineLabelImage(text: String) -> UIImage? {
         if text.isEmpty { return nil }
-        let font = UIFont.systemFont(ofSize: 10, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
-        let textSize = (text as NSString).size(withAttributes: attrs)
-        let rect = CGRect(x: 0, y: 0, width: max(24, textSize.width + 12), height: textSize.height + 6)
-        let renderer = UIGraphicsImageRenderer(size: rect.size)
-        return renderer.image { _ in
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 5)
-            UIColor(white: 0.03, alpha: 0.72).setFill()
-            path.fill()
-            (text as NSString).draw(at: CGPoint(x: 6, y: 3), withAttributes: attrs)
+        return cachedTransitImage("label|\(text)") {
+            let font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+            let textSize = (text as NSString).size(withAttributes: attrs)
+            let rect = CGRect(x: 0, y: 0, width: max(24, textSize.width + 12), height: textSize.height + 6)
+            let renderer = UIGraphicsImageRenderer(size: rect.size)
+            return renderer.image { _ in
+                let path = UIBezierPath(roundedRect: rect, cornerRadius: 5)
+                UIColor(white: 0.03, alpha: 0.72).setFill()
+                path.fill()
+                (text as NSString).draw(at: CGPoint(x: 6, y: 3), withAttributes: attrs)
+            }
         }
     }
 
@@ -1742,7 +1795,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private func transitGlyphSymbol(for kind: String) -> String {
         switch kind {
         case "transit-stop-tram": return "tram.fill"
-        case "transit-stop-bus", "transit-stop-trolleybus", "transit-stop-coach": return "bus.fill"
+        case "transit-stop-bus": return "bus.fill"
+        case "transit-stop-trolleybus": return "cablecar.fill"
+        case "transit-stop-coach": return "bus.doubledecker.fill"
         case "transit-stop-metro": return "tram.fill.tunnel"
         case "transit-stop-train": return "train.side.front.car"
         case "transit-stop-ferry": return "sailboat.fill"
@@ -1751,12 +1806,34 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
+    private func isTransitVehicleKind(_ kind: String) -> Bool {
+        kind.hasPrefix("transit-vehicle-")
+    }
+
+    private func transitVehicleGlyphSymbol(for kind: String) -> String {
+        transitGlyphSymbol(for: kind.replacingOccurrences(of: "transit-vehicle-", with: "transit-stop-"))
+    }
+
     private func accessibilityTransitLabel(_ ann: AuroraAnnotation) -> String {
         [ann.title, ann.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
+    private func cachedTransitImage(_ key: String, build: () -> UIImage) -> UIImage {
+        if let cached = transitImageCache[key] { return cached }
+        if transitImageCache.count >= 256 { transitImageCache.removeAll(keepingCapacity: true) }
+        let image = build()
+        transitImageCache[key] = image
+        return image
+    }
+
     /** A mode glyph; the selected one is a filled marker, not a hidden state. */
     private func makeTransitStopImage(kind: String, colorHex: Int64, selected: Bool) -> UIImage {
+        cachedTransitImage("stop|\(kind)|\(colorHex)|\(selected ? 1 : 0)") {
+            buildTransitStopImage(kind: kind, colorHex: colorHex, selected: selected)
+        }
+    }
+
+    private func buildTransitStopImage(kind: String, colorHex: Int64, selected: Bool) -> UIImage {
         let size = CGSize(width: 24, height: 24)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             let cg = ctx.cgContext
@@ -1772,12 +1849,37 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 cg.strokeEllipse(in: CGRect(x: 4, y: 4, width: 16, height: 16))
             }
             let config = UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
-            if let glyph = UIImage(systemName: transitGlyphSymbol(for: kind), withConfiguration: config)?
+            let symbol = UIImage(systemName: transitGlyphSymbol(for: kind), withConfiguration: config)
+                ?? UIImage(systemName: "bus.fill", withConfiguration: config)
+            if let glyph = symbol?
                 .withTintColor(selected ? .white : color, renderingMode: .alwaysOriginal) {
                 glyph.draw(in: CGRect(x: 7, y: 7, width: 10, height: 10))
             } else {
                 (selected ? UIColor.white : color).setFill()
                 cg.fillEllipse(in: CGRect(x: 10, y: 10, width: 4, height: 4))
+            }
+        }
+    }
+
+    /** Native live-vehicle badge: provider colour disc, white verified mode glyph, grey when stale. */
+    private func makeTransitVehicleImage(kind: String, colorHex: Int64, stale: Bool) -> UIImage {
+        cachedTransitImage("vehicle|\(kind)|\(colorHex)|\(stale ? 1 : 0)") {
+            let size = CGSize(width: 28, height: 28)
+            return UIGraphicsImageRenderer(size: size).image { ctx in
+                let cg = ctx.cgContext
+                UIColor.white.setFill()
+                cg.fillEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
+                let color = stale ? UIColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 1.0) : uiColor(colorHex)
+                color.setFill()
+                cg.fillEllipse(in: CGRect(x: 3, y: 3, width: 22, height: 22))
+                let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+                let symbolName = transitVehicleGlyphSymbol(for: kind)
+                let glyph = UIImage(systemName: symbolName, withConfiguration: config)
+                    ?? UIImage(systemName: "bus.fill", withConfiguration: config)
+                if let glyph {
+                    glyph.withTintColor(.white, renderingMode: .alwaysOriginal)
+                        .draw(in: CGRect(x: 8, y: 8, width: 12, height: 12))
+                }
             }
         }
     }

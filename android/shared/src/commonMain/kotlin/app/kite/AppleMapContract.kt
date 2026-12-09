@@ -85,6 +85,8 @@ data class MapPinItem(
     val kind: String,
     val colorHex: Long,
     val selected: Boolean,
+    /** A stale live vehicle is visually distinct and never labelled live. */
+    val stale: Boolean = false,
 )
 
 /**
@@ -111,6 +113,8 @@ data class MapPolylineItem(
     val colorHex: Long,
     val width: Double,
     val dashed: Boolean,
+    /** Planned walking legs use true round dots; approximate rides keep normal dashes. */
+    val dotted: Boolean = false,
     val isAlternative: Boolean,
     val routeIndex: Int,
     /**
@@ -229,6 +233,8 @@ data class MapRenderSnapshot(
     val userConeOpacity: Double,
     /** Apple's own passive POIs. False only when an authorised Google map layer is really active. */
     val showApplePoi: Boolean,
+    /** True only when Aurora has a real stop symbol on screen; excludes Apple's duplicate transit POIs. */
+    val hideAppleTransitPoi: Boolean = false,
     val navigating: Boolean,
     val polylines: List<MapPolylineItem>,
     val pins: List<MapPinItem>,
@@ -329,9 +335,11 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             polylines += MapPolylineItem(
                 id = "$prefix-$idx",
                 coords = path,
-                colorHex = if (leg.isWalk) 0x64748BL else TransitStyle.mapColor(leg, dark),
+                colorHex = if (leg.isWalk) TransitStyle.mapColor(null, TransitLeg.Vehicle.WALK, dark)
+                    else TransitStyle.mapColor(leg, dark),
                 width = TransitStyle.width(context, leg.isWalk, approximate),
                 dashed = TransitStyle.dashed(leg.isWalk, approximate),
+                dotted = leg.isWalk,
                 isAlternative = false,
                 routeIndex = -1,
                 revision = Geo.revision(path),
@@ -509,7 +517,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // 1b. Every ordered stop of the full service: stable ids, platform and times stay in the model.
     if (lineTrip != null) {
         val selectedStop = model.transitLine?.selectedStopId
-        val glyph = TransitLayers.stopGlyph(lineTrip.rides.map { it.mode })
+        val glyph = TransitLayers.stopGlyphForLegs(lineTrip.rides)
         TransitLayers.tripStops(lineTrip)
             .forEach { stop ->
                 val lat = stop.lat ?: return@forEach
@@ -534,7 +542,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // 1b2. Active ride: current and next stop stay visible while the full-line sheet is closed.
     model.transitJourney?.takeIf { it.phase?.kind == TransitPhaseKind.RIDE }?.let { journey ->
         val status = model.transitRideStatus
-        val glyph = TransitLayers.stopGlyph(listOfNotNull(journey.phase?.mode))
+        val glyph = TransitLayers.stopGlyphForMode(journey.phase?.mode, journey.phase?.routeType)
         journey.phase?.stopTimes.orEmpty()
             .filter { stop -> journeyStopMatches(stop, status) }
             .take(2)
@@ -605,17 +613,21 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 id = "transit-vehicle:${v.provider.key}:${v.id}",
                 lat = v.location.lat,
                 lng = v.location.lng,
-                title = (v.line.ifEmpty { v.mode }) + (v.headsign?.let { " → $it" } ?: ""),
+                title = listOfNotNull(
+                    (v.line.ifEmpty { v.mode }).take(24).takeIf { it.isNotEmpty() },
+                    v.headsign?.take(36)?.let { "→ $it" },
+                ).joinToString(" "),
                 subtitle = listOfNotNull(
                     v.provider.label,
                     if (v.isLive) "live" else "stale",
                     v.positionAt?.let { "${((nowMillis() - it) / 1000).coerceAtLeast(0)}s old" },
                     v.state.takeIf { it.isNotEmpty() },
                 ).joinToString(" · "),
-                kind = "transit-vehicle-${v.mode.lowercase().ifEmpty { "other" }}",
+                kind = "transit-vehicle-${TransitLayers.vehicleKind(v.mode)}",
                 colorHex = if (v.stale) 0x94A3B8L
-                else TransitStyle.mapColor(v.color, TransitLeg.Vehicle.of(v.mode), dark),
+                else TransitStyle.mapColor(v.color, TransitLeg.Vehicle.of(v.mode.uppercase()), dark),
                 selected = false,
+                stale = v.stale,
             )
         }
     }
@@ -897,6 +909,11 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 "kinds=$kinds source=osm")
         }
     }
+    val showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable)
+    val hideAppleTransitPoi = TransitLayers.hideAppleTransitPoi(
+        applePoi = showApplePoi,
+        auroraStopVisible = pins.any { TransitLayers.isTransitStopKind(it.kind) },
+    )
     return MapRenderSnapshot(
         dark = dark,
         satellite = s.satellite,
@@ -912,7 +929,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         userConeOpacity = cone?.opacity?.toDouble() ?: 0.0,
         // If Google's map layer is unavailable, keep Apple's real places rather than an empty map
         // under a "Google Places" label. The preference is kept separately in Settings.
-        showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable),
+        showApplePoi = showApplePoi,
+        hideAppleTransitPoi = hideAppleTransitPoi,
         navigating = navigating,
         polylines = normalizeOverlayPolylines(withNativeCasings(polylines)),
         pins = pins,

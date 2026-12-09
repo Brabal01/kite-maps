@@ -206,6 +206,22 @@ class TransitDetailTests {
         assertTrue(TransitStyle.isFallback(ride))
         assertEquals(TransitStyle.fallbackColor(TransitLeg.Vehicle.TROLLEYBUS), TransitStyle.baseColor(ride))
         assertTrue(TransitStyle.fallbackColor(TransitLeg.Vehicle.TROLLEYBUS) != TransitStyle.fallbackColor(TransitLeg.Vehicle.BUS))
+        assertEquals(TransitStopGlyph.TROLLEYBUS, TransitLayers.stopGlyphForLegs(listOf(ride)))
+    }
+
+    @Test
+    fun routeDetailsKeepVerifiedStopModesAndUnknownStaysNeutral() {
+        val withModes = """
+        {"stops":[
+          {"name":"Tram stop","stopId":"t1","parentId":"p1","lat":49.59,"lon":17.25,"modes":["TRAM"]},
+          {"name":"No mode","stopId":"u1","parentId":"u2","lat":49.591,"lon":17.251}
+        ]}
+        """.trimIndent()
+        val stops = Transitous.parseRouteStops(withModes.encodeToByteArray()).orEmpty()
+        assertEquals(listOf("TRAM"), stops.first { it.id == "t1" }.modes)
+        assertTrue(stops.first { it.id == "u1" }.modes.isEmpty())
+        assertEquals(TransitStopGlyph.TRAM, TransitLayers.stopGlyph(stops.first { it.id == "t1" }.modes))
+        assertEquals(TransitStopGlyph.UNKNOWN, TransitLayers.stopGlyph(stops.first { it.id == "u1" }.modes))
     }
 
     @Test

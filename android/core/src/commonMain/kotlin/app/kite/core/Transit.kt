@@ -442,6 +442,8 @@ object Transitous {
                 parentId = (s["parentId"] as? String) ?: id,
                 name = name,
                 location = LatLng(lat, lon),
+                modes = (s["modes"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+                code = (s["code"] as? String) ?: (s["stopCode"] as? String),
             )
         })
     }

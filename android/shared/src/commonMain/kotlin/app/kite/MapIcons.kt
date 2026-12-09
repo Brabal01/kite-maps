@@ -86,6 +86,11 @@ object MapIcons {
         strokeWidth = width; strokeJoin = StrokeJoin.Round; strokeCap = StrokeCap.Round
     }
 
+    /** A white mode glyph for the centre of a live-vehicle disc. */
+    private fun vehicleGlyph(icon: ImageVector): ImageBitmap = image(16f, 16f) { cv ->
+        drawIcon(cv, icon, RectF(1f, 1f, 15f, 15f), Color.WHITE)
+    }
+
     /** Draws a Material icon (24-unit art) filling [r]. */
     fun drawIcon(cv: IconCanvas, icon: ImageVector, r: RectF, color: Int) {
         val p = paint(color)
@@ -148,6 +153,15 @@ object MapIcons {
         style.addImage("transit-stop-ferry", dot(Icons.Filled.DirectionsBoat, c(0x0369A1)))
         style.addImage("transit-stop-mixed", dot(Icons.Filled.Hub, c(0x0F766E)))
         style.addImage("transit-stop-other", dot(Icons.Filled.DirectionsTransit, c(0x0F766E)))
+        // Live-vehicle glyphs are white so the provider colour stays on the underlying disc.
+        style.addImage("vehicle-bus", vehicleGlyph(Icons.Filled.DirectionsBus))
+        style.addImage("vehicle-tram", vehicleGlyph(Icons.Filled.Tram))
+        style.addImage("vehicle-trolleybus", vehicleGlyph(Icons.Filled.Bolt))
+        style.addImage("vehicle-metro", vehicleGlyph(Icons.Filled.Subway))
+        style.addImage("vehicle-train", vehicleGlyph(Icons.Filled.Train))
+        style.addImage("vehicle-coach", vehicleGlyph(Icons.Filled.Luggage))
+        style.addImage("vehicle-ferry", vehicleGlyph(Icons.Filled.DirectionsBoat))
+        style.addImage("vehicle-other", vehicleGlyph(Icons.Filled.DirectionsTransit))
         style.addImage("mine-home", dot(Icons.Filled.Home, c(0x1A73E8)))
         style.addImage("mine-work", dot(Icons.Filled.Work, c(0x8D6E63)))
         style.addImage("mine-parking", dot(Icons.Filled.LocalParking, c(0x1967D2)))

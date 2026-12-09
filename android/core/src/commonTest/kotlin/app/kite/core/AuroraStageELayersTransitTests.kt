@@ -288,6 +288,17 @@ class AuroraStageELayersTransitTests {
     }
 
     @Test
+    fun lineOwnedStopsBorrowOnlyTheExactLinesModeWhenProviderModesAreMissing() {
+        val tramLine = line("tram-line", setOf(TransitFilterMode.TRAM), listOf(ll(49.59, 17.25), ll(49.60, 17.26)))
+        val empty = stop("s1", "p1", emptyList())
+        val tagged = stop("s2", "p2", listOf("BUS"))
+        assertEquals(listOf("tram"), TransitLayers.withLineModes(empty, tramLine).modes)
+        assertEquals(listOf("BUS"), TransitLayers.withLineModes(tagged, tramLine).modes,
+            "verified provider modes are never overwritten by the owning line")
+        assertEquals(TransitStopGlyph.TRAM, TransitLayers.stopGlyph(TransitLayers.withLineModes(empty, tramLine).modes))
+    }
+
+    @Test
     fun lineOwnedStopLookupIsBoundedByDistinctProviderRoutes() {
         val parts = List(50) { i ->
             line("tram-segment-$i", setOf(TransitFilterMode.TRAM),
@@ -413,6 +424,34 @@ class AuroraStageELayersTransitTests {
         assertTrue(fromLayer.isTransitStopSheet)
         assertFalse(regularPoi.isTransitStopSheet)
         assertEquals("transit-stop", Place.TRANSIT_STOP_CATEGORY)
+    }
+
+    @Test
+    fun stopAndVehicleGlyphsStayTypedAndUseANeutralUnknown() {
+        assertEquals(TransitStopGlyph.TROLLEYBUS, TransitLayers.stopGlyphForMode("BUS", 11))
+        assertEquals(TransitStopGlyph.TRAM, TransitLayers.stopGlyphForMode("TRAM"))
+        assertEquals(TransitStopGlyph.BUS, TransitLayers.stopGlyphForMode("BUS"))
+        assertEquals(TransitStopGlyph.TRAIN, TransitLayers.stopGlyphForMode("REGIONAL_RAIL"))
+        assertEquals(TransitStopGlyph.METRO, TransitLayers.stopGlyphForMode("SUBWAY"))
+        assertEquals(TransitStopGlyph.COACH, TransitLayers.stopGlyphForMode("COACH"))
+        assertEquals(TransitStopGlyph.UNKNOWN, TransitLayers.stopGlyphForMode("", null))
+        assertEquals("trolleybus", TransitLayers.vehicleKind("TROLLEYBUS"))
+        assertEquals("coach", TransitLayers.vehicleKind("COACH"))
+        assertEquals("other", TransitLayers.vehicleKind(""))
+        val trolley = TransitLeg(false, "BUS", routeType = 11)
+        assertEquals(TransitStopGlyph.TROLLEYBUS, TransitLayers.stopGlyphForLegs(listOf(trolley)))
+        assertTrue(TransitLayers.isTransitStopKind("transit-stop-mixed"))
+        assertTrue(TransitLayers.isTransitStopKind("transit-stop-label"))
+        assertFalse(TransitLayers.isTransitStopKind("transit-vehicle-bus"))
+    }
+
+    @Test
+    fun appleTransitPoiFilterFollowsOnlyARealAuroraStopLayer() {
+        assertFalse(TransitLayers.hideAppleTransitPoi(applePoi = false, auroraStopVisible = true))
+        assertFalse(TransitLayers.hideAppleTransitPoi(applePoi = true, auroraStopVisible = false))
+        assertTrue(TransitLayers.hideAppleTransitPoi(applePoi = true, auroraStopVisible = true))
+        // Unrelated Apple categories are never excluded by the policy itself.
+        assertTrue(TransitLayers.isTransitStopKind("transit-stop-tram"))
     }
 
     @Test

@@ -123,6 +123,26 @@ object TransitLayers {
         }
     }
 
+    /** A typed stop mode, using GTFS route_type only as the provider's documented fallback. */
+    fun stopGlyphForMode(mode: String?, routeType: Int? = null): TransitStopGlyph =
+        stopGlyph(listOfNotNull(TransitFilterMode.fromRaw(mode, routeType)?.key))
+
+    /** Stop mode inferred from the exact ride legs that own a line or inspected trip. */
+    fun stopGlyphForLegs(legs: Iterable<TransitLeg>): TransitStopGlyph =
+        stopGlyph(legs.mapNotNull { TransitFilterMode.fromRaw(it.mode, it.routeType)?.key })
+
+    /** Live vehicles use the same verified mode vocabulary as stops, with a neutral fallback. */
+    fun vehicleKind(mode: String): String =
+        stopGlyphForMode(mode).key.removePrefix("transit-stop-").ifBlank { "other" }
+
+    /** True for every Aurora stop symbol, including the adjacent text label marker. */
+    fun isTransitStopKind(kind: String): Boolean =
+        kind == "transit-stop-label" || TransitStopGlyph.entries.any { it.key == kind }
+
+    /** Native Apple transit POIs are hidden only while Aurora can present a real stop symbol. */
+    fun hideAppleTransitPoi(applePoi: Boolean, auroraStopVisible: Boolean): Boolean =
+        applePoi && auroraStopVisible
+
     /** Accessible/provider-facing mode list, never a single guessed mode. */
     fun stopModesLabel(modes: Iterable<String>): String {
         val known = modes.mapNotNull { TransitFilterMode.fromRaw(it) }.distinct()
@@ -316,6 +336,16 @@ object TransitLayers {
             ?: "${lineKey(line)}:part:$partIndex:${partRevision(line, partIndex, part)}"
 
     fun lineStopPin(stop: TransitStopPlace): String = stop.pinId
+
+    /** Fill a route-details stop's missing modes from the exact selected line, never overriding it. */
+    fun withLineModes(stop: TransitStopPlace, line: Transitous.Line): TransitStopPlace {
+        val modes = line.modes.ifEmpty {
+            setOfNotNull(TransitFilterMode.fromVehicle(line.vehicle))
+        }
+        return if (stop.modes.isEmpty() && modes.isNotEmpty()) {
+            stop.copy(modes = modes.map { it.key })
+        } else stop
+    }
 
     /** Stable identity of one call while inspecting a run; a revisit resolves the same pin. */
     fun tripStopKey(stop: TransitStop): String = stop.id ?: "${stop.name}:${stop.sequence}"

@@ -151,6 +151,25 @@ class AuroraStageCTransitNavigationTests {
     }
 
     @Test
+    fun accessTransferAndEgressWalksAreDottedWithThemeContrastButActiveWalkStaysSolid() {
+        val access = TransitLeg(true, "WALK", path = listOf(a, b)); access.shapeKind = "provider"
+        val transfer = TransitLeg(true, "WALK", path = listOf(b, c)); transfer.shapeKind = "provider"
+        val egress = TransitLeg(true, "WALK", path = listOf(c, d)); egress.shapeKind = "provider"
+        val trip = TransitTrip(0L, 5_000L, 5_000.0, 1, listOf(
+            access, ride("trip-1"), transfer, ride("trip-2"), egress,
+        ))
+        val drawn = TransitGeometry.drawableLegs(trip)
+        assertEquals(listOf(0, 1, 2, 3, 4), drawn.map { it.first })
+        assertTrue(TransitStyle.dashed(true, approximate = false), "planned access/transfer/egress are dotted")
+        assertTrue(TransitStyle.dashed(true, approximate = true))
+        assertTrue(!TransitStyle.dashed(false, approximate = false), "active walk guidance remains solid")
+        val light = TransitStyle.mapColor(null, TransitLeg.Vehicle.WALK, dark = false)
+        val dark = TransitStyle.mapColor(null, TransitLeg.Vehicle.WALK, dark = true)
+        assertTrue(light != dark, "walk dots need distinct contrast in both themes")
+        assertEquals(TransitStyle.WALK_ALPHA, TransitStyle.alpha(walk = true, approximate = false))
+    }
+
+    @Test
     fun photoFourWaitIsNotTheRideDurationAndIsLabelledAsMaterial() {
         // 00:19 plan, first boarding 04:25, ride 04:25–04:44. The provider total can differ from
         // the wall-clock sum; the UI must distinguish waiting from in-vehicle time either way.
