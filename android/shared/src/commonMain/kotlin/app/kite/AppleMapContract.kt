@@ -52,7 +52,8 @@ object MapLineStyle {
     const val ACTIVE_COLOR = ACTIVE_COLOR_LIGHT
     const val ACTIVE_WIDTH = RouteLineScale.NAVIGATION_CORE_WIDTH
     const val ACTIVE_ALPHA = 1.0
-    const val PREVIEW_WIDTH = 5.8
+    /** Same core as guidance so preview → Start is one continuous stroke, never a width step. */
+    const val PREVIEW_WIDTH = RouteLineScale.NAVIGATION_CORE_WIDTH
     const val DONE_COLOR = 0x64748BL
     /** Same core width as the active route: only colour/alpha marks progress, never a width step. */
     const val DONE_WIDTH = RouteLineScale.NAVIGATION_CORE_WIDTH
@@ -66,8 +67,6 @@ object MapLineStyle {
         val palette = if (dark) ALTERNATIVE_DARK else ALTERNATIVE_LIGHT
         return palette[((index % palette.size) + palette.size) % palette.size]
     }
-    const val TRAFFIC_WIDTH = 5.2
-    const val TRAFFIC_ALPHA = 0.95
     const val HIGHLIGHT_COLOR = 0x009FF5L
     const val HIGHLIGHT_WIDTH = 8.6
     const val CASING_TOTAL = 2.0
@@ -259,6 +258,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     val pins = mutableListOf<MapPinItem>()
     val signalItems = mutableListOf<MapSignalItem>()
     var signalsRevision = 0L
+    var routeTrafficIntervals: List<RouteTrafficInterval> = emptyList()
 
     // Apple Maps-like blue is the committed route core in both themes; dark uses the public
     // UIColor.systemBlue dark appearance. The cyan token stays reserved for the maneuver highlight.
@@ -440,16 +440,17 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             // Solid Aurora blue core for both driving and walking (R03/R08/R09). Width is in MapKit
             // points, not MapLibre pixels: 6.7 pt plus the coherent native casing matches the
             // reference line at the same pedestrian scale on a 2x/3x phone.
+            val activeWidth = when {
+                mainRoute.colorHex != null -> TransitStyle.ACTIVE_RIDE_WIDTH
+                navigating -> MapLineStyle.ACTIVE_WIDTH
+                else -> MapLineStyle.PREVIEW_WIDTH
+            }
             if (ahead.size >= 2) {
                 polylines += MapPolylineItem(
                     id = "route-main-${mainRoute.id}",
                     coords = ahead,
                     colorHex = mainRoute.colorHex ?: routeColor,
-                    width = when {
-                        mainRoute.colorHex != null -> TransitStyle.ACTIVE_RIDE_WIDTH
-                        navigating -> MapLineStyle.ACTIVE_WIDTH
-                        else -> MapLineStyle.PREVIEW_WIDTH
-                    },
+                    width = activeWidth,
                     dashed = false,
                     isAlternative = false,
                     routeIndex = dir?.selected ?: 0,
@@ -458,30 +459,28 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     casing = true,
                 )
             }
-            // Traffic slowdown spans overlaid on the route when present.
-            mainRoute.trafficSpans.forEachIndexed { idx, span ->
-                val a = maxOf(span.startMeters, from)
-                val b = minOf(span.startMeters + span.lengthMeters, total)
-                if (b > a) {
-                    val piece = Geo.slice(mainRoute.polyline, a, b, geo.cum)
-                    if (piece.size >= 2) {
-                        val col = when (span.level) {
-                            1 -> 0xF59E0BL
-                            2 -> 0xEF4444L
-                            else -> 0xB91C1CL
-                        }
-                        polylines += MapPolylineItem(
-                            id = "traffic-$idx",
-                            coords = piece,
-                            colorHex = col,
-                            width = MapLineStyle.TRAFFIC_WIDTH,
-                            dashed = false,
-                            isAlternative = false,
-                            routeIndex = -1,
-                            revision = sliceRevision(geo, a, b),
-                            alpha = MapLineStyle.TRAFFIC_ALPHA,
-                        )
-                    }
+            // Measured route traffic replaces the entire active core across its interval. The
+            // shared slicer clips to the untraveled part and resolves overlaps by severity; an
+            // Apple/Valhalla route without measured spans draws no invented colours.
+            val intervals = if (s.traffic && mainRoute.mode == TravelMode.DRIVE && mainRoute.colorHex == null) {
+                RouteTraffic.intervals(mainRoute, from)
+            } else emptyList()
+            routeTrafficIntervals = intervals
+            val trafficRevision = RouteTraffic.trafficRevision(mainRoute)
+            intervals.forEachIndexed { idx, interval ->
+                val piece = Geo.slice(mainRoute.polyline, interval.startMeters, interval.endMeters, geo.cum)
+                if (piece.size >= 2) {
+                    polylines += MapPolylineItem(
+                        id = "traffic-$idx",
+                        coords = piece,
+                        colorHex = RouteTraffic.colorHex(interval.level),
+                        width = activeWidth,
+                        dashed = false,
+                        isAlternative = false,
+                        routeIndex = -1,
+                        revision = RouteTraffic.intervalRevision(geo.hash, trafficRevision, interval),
+                        alpha = 1.0,
+                    )
                 }
             }
             // Previewed junction: a short, wider cyan overlay on the actual turn geometry. Separate
@@ -910,7 +909,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     return MapRenderSnapshot(
         dark = dark,
         satellite = s.satellite,
-        showTraffic = s.traffic && !navigating,
+        // Public MapKit traffic is a surrounding-road fallback only when the accepted route has
+        // no measured full-width spans. It is never used to invent route colours, and Traffic off
+        // always disables it.
+        showTraffic = RouteTraffic.useNativeAppleTraffic(s.traffic, navigating, routeTrafficIntervals),
         hasUserLocation = showUser,
         userLat = validFix?.lat ?: 0.0,
         userLng = validFix?.lng ?: 0.0,

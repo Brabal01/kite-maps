@@ -1,0 +1,173 @@
+package app.kite.core
+
+import kotlin.math.abs
+import kotlin.math.min
+
+/**
+ * One measured directed-flow segment from an authorized provider. Geometry is the source's own
+ * road line; [bearingDegrees] is the direction of travel. No basemap colour, ETA or incident pin
+ * is accepted as a substitute for this evidence.
+ */
+data class TrafficFlowSegment(
+    val id: String = "",
+    val line: List<LatLng>,
+    val bearingDegrees: Double? = null,
+    /** Explicit measured severity, 1 slow / 2 heavy / 3 stopped; 0 derives it from the speeds. */
+    val level: Int = 0,
+    val speedKmh: Double? = null,
+    val freeFlowKmh: Double? = null,
+    /** Source observation time. Unknown age (0) is rejected, never treated as fresh. */
+    val observedAtMillis: Long = 0L,
+    val confidence: Double = 1.0,
+) {
+    fun effectiveLevel(): Int? = when {
+        level in 1..3 -> level
+        else -> TrafficFlowMatcher.levelFor(speedKmh, freeFlowKmh)
+    }
+}
+
+data class TrafficFlowPolicy(
+    val maxObservationAgeMs: Long = 5 * 60_000L,
+    val minConfidence: Double = 0.60,
+    /** Any source vertex this far from the route makes the segment partly off-route. */
+    val maxOffsetMeters: Double = 22.0,
+    /** A parallel frontage road is typically >12 m away even when its bearing is identical. */
+    val maxMedianOffsetMeters: Double = 12.0,
+    val maxHeadingDeltaDegrees: Double = 55.0,
+    val minCoveredFraction: Double = 0.65,
+    val minMatchedMeters: Double = 25.0,
+    /** Reject a tiny source link projected across a route loop or a shared motorway stretch. */
+    val maxRouteStretchFactor: Double = 2.5,
+)
+
+data class TrafficFlowMatch(
+    val segmentId: String,
+    val span: TrafficSpan,
+    val coverageFraction: Double,
+    val medianOffsetMeters: Double,
+    val headingDeltaDegrees: Double,
+)
+
+/**
+ * Pure directed matching for a future authorized route-flow adapter.
+ *
+ * Only a real source road segment is matched, using geometry, spatial proximity, travel direction,
+ * coverage and freshness. The opposite carriageway, a parallel frontage road, an off-route ramp and
+ * stale/low-confidence evidence are all rejected. The route still comes from its existing provider;
+ * flow data only paints measured intervals and never replaces geometry or maneuvers.
+ */
+object TrafficFlowMatcher {
+    /** Speed relative to free flow, from a documented measured flow feed. */
+    fun levelFor(speedKmh: Double?, freeFlowKmh: Double?): Int? {
+        if (speedKmh == null || freeFlowKmh == null) return null
+        if (!speedKmh.isFinite() || !freeFlowKmh.isFinite() || freeFlowKmh <= 0.0) return null
+        val ratio = (speedKmh / freeFlowKmh).coerceIn(0.0, 2.0)
+        return when {
+            ratio < 0.25 -> 3
+            ratio < 0.50 -> 2
+            ratio < 0.75 -> 1
+            else -> null
+        }
+    }
+
+    private fun sanitize(line: List<LatLng>): List<LatLng> {
+        val out = ArrayList<LatLng>(line.size)
+        for (p in line) {
+            if (!p.lat.isFinite() || !p.lng.isFinite() || abs(p.lat) > 90.0 || abs(p.lng) > 180.0) continue
+            if (out.lastOrNull()?.let { it.distanceTo(p) < 0.1 } == true) continue
+            out.add(p)
+        }
+        return out
+    }
+
+    private fun normalizedBearing(degrees: Double): Double =
+        ((degrees % 360.0) + 360.0) % 360.0
+
+    fun match(
+        routeLine: List<LatLng>,
+        segments: List<TrafficFlowSegment>,
+        nowMillis: Long,
+        policy: TrafficFlowPolicy = TrafficFlowPolicy(),
+    ): List<TrafficFlowMatch> {
+        val route = sanitize(routeLine)
+        if (route.size < 2 || segments.isEmpty()) return emptyList()
+        val cum = Geo.cumulative(route)
+        val total = cum.last()
+        if (total <= 1.0) return emptyList()
+
+        val out = ArrayList<TrafficFlowMatch>()
+        for (segment in segments) {
+            val line = sanitize(segment.line)
+            if (line.size < 2) continue
+            val level = segment.effectiveLevel() ?: continue
+            if (!segment.confidence.isFinite() || segment.confidence < policy.minConfidence) continue
+            if (segment.observedAtMillis <= 0L) continue
+            val age = nowMillis - segment.observedAtMillis
+            if (age < 0L || age > policy.maxObservationAgeMs) continue
+
+            val heading = segment.bearingDegrees
+                ?.takeIf { it.isFinite() }
+                ?.let(::normalizedBearing)
+                ?: normalizedBearing(Geo.bearing(line.first(), line.last()))
+
+            val projections = line.map { Geo.project(it, route, cum) }
+            val offsets = projections.map { it.offset }
+            // A ramp that leaves the selected carriageway has an endpoint off the route.
+            if (offsets.first() > policy.maxOffsetMeters || offsets.last() > policy.maxOffsetMeters) continue
+
+            var matchedLength = 0.0
+            var sourceLength = 0.0
+            for (i in 0 until line.size - 1) {
+                val length = line[i].distanceTo(line[i + 1])
+                sourceLength += length
+                if (offsets[i] <= policy.maxOffsetMeters && offsets[i + 1] <= policy.maxOffsetMeters) {
+                    matchedLength += length
+                }
+            }
+            if (sourceLength <= 0.0) continue
+            val coverage = matchedLength / sourceLength
+            if (coverage < policy.minCoveredFraction) continue
+
+            val matchedAlongs = projections.indices
+                .filter { offsets[it] <= policy.maxOffsetMeters }
+                .map { projections[it].along }
+            if (matchedAlongs.size < 2) continue
+            val start = matchedAlongs.min()
+            val end = matchedAlongs.max()
+            val intervalLength = end - start
+            if (intervalLength < policy.minMatchedMeters) continue
+            if (intervalLength > sourceLength * policy.maxRouteStretchFactor + 100.0) continue
+
+            val medianOffset = offsets.sorted()[offsets.size / 2]
+            if (medianOffset > policy.maxMedianOffsetMeters) continue
+
+            // Direction is measured over the matched route interval, not a whole curving link.
+            val bearingFrom = Geo.point(route, start + min(10.0, intervalLength / 4.0), cum)
+            val bearingTo = Geo.point(route, end, cum)
+            val headingDelta = Geo.diff(heading, Geo.bearing(bearingFrom, bearingTo))
+            if (headingDelta > policy.maxHeadingDeltaDegrees) continue
+
+            out.add(
+                TrafficFlowMatch(
+                    segmentId = segment.id,
+                    span = TrafficSpan(level, start, intervalLength),
+                    coverageFraction = coverage,
+                    medianOffsetMeters = medianOffset,
+                    headingDeltaDegrees = headingDelta,
+                ),
+            )
+        }
+        return out.sortedBy { it.span.startMeters }
+    }
+
+    /** Matched measured flow, already overlap-resolved by [RouteTraffic]. */
+    fun intervals(
+        routeLine: List<LatLng>,
+        segments: List<TrafficFlowSegment>,
+        nowMillis: Long,
+        policy: TrafficFlowPolicy = TrafficFlowPolicy(),
+    ): List<RouteTrafficInterval> = RouteTraffic.intervals(
+        match(routeLine, segments, nowMillis, policy).map { it.span },
+        Geo.length(routeLine),
+    )
+}

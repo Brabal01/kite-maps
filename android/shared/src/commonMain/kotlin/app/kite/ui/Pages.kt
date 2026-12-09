@@ -1309,6 +1309,19 @@ fun LayersSheet(
                 s.noGoogle -> "Open data only"
                 else -> "On"
             }, LayerFeatureRoles.traffic, s.traffic) { s.traffic = it }
+            if (s.traffic) {
+                Text(
+                    "Route colours appear only where the route provider supplies measured traffic segments. " +
+                        if (appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE) {
+                            "Apple's public basemap traffic covers surrounding roads when the route has no measured segments. "
+                        } else "",
+                    fontSize = KType.caption2, color = secondaryText,
+                )
+                Text(
+                    "A plain blue route means no measured traffic data, not confirmed free flow.",
+                    fontSize = KType.caption2, color = secondaryText,
+                )
+            }
             DataLayerRow("Speed cameras", when {
                 !s.speedCameras -> "Off"
                 zoom != null && zoom < 12 -> "Zoom in"

@@ -1973,8 +1973,9 @@ class KiteMap(private val model: AppModel) {
         else if (d != null) { main = d.route; alts = d.current.filter { it.id != main?.id } }
         val lineTrip = if (n == null) model.transitLine?.shownTrip else null
         val trip = if (n == null) d?.pickedTrip ?: lineTrip else null
+        val trafficKey = main?.let { RouteTraffic.paintKey(it, from, model.settings.traffic) } ?: "none"
         val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
-            (n?.nextManeuver?.alongMeters ?: "") + (main?.trafficSpans?.size ?: 0) +
+            (n?.nextManeuver?.alongMeters ?: "") + trafficKey +
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
             (if (n?.alternativesOpen == true) n.alternativeCandidates.joinToString("|") { it.signature } else "") +
             "c${main?.colorHex ?: 0L}"
@@ -1991,6 +1992,9 @@ class KiteMap(private val model: AppModel) {
             lineWidth(routeWidth(activeBase)),
         )
         style.getLayer("vela-route-done")?.setProperties(lineWidth(routeWidth(activeBase)))
+        // Full-width measured traffic must occupy exactly the same core as the blue route; the
+        // existing wide edge remains its casing.
+        for (level in 1..3) style.getLayer("vela-route-traffic-$level")?.setProperties(lineWidth(routeWidth(activeBase)))
         // The active route keeps a subtle contrast edge; while choosing, the picked route is stronger.
         style.getLayer("vela-route-edge")?.setProperties(
             lineOpacity(if (n == null && alts.isNotEmpty()) 0.9f else 0.5f),
@@ -2027,11 +2031,12 @@ class KiteMap(private val model: AppModel) {
         setShape(style, "vela-route", if (ahead.size >= 2) listOf(polyline(ahead)) else emptyList())
         val driven = if (n != null && from > 1) Geo.slice(r.polyline, 0.0, from, cum) else emptyList()
         setShape(style, "vela-route-done", if (driven.size >= 2) listOf(polyline(driven)) else emptyList())
-        setShape(style, "vela-route-traffic", r.trafficSpans.mapNotNull { s ->
-            val a = max(s.startMeters, from); val b = min(s.startMeters + s.lengthMeters, total)
-            if (b <= a) return@mapNotNull null
-            val piece = Geo.slice(r.polyline, a, b, cum)
-            if (piece.size >= 2) polyline(piece, mapOf("level" to min(s.level, 3))) else null
+        val traffic = if (model.settings.traffic && r.mode == TravelMode.DRIVE && r.colorHex == null) {
+            RouteTraffic.intervals(r, from)
+        } else emptyList()
+        setShape(style, "vela-route-traffic", traffic.mapNotNull { interval ->
+            val piece = Geo.slice(r.polyline, interval.startMeters, interval.endMeters, cum)
+            if (piece.size >= 2) polyline(piece, mapOf("level" to interval.level)) else null
         })
         // Turn arrow: 50 m of road before the next turn and 40 m into the new road.
         val m = n?.nextManeuver
