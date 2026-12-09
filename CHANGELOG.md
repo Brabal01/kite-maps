@@ -3,20 +3,21 @@
 Every version of Kite Maps, newest first. The small number goes up for fixes and polish, and
 the middle number for big milestones.
 
-## Aurora field QA — Stages A–G (unreleased)
+## Aurora navigation/transit follow-up — Stages A–H.2 (unreleased)
 
-Field-test fixes from the Aurora transit/GPS/navigation review, verified locally at **50 suites / 509 JVM tests**:
+Follow-up fixes from the Aurora field review, verified locally at **54 suites / 599 JVM tests**. Current code HEAD: **`76fe95b`**; 12 commits ahead of remote, not yet pushed.
 
-- **Live transit:** rejected 422 cells no longer discard working live-vehicle coverage; stale/empty/error states stay distinct; Oběhy and Transitous boards pair only on exact trip/stop identity.
-- **GPS and guidance:** freshness/provenance labels are honest; route progress, reroute recovery, arrival and camera intent stay protected from late/stale answers.
-- **Transit detail:** explicit line opt-in, earlier stops, provider colours, clean trip sheets and exact-trip stop markers.
-- **Route rendering:** native MapKit/MapLibre route casings, walking-leg geometry and consistent journey timing.
-- **Road context:** directional STOP signs, mapped pedestrian/railway crossings, and speed-limit previews for both increases and decreases.
-- **Alternatives:** an explicit **Alternative routes** action snapshots the tap position, requests via all pending stops, shows distinct overlays and ETA deltas, and adopts only on selection.
-- **Layout and language:** Photo 6 preview labels no longer collide, instructions wrap, bottom controls clear the sheet, dense map renders coalesce, and **English is the default UI language even on a Czech phone**; Czech remains available in Settings.
-- **Ops:** device-only single-slice `ios-arm64` Fast IPA workflow retained (`macos-26-intel`, 360-minute timeout, XcodeGen Release, ad-hoc verification, artifact upload).
+- **Transit coverage:** Olomouc → Brno → Vienna → Olomouc cross-city lines load through an LRU window cache with per-window backoff; Auto departure dedupe, regional bus-terminal hubs and coach map discovery are preserved.
+- **Live transit:** 15 s foreground tick / 25 s cell revalidation / 45 s provider freshness gives roughly one real Oběhy refresh per stationary cell every 30 s. Revalidation never ages a provider position early; stale positions never become live. Native SF Symbols and the `.publicTransport` POI filter reduce work; tram/bus simplification runs off the main thread.
+- **Waze:** faster polling is **blocked** because the existing live-map/RT paths are not a documented partner feed. The official Partner Hub feed is 2-minute, per-polygon and access-gated. Existing 90 s guided / 120 s same-area / 60 s failure windows remain; a scheduler/coalescing/Retry-After/foreground/setting contract is test-covered.
+- **Route traffic:** measured spans now replace the full blue core across their interval in both Apple Maps and MapLibre, with continuous blue/traffic/gray joins, traveled clipping, Traffic-off clearing and severity/freshness-only repaint. Apple’s public basemap traffic is a clarity-preserving guidance fallback only when the accepted route has no measured spans (Valhalla/Apple Directions); plain blue is not presented as free flow.
+- **Directed flow:** pure matching by source geometry, direction, spatial coverage, confidence and age rejects opposite carriageways, frontage roads and off-route ramps. No new provider was activated; an authorized flow feed/credentials remain the prerequisite for Valhalla route colours.
+- **Lane guidance:** real Valhalla lane arrays now parse correctly when `valid` is omitted, and the ordered arrow strip is no longer coupled to a recommendation. straight-through and dedicated turns show ≥2 provider arrows; only provider-active lanes (or an explicit valid split) are highlighted and receive localized “Use … lane(s)”. Apple steps and textual hints never invent lanes.
+- **HUD:** the upcoming-limit tile is now 56 dp wide with a 36 dp sign and tighter padding above the unchanged 66 dp current limit and speed readout. It remains centered, animated, metric/US-aware and accessible.
+- **Driving/layout:** stopped follow, live panel anchoring, atomic traveled-overlay swap, 6.7 pt route width, one-tap collapsed alternatives, Photo 4 panel alignment and semantic category pins remain.
+- **Ops:** device-only single-slice `ios-arm64` Fast IPA workflow retained (`macos-26-intel`, 360-minute timeout, XcodeGen Release, ad-hoc verification, `Aurora-Kite-iOS-Fast` upload).
 
-**Verified locally:** JVM tests (509), iOS simulator Kotlin compile, Swift parse, Bash/YAML syntax, `git diff --check`, dense unchanged-overlay proof (2,000 lines × 200 frames → 0 mutations, 566 ms). **Pending:** Xcode/MapKit runtime, physical iPhone 14 frame times, install and photographed device scenarios.
+**Verified locally:** 599 JVM tests, iOS simulator Kotlin compile, Swift `-parse`, Bash/YAML syntax, `git diff --check`, recorded Oběhy/Valhalla/Waze provider probes. **Pending:** Xcode CI for the final push, physical iPhone 14 frame times, install and the full device checklist (Olomouc Pavlovická/Aut. nádraží, Fotka 1/2/3/4, stopped-video jitter, Hodolanská/17. listopadu, cross-city lines, Branka u Opavy preview→Start traffic, Valhalla lanes in Czechia/abroad, compact speed tile, Oběhy ~30 s refresh, Waze blocked status).
 
 ## 0.8.2 (iPhone and Android)
 

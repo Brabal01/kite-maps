@@ -1,180 +1,128 @@
 # Aurora Kite iOS — navigation and transit report
 
 Branch: `feature/aurora-ios`
-Final code tree before the Stage H docs commit: **`aad6e91`** (`Stage G: Photo 6 clearances, coalesced map renders and English default`)
-Stage H: final local verification, documentation and pre-push audit for the single Fast IPA workflow.
+Current code HEAD: **`76fe95b`** (`Checkpoint H.2 visible maneuver lane strip and compact 56dp NextLimitTile`)
+Remote baseline: **`997ab7c`**; **12 commits ahead**, un-pushed. Stage I updates these status documents and runs final local checks; it does not commit or push.
 
-Post-Stage-H MHD follow-up: **`b771e10`**, **`6fb9643`**. Device-only Fast IPA prep: **`6d053ea`** plus the local Stage B commit (pre-push).
+This report separates **implemented**, **verified locally or against recorded provider evidence**, **Xcode CI (pending push)**, and **pending physical iPhone 14**. It does not claim a device result that was not run.
 
-This report separates **implemented**, **verified locally or against a live source**, and **pending on Swift/Xcode / physical iPhone 14**. It does not claim a device result that was not run.
-
-## Current field-QA cycle (Stages A–G)
-
-Origin baseline: **`f0097098811ce59637732ca927681db08c9128a4`**. All cycle commits are on `feature/aurora-ios` and remain un-pushed at Checkpoint H.
+## Current follow-up cycle
 
 | Stage | Commit | Navigation / transit outcome |
 |---|---|---|
-| **A** | `9326f97` | Live-vehicle grids isolate rejected 422 cells; one bad cell cannot erase working coverage. |
-| **B** | `57a7057` | GPS freshness/provenance is honest in browse and guidance; cached fixes are not “live”. |
-| **C** | `c7bdc5f` | Explicit MHD lines, earlier stops, clean trip detail, provider colours and Auto board merge. |
-| **D** | `76504a0` | Native route casings, walking-leg geometry, timing and route-fidelity audit. |
-| **E** | `fe4de00` | Directional STOP signs, walking/level crossings and increase/decrease speed-limit previews. |
-| **F** | `b74a85b` | Explicit in-navigation alternatives: tap-time origin, all pending stops, provider/preferences, stale gating and `Navigator.adopt`. |
-| **G** | `aad6e91` | Photo 6 preview/label/clearance fixes, coalesced MapLibre/Apple map renders, English default with explicit Czech choice. |
-| **H** | this docs/CI commit | Final docs and verification; push remains pending mentor audit. |
-
-Pre-stage device work in the range: `b771e10`, `6fb9643` (MHD polling/Czech board pairing), `6d053ea` (device-only shared framework), `d319ac2` (Fast IPA device verification).
-
-### Current verification evidence
-
-- Core JVM: **50 suites, 509 tests, 0 failures, 0 errors, 0 skipped**.
-- iOS simulator Kotlin compile and Swift syntax parse: **passed** (Xcode runtime not available on this Windows host).
-- Dense overlay proof: **2,000 lines × 200 unchanged frames → 0 mutations, 566 ms**.
-- Last recorded live Oběhy probe: **2026-12-08 22:49:22 Europe/Prague**, Prague **473 raw / 283 fresh**, Olomouc **29 raw / 26 fresh**; provider evidence only, not device rendering.
-- Fast workflow remains device-only: `macos-26-intel`, `timeout-minutes: 360`, `.github/ios/shared-app.sh device`, single `ios-arm64` Release XCFramework, XcodeGen Release arm64, ad-hoc deep strict signing and IPA integrity checks.
-
-## Earlier stage ledger (pre-field-QA)
-
-| Stage | Commit(s) | Navigation / transit outcome |
-|---|---|---|
-| **A** | `fdc7bc1`, `e5ed2b3` | Removed the MapKit swipe crash path; per-level `.aboveLabels` membership checks, detach-before-insert and `MapOverlayPlanner`. |
-| **B** | `cb448c2` | Navigation POI tap and long-press **Add stop**; unified `GpsStatusRules` removes Photo 7 dual banners; `LaneGuidance` keeps straight-ahead lanes. |
-| **C** | `f7aa28e` | Apple `systemBlue` light/dark token; shared `RouteLineScale` curve and zoom coalescing; `MKDirections` provider with `RouteGeometry`; symmetric From/To, map picker and swap revisions. |
-| **B.1** | `d6c6875`, `bbb125e` | `CameraIntentGate`; `RouteTracker` outlier guard; `PuckMotion` braking damping and late off-route stop; `RouteEstimation` turn-boundary cap; `DrivingLayout` HUD priority. |
-| **D** | `d23c0a9`, `a8722e9` | Route-bound railway crossings only during active navigation; saltire parity removes the Photo 1 walking figure; startup Favorites sheet removed; live-height progressive sheets. |
-| **B.1.6 (+ B.1.2)** | `0e2dfdf` | WALK/MHD pedestrian thresholds in `NavMotion`; unresolved-deviation `ReroutePolicy`; separate DRIVE and WALK replay tests. |
-| **E** | `d65f138`, `ecfa5ee` | Aurora Layers sheet, expandable MHD Lines/Live/Stops cards, all-off default mode filter. Photo 2 `TIMETABLE`/`NONE` chords are rejected, urban shapes split at 500 m and per-part overlay keys are stable. |
-| **F** | `7e90d6f` | Aurora Settings across all subpages; shared `FeatureRole`/`FeatureIcons` parity with Layers; 50-key preference contract. |
-| **B.2** | `b96c65a` | B.2.1 outlier cannot arrive/move watchdog/speed; B.2.2 `RerouteToken` protects `addStop`/`stops`; B.2.3 `ReturnToRoutePolicy` ends WALK 20–39 m cooldown spam. JVM timing: 0 ms dispatch and 1 ms handoff around a 140 ms fake provider. Apple step polylines and Czech maneuvers; `enforceOverlayOrder` fast path. |
-| **G** | `df2376e` | Oběhy live vehicle pipeline audit and live Prague/Olomouc probe; Automatic Oběhy/Transitous capability split; exact pairing; scheduled FlixBus can never become a live marker. |
-| **H** | this docs commit | Final docs, local suite and push for the one Fast IPA build. Workflow unchanged: `macos-26-intel`, `timeout-minutes: 360`. |
-| **MHD follow-up** | `b771e10`, `6fb9643` | Stationary live-vehicle polling now fetches expired aligned cells; layer-off and slow responses cannot repopulate or overlap. Oběhy↔Transitous map-stop boards pair by exact identity or tight Czech-normalized name/distance/mode matching, and `/journeys/enrich` resolves MOTIS trips to exact `jdf:trip` ids before merge. **Historical checkpoint: 50 suites / 448 JVM tests; final Stage G/H count: 509.** |
-| **Device-only Fast IPA** | `6d053ea`, this Stage B commit | `shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` into a single-slice `KiteShared.xcframework`; Fast IPA verifies the `ios-arm64` slice and widget `.appex` before packaging. |
-
-## Final local verification
-
-| Check | Result |
-|---|---|
-| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **50 suites, 509 tests, 0 failures, 0 errors, 0 skipped** |
-| Dense unchanged-overlay proof (core JVM) | **2,000 lines × 200 frames → 0 mutations, 566 ms** |
-| `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64` | **BUILD SUCCESSFUL** |
-| `swiftc -parse App/Sources/AppleMapHost.swift App/Sources/AppleDirectionsHost.swift App/Sources/KiteApp.swift` | **swift parse OK** (syntax only) |
-| `bash -n .github/ios/shared-app.sh` | **OK** (Git Bash 5.3.15) |
-| `.github/workflows/fast-ipa.yml` YAML parse | **OK** |
-| `git diff --check` | **clean** (only Git LF/CRLF notices) |
-| Xcode Release / MapKit runtime / iPhone 14 | pending |
-| Android build | not run; iOS target |
-| Fast IPA | triggered by the final push; no duplicate manual dispatch |
+| **A** | `7bb8683` | Auto departure dedupe, regional bus-terminal hubs and coach map discovery. |
+| **J1** | `e202f67` | Stable stopped follow, live panel anchor and MapKit projection calibration. |
+| **J2+F** | `bdc1b7f` | Atomic traveled-overlay swap, progress hold, 6.7 pt navigation core, Hodolanská/17. listopadu audit. |
+| **J3+E** | `79ea97a` | Active-guidance-only signals/STOP/crossings, same-direction 17. listopadu light, evidence-based “Use lane”. |
+| **B** | `edfe010` | Tram rendering, off-main 9 m simplification (−88.1% bus points), background transit without casing; Apple fast path untouched. |
+| **C** | `2d3e0bb` | Cached live-vehicle/stop SF Symbols, native `.publicTransport` POI filter, dotted planned walks. |
+| **B.3** | `13b9907` | Olomouc → Brno → Vienna → Olomouc cross-city line loading, LRU window cache, per-window backoff. |
+| **D** | `a417e2d` | One-tap collapsed driving alternatives and full bottom-cover measurement. |
+| **G** | `3e96342` | Photo 4 collapsed trip-panel alignment and semantic category POI markers. |
+| **H** | `866b384` | Oběhy 15 s tick / 25 s revalidation / 45 s provider freshness; Waze polling blocked with a tested scheduler policy. |
+| **H.1** | `d1feabe` | Full-width route-traffic intervals, directed-flow matcher (Czech + cross-border), native Apple traffic fallback. |
+| **H.2** | `76fe95b` | Valhalla lane strip (omitted `valid`, decoupled from advice) and compact 56 dp upcoming speed tile. |
 
 ## Navigation behaviour
 
 ### Route and camera
 
-- One shared route geometry pipeline for Apple Maps and MapLibre; Apple `MKDirections` remains an explicit provider, never silently mixed with Valhalla/OSRM steps.
-- `RouteLineScale` keeps the same blue curve across zoom levels; the Apple light/dark token is `systemBlue`-based.
-- From/To editing is symmetric, supports map picking, and uses a swap revision so a late answer cannot overwrite a newer swap.
-- Whole-route fitting includes waypoints and all MHD legs, measured insets and generation-keyed cancellation.
+- One shared route geometry pipeline for Apple Maps and MapLibre; Apple `MKDirections`, Valhalla and OSRM remain explicit providers and are never mixed silently.
+- `RouteLineScale` keeps one core width curve; preview and guidance now share the 6.7 pt core instead of a preview width step.
+- Whole-route fitting includes waypoints and MHD legs, measured insets and generation-keyed cancellation.
+- J1 keeps the stopped puck stable, the camera anchored to the live panel edge, and MapKit pitch projection calibrated without moving the accepted route.
+- J2 keeps the traveled gray slice and untraveled blue ahead atomic: one progress anchor feeds both slices, with a stable hold against GPS jitter and route-revision rebasing.
 
-### GPS and movement
+### Traffic colours
 
-- `GpsStatusRules` is the single source for status banners; Photo 7's duplicate banners cannot recur.
-- `RouteTracker` rejects a single implausible route jump; B.2.1 now stops that outlier before it can move the watchdog, speed/braking state, stopped timer, arrival or reroute state.
-- Estimated positions while GPS is lost may move/speak the arrow but cannot confirm arrival or a route deviation.
-- `PuckMotion` braking damping and late off-route stop preserve the B.1 braking-stop behaviour; `RouteEstimation` clamps at a turn boundary.
-- `CameraIntentGate` preserves the user's last manual camera intent across late fits and route changes.
+- `RouteTraffic` in core is the single deterministic slicer: overlap resolves by highest severity, adjacent equal severities merge, and traffic is clipped to the untraveled part.
+- Confirmed measured spans replace the full active core in both renderers; the existing wide casing remains coherent underneath. Blue remains where no measured span applies; gray remains for the traveled part.
+- Traffic OFF clears route spans and Apple basemap traffic in both preview and guidance.
+- Severity-only/freshness-only refreshes change the MapLibre rebuild key and Apple interval revision even when span count and bounds stay the same.
+- Valhalla/Apple Directions have no measured per-segment route data. During guidance with Traffic ON, public Apple MapKit surrounding-road traffic is the fallback; MapLibre stays blue. Ordinary blue is explicitly not presented as proof of free flow (Layers scope note).
+- Directed-flow matching is pure and test-covered: source geometry, endpoint coverage, median offset, heading, confidence and observation age. Opposite carriageways, frontage roads, off-route ramps, stale and low-confidence data are rejected. No production flow adapter is active because no authorized feed/credential is configured.
 
-### Rerouting
+### Lanes and speed-limit HUD
 
-- `ReroutePolicy` throttles only the same unresolved deviation; a confirmed return or adopted route resolves it.
-- B.2.2 captures request number, route generation and stops snapshot. A late response cannot overwrite a newer `addStop`, faster route or ended navigation, and cannot clear a newer in-flight request.
-- B.2.3 `ReturnToRoutePolicy` never uses the car's 40 m join threshold for walking; WALK 20–39 m off-route samples after a failed provider keep the cooldown, while a confirmed return permits a new departure immediately.
-- The JVM callback seam measured: off-route confirmation from three 1 Hz samples, **0 ms confirmation→dispatch**, **140 ms fake-provider latency**, **1 ms response→handoff**.
+- A compact ordered `LaneStrip` appears below the active maneuver whenever ≥2 reliable provider arrows exist; advice is optional.
+- Valhalla `lanes` are parsed in physical left-to-right order. The old parser treated an omitted `valid` flag as false, dropping most real unranked lanes; it now treats direction-bearing lanes as usable and preserves explicit `valid`/`active` masks.
+- Only provider-active lanes (or an explicit valid/invalid split when no active lane exists) are highlighted. All-valid unranked lanes show honest arrows with no “Use … lane(s)” claim.
+- Synthetic merge geometry, textual lane hints and Apple `MKRoute.Step` provide no lane strip.
+- `NextLimitTile` above the current 66 dp sign is now 56 dp wide with a 36 dp sign base, 4/3 dp padding, tighter spacing and compact secondary text. The current `SpeedLimitSign(limitKmh, 66.dp)` and speed readout are unchanged. Metric/US rectangular signs, increase/decrease boundary updates, animation and VoiceOver remain.
 
-### Railway crossings and sheets
+### Signals and crossings
 
-- Railway crossings are route-bound and shown only during active navigation; they disappear after passing or rerouting.
-- The crossing saltire is shared between renderers and does not reuse the Photo 1 walking figure.
-- Startup Favorites/recents sheet is removed; saved places remain in the Saved tab.
-- Progressive sheets follow live height, reveal content during drags, clip correctly and preserve safe-area/tab-bar layout.
+- Signals are navigation-relevant only during active guidance; ordinary browsing keeps the broader viewport set.
+- STOP signs, pedestrian crossings, level crossings and railway signals keep distinct provider-backed symbols.
+- The 17. listopadu same-direction light uses route bearing/side evidence and never becomes a generic viewport signal.
+- “Use lane” copy is emitted only from a real maneuver lane recommendation.
 
 ## Transit behaviour
 
-- Three independent active layers: **Lines**, **Stops**, **Live vehicles**; Layers has one expandable MHD row with independent cards.
-- Mode filter defaults all-off; Tram/Bus/Trolleybus/Metro/Train/Coach/Ferry chips are additive and reversible. Empty filter means no restriction.
-- Lines and stops follow the filter. When Lines is on with a filter and Stops is off, city zoom shows stops belonging to the selected lines without flipping the Stops switch.
-- Photo 2: `TIMETABLE`/`NONE` shapes are never drawn as straight stop chords; `ROUTED` urban geometry splits at 500 m, long-distance at 1.5 km, and Apple/MapLibre use stable per-part keys.
-- Automatic source: inside Czechia Oběhy supplies stops, boards, exact-trip enrichment and live positions; Transitous remains the A→B planner and the source for services absent from Oběhy. Outside Czechia Transitous is used. Manual choices remain manual.
-- Exact itinerary enrichment matches only `trip_id`; line names are never an identity. Boards merge exact provider/service/trip rows, retain unpaired FlixBus rows, and sort parallel/midnight departures.
-- A stationary map still refetches live positions after the 45 s cell TTL. Turning the layer off cancels the timer and in-flight request; late or slow answers cannot repopulate the layer or overlap a newer cycle.
-- Map-tapped stops in Automatic mode supplement the board only after reliable provider pairing: exact stop/parent/code first, otherwise a unique normalized name at ≤35 m with compatible modes. Czech municipality prefixes/abbreviations are normalized, and ambiguous candidates never merge.
-- Transitous supplement trips are resolved through `/journeys/enrich` to exact `(jdf:trip, serviceDate)` identities before merge; unresolved rows such as FlixBus stay separate.
-- A live marker requires a verified fresh position. Scheduled/timetable services, including FlixBus, never produce a marker. Vehicle detail exposes line, headsign, source and position age.
-- Distinct states: off, no Transitous live feed, outside Oběhy coverage, empty viewport, stale-only, HTTP 422/429/error. Cached valid rows survive one source/request failure.
+- Oběhy remains the primary live vehicle/stop source inside Czechia; Transitous stays the A→B planner and the source for absent services. Outside Czechia, Transitous is used. Manual choices remain manual.
+- B.3 loads cross-city lines across successive viewports (Olomouc → Brno → Vienna → Olomouc) with an LRU window cache and per-window backoff; panning back reuses valid windows.
+- C caches native SF Symbols for transit vehicles/stops/icons, uses `.publicTransport` filtering on Apple POIs and keeps planned walk legs dotted.
+- Live vehicle snapshots require a verified fresh position; stale rows remain status-only; scheduled services including FlixBus never become live markers.
+- Distinct states remain: off, no Transitous live feed, outside Oběhy coverage, empty viewport, stale-only, 422/429/error. A failed cell does not discard working cells; 429 pauses the layer; late answers cannot repopulate after layer-off or route change.
+- Oběhy stationary refresh is now 15 s check / 25 s cell revalidation / 45 s provider freshness, producing roughly one real refresh per 30 s. Revalidating a cell never refreshes an old provider position; `positionAt`/`lastSeen` observation age remains authoritative.
+- Waze reports keep their existing 90 s guided / 120 s same-area / 5 s different-area / 60 s failure windows. The documented Partner Hub GeoRSS feed is 2-minute cadence and requires partner polygon access; with no such access, faster polling is blocked by policy, not silently enabled.
 
-## Live source evidence
+## Recorded provider evidence
 
-**Recorded 2026-12-08 22:49:22 Europe/Prague (21:49:22 UTC), services running.** Provider data only; not proof of iPhone rendering.
-
-| Pipeline / cell | Prague `14.25,50,14.5,50.25` | Olomouc `17.25,49.5,17.5,49.75` |
-|---|---:|---:|
-| HTTP / raw API | 200 / 473 | 200 / 29 |
-| Valid id + coords + timestamp | 473 | 29 |
-| Unique cache rows | 473 | 29 |
-| Viewport + transit type | 473 | 29 |
-| Fresh ≤45 s | 283 | 26 |
-| Stale 45 s–5 min | 159 | 3 |
-| Expired >5 min, dropped | 31 | 0 |
-| Fresh annotation pins | 283 | 26 |
-
-Modes seen: Prague tram, bus, trolleybus, metro, rail; Olomouc bus, tram, rail. States included `running`, `positioning` and `layover`. The earlier 22:35 probe had 501/29 rows; live counts naturally move. An empty late-night answer is a valid empty state, not evidence of missing coverage. Transitous has no public live-vehicle feed (404), so no timetable is relabelled live.
+- **Oběhy:** an aligned Brno cell (`16.5,49,16.75,49.25`) returned HTTP 200 from `/api/v1/vehicles`. Headers: `cache-control: no-cache`, `cdn-cache-control: max-age=5`; no `Retry-After`. The public OpenAPI documents only 200 for `/vehicles` and no rate-limit/cache contract.
+- **Valhalla:** public FOSSGIS `/route` with `turn_lanes: true` returned lane arrays in Prague (7 maneuvers, 4 with lanes), Munich (11/4) and Vienna (15/10). Typical fields: `"directions": 2/64/66`, optional `"active": 64`, rare `"valid": 64`; unranked lanes normally omit `valid`.
+- **Waze:** official partner data feed is documented as updated every 2 minutes and is issued per partner polygon through the Partner Hub. No Kite partner feed/key is configured.
+- These are provider/API probes, not iPhone rendering evidence.
 
 ## Apple Maps / MapLibre parity
 
 | Area | Apple Maps | MapLibre |
 |---|---|---|
-| Overlay order | `MapOverlayPlanner` + per-level `.aboveLabels` checks + detach-before-insert; fast path skips unchanged dense MHD order | Existing style source/layer order |
-| Route line | `systemBlue` light/dark, shared `RouteLineScale` | Same width curve and colour tokens |
+| Overlay order | `MapOverlayPlanner` + `.aboveLabels` membership + detach-before-insert; unchanged dense fast path | Existing style source/layer order |
+| Route/traffic | Shared `RouteLineScale`, full-width `traffic-*` overlays above active core; native fallback only when no measured spans | Same width curve and slicer; traffic layers above route, wide edge casing |
 | Transit | Shared snapshot overlays/annotations, stable ids | Existing transit layers |
-| Live vehicles | Shared fresh-only `transitVehicleItems`, annotation hit test, source/age detail | Same store/filter/pins |
+| Live vehicles | Shared fresh-only items, annotation hit test, source/age detail | Same store/filter/pins |
 | Panels/search | Shared Compose UI and measured map | Same Compose UI and MapLibre viewport |
 
-## Verified locally vs. pending
+## Verified locally vs pending
 
-**Verified locally:** all Kotlin core tests (50 suites / 509 tests), dense overlay proof (2,000 lines × 200 unchanged frames → 0 mutations, 566 ms), shared iOS Kotlin compile, Swift syntax parse, `bash -n .github/ios/shared-app.sh`, workflow YAML parse, `git diff --check`, device-only Gradle dry-runs, live Oběhy HTTP responses, workflow timeout/runner inspection, B.2 JVM timing seam.
+**Verified locally (Windows host):**
 
-**Pending Xcode / physical iPhone 14:**
+- 54 suites / 599 core JVM tests, 0 failures.
+- `:shared:compileKotlinIosSimulatorArm64` BUILD SUCCESSFUL.
+- `swiftc -parse` exit 0 (syntax only).
+- `bash -n .github/ios/shared-app.sh`, YAML parse of `fast-ipa.yml`, `git diff --check` clean (LF/CRLF notices only).
+- Device-only Gradle/framework command inspection: single `ios-arm64` Release slice.
+- Recorded Oběhy/Valhalla/Waze provider probes above.
 
-- LiveContainer swipe crash test.
-- Three-zoom Apple blue route width/reference.
-- 60 Hz braking-stop and DRIVE/WALK + MHD pedestrian leg on device.
-- Photo 1/2/7 visual checks.
-- Progressive sheet drags, large text, rotation, VoiceOver.
-- Light/dark Settings screenshots for main, Map and Public transport.
-- Live Oběhy vehicle pins, stale/empty/error/out-of-coverage states, tap detail.
-- Apple step geometry/Czech maneuvers and dense-MHD `enforceOverlayOrder` performance.
-- Directional STOP/pedestrian/level crossings and speed-limit change previews on both renderers.
-- Manual alternatives panel, distinct overlays and explicit adoption.
-- Photo 6 wrap/clearance, English-default-on-Czech-system and explicit Czech selection.
-- Physical frame-time/dropped-frame and request-count capture over a dense viewport.
-- Final Fast IPA artifact SHA and installation.
+**Verified by Xcode CI:** pending the single final push. No CI artifact or Xcode Release run exists yet for `76fe95b`.
+
+**Pending physical iPhone 14:**
+
+- Install final `Aurora-Kite-iOS-Fast.ipa`; match `DEVICE-TEST-BUILD.txt` SHA to the pushed commit/run.
+- Olomouc **Pavlovická** and **Autobusové nádraží**: stops, boards, live vehicles, source/age, stale/empty/error/outside-coverage.
+- Reproduce **Fotka 1/2/3/4** at the same locations/zoom and inspect route/transit/HUD/panel alignment.
+- Video the stopped vehicle/puck for jitter, camera wobble, progress hold and atomic gray/blue seam.
+- **Hodolanská / 17. listopadu**: same-direction light, STOP/crossing layers and lane cards in real guidance.
+- **Olomouc → Brno → Vienna → Olomouc** cross-city transit lines: cache/backoff, no stale/duplicate lines, both renderers.
+- **Branka u Opavy** Valhalla preview → Start with Traffic ON: native Apple preview traffic, native guidance fallback, no fabricated route spans, Traffic OFF clears all.
+- A measured Google route: full-width intervals, exact seams, severity refresh, reroute clearing, alternatives distinguishable.
+- Valhalla lane arrows in Czechia and abroad: straight-through past turn-only lanes, dedicated turns, unranked arrows, active recommendation, EN/CZ copy, passed/reroute clearing, Apple step with no strip; reverse direction and both left-/right-hand traffic.
+- Compact **56 dp** `NextLimitTile` vs **66 dp** current sign for `50→90 in 500 m`, `90→50`, `130` and US rectangular mph; large text, light/dark, VoiceOver, no clipping/overlap.
+- Oběhy ~30 s real refresh over three or more timestamps; stale positions never live.
+- Waze blocked status: no partner feed configured, no shortened polling.
+- Apple/MapLibre, standard/satellite, dark/light, Dynamic Type, safe areas, VoiceOver, iPad/landscape where supported.
+- Physical frame-time/dropped-frame and request-count capture.
 
 ## Fast IPA workflow
 
-`.github/workflows/fast-ipa.yml` now builds the shared framework device-only:
+`.github/workflows/fast-ipa.yml` is intact:
 
-- runner **`macos-26-intel`** and **`timeout-minutes: 360`** unchanged;
-- shared step `.github/ios/shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` and creates a single-slice `KiteShared.xcframework`;
-- a `plistlib` check asserts one `ios-arm64` device slice (no simulator variant) and an existing framework before XcodeGen;
-- core tests, unsigned iOS arm64 Release, widget `.appex` embedding check, ad-hoc signing, IPA integrity and `Aurora-Kite-iOS-Fast` upload remain.
+- runner **`macos-26-intel`**, **`timeout-minutes: 360`**;
+- `.github/ios/shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` and creates the single-slice `KiteShared.xcframework`;
+- a `plistlib` check asserts one `ios-arm64` device slice, no simulator variant, and the framework binary;
+- core JVM tests, XcodeGen, unsigned iOS arm64 Release, widget `.appex` check, ad-hoc deep strict signing, IPA integrity, `DEVICE-TEST-BUILD.txt` and `Aurora-Kite-iOS-Fast` upload remain.
 
-Pushing `feature/aurora-ios` starts the single `Aurora Kite iOS Fast IPA` run for the final SHA. No Android workflow, Full Verification or merge is requested.
+The generated `DEVICE-TEST-BUILD.txt` still says “509 incl. Stages A–G” from the previous cycle. The workflow was not modified in Stage I; the authoritative local suite is 599 tests.
 
-## iPhone 14 manual checklist
-
-1. Install the final Fast IPA; verify `DEVICE-TEST-BUILD.txt` against the pushed SHA.
-2. A: LiveContainer swipe, configuration switch and dense transit overlays.
-3. C: three route zooms, light/dark blue route, From/To picker and swap.
-4. B.1/B.1.6/B.2: DRIVE braking stop, WALK/MHD walk leg, outlier then genuine arrival, add-stop reroute race, WALK cooldown.
-5. Photos 1/2/7: saltire, no spiderweb, one GPS banner.
-6. D/F: progressive sheets and all Settings subpages in light/dark, large text and VoiceOver.
-7. G: Prague/Olomouc live pins, source/age detail, stale/empty/error/outside-coverage states.
+Push `feature/aurora-ios` once for the exact final SHA. No Android workflow, Full Verification or merge is requested.
