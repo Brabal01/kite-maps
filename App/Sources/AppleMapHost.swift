@@ -1479,10 +1479,57 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     private func makeSignalImage(kind: String) -> UIImage {
         switch kind {
+        case "signal-stop": return makeStopSignImage()
+        case "signal-pedestrian": return makePedestrianCrossingImage()
         case "signal-level-crossing": return makeLevelCrossingImage()
         case "signal-railway-crossing": return makeRailwayCrossingImage()
         case "signal-railway": return makeRailwaySignalImage()
         default: return makeTrafficSignalImage()
+        }
+    }
+
+    /** A mapped STOP sign: red octagon and white STOP text, not a live signal state. */
+    private func makeStopSignImage() -> UIImage {
+        let size = CGSize(width: 30, height: 30)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let path = UIBezierPath()
+            let cx: CGFloat = 15, cy: CGFloat = 15, r: CGFloat = 13
+            for i in 0..<8 {
+                let angle = CGFloat.pi / 8 + CGFloat(i) * CGFloat.pi / 4
+                let p = CGPoint(x: cx + r * cos(angle), y: cy + r * sin(angle))
+                if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            }
+            path.close()
+            UIColor(red: 0.73, green: 0.11, blue: 0.11, alpha: 1.0).setFill()
+            path.fill()
+            UIColor.white.setStroke()
+            path.lineWidth = 1.8
+            path.stroke()
+            let text = "STOP" as NSString
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 7.6, weight: .heavy),
+                .foregroundColor: UIColor.white,
+            ]
+            let textSize = text.size(withAttributes: attributes)
+            text.draw(at: CGPoint(x: (30 - textSize.width) / 2, y: (30 - textSize.height) / 2), withAttributes: attributes)
+        }
+    }
+
+    /** A mapped pedestrian crossing, distinct from a railway crossing and a traffic light. */
+    private func makePedestrianCrossingImage() -> UIImage {
+        let size = CGSize(width: 26, height: 26)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let bg = UIBezierPath(roundedRect: CGRect(x: 1, y: 1, width: 24, height: 24), cornerRadius: 7)
+            UIColor.white.setFill()
+            bg.fill()
+            UIColor(red: 0.06, green: 0.46, blue: 0.43, alpha: 1.0).setStroke()
+            bg.lineWidth = 2
+            bg.stroke()
+            let config = UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)
+            if let glyph = UIImage(systemName: "figure.walk", withConfiguration: config)?
+                .withTintColor(UIColor(red: 0.06, green: 0.46, blue: 0.43, alpha: 1.0), renderingMode: .alwaysOriginal) {
+                glyph.draw(in: CGRect(x: 6.5, y: 6.5, width: 13, height: 13))
+            }
         }
     }
 

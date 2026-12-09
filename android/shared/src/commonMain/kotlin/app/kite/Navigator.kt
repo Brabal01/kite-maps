@@ -328,6 +328,21 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             return if (meters > 15) LimitDrop(kmh, meters) else null
         }
 
+    /**
+     * The next confirmed limit change in either direction. The current sign stays primary; this
+     * only supplies the smaller preview above it, so an increase is as useful as a drop.
+     */
+    val limitChangeAhead: LimitDrop?
+        get() {
+            demoLimitDrop?.let { return it }
+            val p = progress ?: return null
+            if (route.mode != TravelMode.DRIVE || arrived || p.offRoute) return null
+            val next = route.nextLimitChange(p.alongMeters, NavZoom.limitHeadsUp(speedMps)) ?: return null
+            val kmh = next.kmh ?: return null
+            val meters = next.startMeters - p.alongMeters
+            return if (meters > 15) LimitDrop(kmh, meters) else null
+        }
+
     val nextManeuver: Maneuver?
         get() {
             demoManeuver?.let { return it }
@@ -695,7 +710,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             // but crossings wait for the route answer that checked their own road, branch and
             // direction instead of being guessed from proximity alone.
             routeSignals = known.third.filter {
-                it.kind != RoadSignalKind.LEVEL_CROSSING && it.kind != RoadSignalKind.RAILWAY_CROSSING
+                it.kind != RoadSignalKind.LEVEL_CROSSING &&
+                    it.kind != RoadSignalKind.RAILWAY_CROSSING &&
+                    it.kind != RoadSignalKind.PEDESTRIAN_CROSSING &&
+                    it.kind != RoadSignalKind.STOP_SIGN
             }
             camerasTick++
         }
@@ -731,8 +749,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     /**
-     * Walking/cycling navigation: only the two railway-crossing kinds are route context, and only
-     * when the provider actually placed them on this route. No cameras or road-light query is run.
+     * Walking/cycling navigation: pedestrian crossings and the two railway-crossing kinds are
+     * route context, and only when the provider actually placed them on this route. No cameras or
+     * road-light query is run.
      */
     private fun loadWalkingCrossings(line: List<LatLng>, id: String) {
         scope.launch {
@@ -740,7 +759,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             if (route.id != id) return@launch
             if (found != null) {
                 routeSignals = found.filter {
-                    it.kind == RoadSignalKind.LEVEL_CROSSING || it.kind == RoadSignalKind.RAILWAY_CROSSING
+                    it.kind == RoadSignalKind.LEVEL_CROSSING ||
+                        it.kind == RoadSignalKind.RAILWAY_CROSSING ||
+                        it.kind == RoadSignalKind.PEDESTRIAN_CROSSING
                 }
                 camerasTick++
             }

@@ -82,8 +82,10 @@ object Overpass {
         val kind: RoadSignalKind = RoadSignalKind.TRAFFIC_SIGNALS,
         /** Compass facing of a signal mapped beside the road (`direction=90`); null when unknown. */
         val facing: Double? = null,
-        /** `traffic_signals:direction`/`railway:signal:direction` relative to its OSM way. */
+        /** `traffic_signals:direction`/`railway:signal:direction`/`direction` relative to its OSM way. */
         val directionTag: String? = null,
+        /** OSM `stop=all`: an explicitly mapped all-way stop, applying to this approach too. */
+        val stopAll: Boolean = false,
     )
 
     data class Roadside(val cameras: List<RoadCamera>, val signals: List<SignalNode>)
@@ -177,6 +179,8 @@ object Overpass {
         // runs along the route (a side branch or an overpass cannot pass that test). The set is
         // assigned before the output union, so both the nodes and their ways come back together.
         val signals = "(node[\"highway\"=\"traffic_signals\"](around:50,$c);" +
+            "node[\"highway\"=\"stop\"](around:50,$c);" +
+            "node[\"highway\"=\"crossing\"](around:50,$c);" +
             "node[\"railway\"=\"level_crossing\"](around:50,$c);" +
             "node[\"railway\"=\"crossing\"](around:50,$c);" +
             "node[\"railway\"=\"signal\"](around:50,$c);)->.kiteSignals;"
@@ -200,6 +204,8 @@ object Overpass {
     /** The mapped signal clauses, shared by the route query and the viewport query. */
     private fun signalParts(filter: String): List<String> = listOf(
         "node[\"highway\"=\"traffic_signals\"]$filter;",
+        "node[\"highway\"=\"stop\"]$filter;",
+        "node[\"highway\"=\"crossing\"]$filter;",
         "node[\"railway\"=\"level_crossing\"]$filter;",
         "node[\"railway\"=\"crossing\"]$filter;",
         "node[\"railway\"=\"signal\"]$filter;",
@@ -275,7 +281,8 @@ object Overpass {
             val relative = tags["traffic_signals:direction"]
                 ?: tags["railway:signal:direction"]
                 ?: direction?.takeIf { it == "forward" || it == "backward" || it == "both" }
-            SignalNode(e["id"].long() ?: 0, LatLng(lat, lon), kind, facing, relative)
+            val stopAll = tags["stop"]?.lowercase() == "all"
+            SignalNode(e["id"].long() ?: 0, LatLng(lat, lon), kind, facing, relative, stopAll)
         }
     }
 
@@ -359,12 +366,14 @@ object Overpass {
             // turn itself: a signal at a sharp corner still belongs to the road coming in.
             val heading = approachHeading(line, nearest.along, cum)
             if (!controlsOurWay(s, heading, wayBearings)) return@mapNotNull null
-            // A road light or crossing must belong to a road that actually runs along this route,
-            // not a side street, a bridge above it or a parallel carriageway that merely touches
-            // the line. Topology is used when the provider returned the parent ways; with no way
-            // data the route projection above is the only evidence available.
+            // A road light, STOP sign or crossing must belong to a road that actually runs along
+            // this route, not a side street, a bridge above it or a parallel carriageway that
+            // merely touches the line. Topology is used when the provider returned the parent
+            // ways; with no way data the route projection above is the only evidence available.
             if (s.kind == RoadSignalKind.TRAFFIC_SIGNALS ||
+                s.kind == RoadSignalKind.STOP_SIGN ||
                 s.kind == RoadSignalKind.LEVEL_CROSSING ||
+                s.kind == RoadSignalKind.PEDESTRIAN_CROSSING ||
                 s.kind == RoadSignalKind.RAILWAY_CROSSING
             ) {
                 val parents = wayLines[s.id].orEmpty()
@@ -406,7 +415,8 @@ object Overpass {
             add(first)
             i = j
         }
-        // A level crossing, pedestrian crossing and railway signal are separate mapped objects.
+        // A STOP sign, level crossing, pedestrian crossing and railway signal are separate
+        // mapped objects; none of them is merged into another junction's light.
         for (h in hits.filter { it.node.kind != RoadSignalKind.TRAFFIC_SIGNALS }.sortedWith(compareBy({ it.along }, { it.offset }))) {
             add(h)
         }
@@ -465,15 +475,26 @@ object Overpass {
      * Whether the signal's directional evidence matches this route's local heading. A compass
      * facing is the direction the head looks (opposite the traffic it controls). `forward` and
      * `backward` are relative to the OSM way, so without a way bearing they are not proof and the
-     * object is skipped in active guidance rather than shown for the wrong approach.
+     * object is skipped in active guidance rather than shown for the wrong approach. Any other
+     * directional value is ambiguous and is skipped too. A STOP sign is stricter: an undirected
+     * node gives no evidence which approach it governs, so it is omitted unless `stop=all`, a
+     * matching facing, or an explicit directional tag proves it applies to us.
      */
     private fun controlsOurWay(s: SignalNode, heading: Double, wayBearings: Map<Long, List<Double>>): Boolean {
+        // An explicitly mapped all-way stop governs this approach as well; it still has to pass
+        // the route/parent-way checks above, so a stop on a side street cannot leak in.
+        if (s.kind == RoadSignalKind.STOP_SIGN && s.stopAll) return true
         s.facing?.let { if (Geo.diff(heading, it + 180.0) > 80.0) return false }
-        return when (s.directionTag?.lowercase()) {
+        val tag = s.directionTag?.lowercase()
+        if (s.kind == RoadSignalKind.STOP_SIGN && tag.isNullOrBlank()) {
+            // No direction tag: only a compass-facing sign on our approach is positive evidence.
+            return s.facing != null
+        }
+        return when (tag) {
             null, "", "both" -> true
             "forward" -> wayBearings[s.id].orEmpty().any { Geo.diff(it, heading) <= 80.0 }
             "backward" -> wayBearings[s.id].orEmpty().any { Geo.diff(it + 180.0, heading) <= 80.0 }
-            else -> true
+            else -> false
         }
     }
 
@@ -630,7 +651,7 @@ object Overpass {
             val speed = speedCameraProof(tags)
             val plate = tags["surveillance:type"]?.uppercase() == "ALPR"
             val rail = tags["railway"]?.lowercase()
-            val signalObject = tags["highway"] == "traffic_signals" ||
+            val signalObject = tags["highway"] in setOf("traffic_signals", "stop", "crossing") ||
                 rail == "signal" || rail == "level_crossing" || rail == "crossing"
             // A combined speed/plate installation is a speed camera for warnings; plain ALPR is
             // a plate one. A traffic light, railway signal or crossing never becomes a camera just

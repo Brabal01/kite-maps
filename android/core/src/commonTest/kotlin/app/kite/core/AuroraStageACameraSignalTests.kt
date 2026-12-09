@@ -80,11 +80,13 @@ class AuroraStageACameraSignalTests {
         val json = """
         {"elements":[
           {"type":"node","id":1,"lat":49.59,"lon":17.25,"tags":{"highway":"traffic_signals","surveillance:type":"ALPR"}},
-          {"type":"node","id":2,"lat":49.59,"lon":17.25,"tags":{"railway":"level_crossing","surveillance:type":"ALPR"}}
+          {"type":"node","id":2,"lat":49.59,"lon":17.25,"tags":{"railway":"level_crossing","surveillance:type":"ALPR"}},
+          {"type":"node","id":3,"lat":49.59,"lon":17.25,"tags":{"highway":"stop","surveillance:type":"ALPR"}},
+          {"type":"node","id":4,"lat":49.59,"lon":17.25,"tags":{"highway":"crossing","surveillance:type":"ALPR"}}
         ]}
         """.trimIndent()
         assertTrue(Overpass.parse(b(json)).orEmpty().isEmpty())
-        assertEquals(2, Overpass.parseSignalNodes(b(json)).size)
+        assertEquals(4, Overpass.parseSignalNodes(b(json)).size)
     }
 
     @Test
@@ -128,22 +130,56 @@ class AuroraStageACameraSignalTests {
            "tags":{"highway":"traffic_signals","traffic_signals:direction":"forward"}},
           {"type":"node","id":2,"lat":49.5900,"lon":17.2430,
            "tags":{"highway":"traffic_signals","direction":"backward"}},
-          {"type":"way","id":99,"nodes":[10,1,2,11],
+          {"type":"node","id":3,"lat":49.5900,"lon":17.2440,
+           "tags":{"highway":"traffic_signals","traffic_signals:direction":"left"}},
+          {"type":"way","id":99,"nodes":[10,1,2,3,11],
            "geometry":[{"lat":49.5900,"lon":17.2400},{"lat":49.5900,"lon":17.2420},
-                       {"lat":49.5900,"lon":17.2430},{"lat":49.5900,"lon":17.2500}]}
+                       {"lat":49.5900,"lon":17.2430},{"lat":49.5900,"lon":17.2440},
+                       {"lat":49.5900,"lon":17.2500}]}
         ]}
         """.trimIndent()
         val parsed = Overpass.parseSignalNodes(b(data))
-        assertEquals(listOf("forward", "backward"), parsed.map { it.directionTag })
+        assertEquals(listOf("forward", "backward", "left"), parsed.map { it.directionTag })
         val bearings = Overpass.signalWayBearings(b(data))
         assertEquals(90.0, bearings[1L]?.firstOrNull() ?: Double.NaN, 1.0)
         assertEquals(90.0, bearings[2L]?.firstOrNull() ?: Double.NaN, 1.0)
+        assertEquals(90.0, bearings[3L]?.firstOrNull() ?: Double.NaN, 1.0)
         val lines = Overpass.signalWayLines(b(data))
-        assertEquals(4, lines[1L]?.firstOrNull()?.size)
-        assertEquals(4, lines[2L]?.firstOrNull()?.size)
+        assertEquals(5, lines[1L]?.firstOrNull()?.size)
+        assertEquals(5, lines[2L]?.firstOrNull()?.size)
         val line = listOf(ll(49.5900, 17.2400), ll(49.5900, 17.2500))
-        // Both are on a way drawn eastwards: forward is our way, backward is the opposite one.
+        // Both are on a way drawn eastwards: forward is our way, backward is the opposite one,
+        // and an unrecognised directional value is too ambiguous for active guidance.
         assertEquals(listOf("osm:node:1"), Overpass.signalsOnRoute(parsed, line, bearings).map { it.id })
+    }
+
+    @Test
+    fun stopSignsRequirePositiveDirectionEvidenceAndHonourAnExplicitAllWayStop() {
+        val line = listOf(ll(49.5900, 17.2400), ll(49.5900, 17.2500))
+        val nodes = listOf(
+            Overpass.SignalNode(1, ll(49.5900, 17.2420), RoadSignalKind.STOP_SIGN, directionTag = "forward"),
+            Overpass.SignalNode(2, ll(49.5900, 17.2430), RoadSignalKind.STOP_SIGN, directionTag = "backward"),
+            Overpass.SignalNode(3, ll(49.5900, 17.2440), RoadSignalKind.STOP_SIGN, directionTag = "backward", stopAll = true),
+            Overpass.SignalNode(4, ll(49.5900, 17.2450), RoadSignalKind.STOP_SIGN),
+            Overpass.SignalNode(5, ll(49.5900, 17.2460), RoadSignalKind.STOP_SIGN, directionTag = "forward"),
+            Overpass.SignalNode(6, ll(49.5900, 17.2470), RoadSignalKind.STOP_SIGN, facing = 270.0),
+            Overpass.SignalNode(7, ll(49.5900, 17.2480), RoadSignalKind.STOP_SIGN, facing = 90.0),
+            Overpass.SignalNode(8, ll(49.5900, 17.2490), RoadSignalKind.STOP_SIGN, directionTag = "both"),
+        )
+        val bearings = mapOf(
+            1L to listOf(90.0), 2L to listOf(90.0), 3L to listOf(90.0), 5L to listOf(90.0),
+        )
+        val ourWay = listOf(ll(49.5900, 17.2400), ll(49.5900, 17.2500))
+        val sideWay = listOf(ll(49.5890, 17.2460), ll(49.5910, 17.2460))
+        val wayLines = mapOf(1L to listOf(ourWay), 2L to listOf(ourWay), 3L to listOf(ourWay), 5L to listOf(sideWay))
+        val found = Overpass.signalsOnRoute(nodes, line, bearings, wayLines)
+        assertEquals(listOf("osm:node:1", "osm:node:3", "osm:node:6", "osm:node:8"), found.map { it.id },
+            "bare, backward-only, opposite-facing or side-street STOPs are not proven to govern us; " +
+                "forward, all-way, matching-facing and explicit both stay")
+        assertEquals(setOf(RoadSignalKind.STOP_SIGN), found.map { it.kind }.toSet())
+        // A STOP is a road-driving sign, never a pedestrian route cue.
+        assertEquals(4, Signals.forMode(found, TravelMode.DRIVE).size)
+        assertTrue(Signals.forMode(found, TravelMode.WALK).isEmpty())
     }
 
     @Test
@@ -163,6 +199,8 @@ class AuroraStageACameraSignalTests {
     fun globalQueryHasNoCityBindingAndAsksForEverySignalKind() {
         val q = Overpass.query("(49.58,17.26,49.60,17.28)", speed = true, plate = true, signals = true)
         assertTrue(q.contains("traffic_signals"))
+        assertTrue(q.contains("highway\"=\"stop"))
+        assertTrue(q.contains("highway\"=\"crossing"))
         assertTrue(q.contains("level_crossing"))
         assertTrue(q.contains("railway\"=\"crossing"))
         assertTrue(q.contains("railway\"=\"signal"))

@@ -759,7 +759,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         it.kind == "camera-speed" || it.kind == "camera-plate" || it.kind == "waze" || it.kind == "preview"
     }
     // The puck and the next maneuver keep the highest priority: a signal never covers them.
-    // Railway crossings are navigation-only; pedestrian rail crossings only on foot/bike.
+    // Railway crossings are navigation-only; road STOP signs are driving context, and pedestrian
+    // crossings only appear on foot/bike.
     val shownSignals = if (model.searchActive) emptyList() else Signals.forMode(
         Signals.withoutNavigationOverlap(signalSelection.signals, puck, nextTurn),
         nav?.route?.mode,

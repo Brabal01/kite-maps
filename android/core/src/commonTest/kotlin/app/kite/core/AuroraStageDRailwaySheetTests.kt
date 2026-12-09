@@ -72,6 +72,28 @@ class AuroraStageDRailwaySheetTests {
     }
 
     @Test
+    fun aWalkingRouteKeepsItsPedestrianCrossingAndLevelCrossingButNotDrivingStops() {
+        val all = listOf(
+            signal(1, RoadSignalKind.PEDESTRIAN_CROSSING, onRoute),
+            signal(2, RoadSignalKind.LEVEL_CROSSING, onRoute),
+            signal(3, RoadSignalKind.RAILWAY_CROSSING, onRoute),
+            signal(4, RoadSignalKind.STOP_SIGN, onRoute),
+            signal(5, RoadSignalKind.RAILWAY_SIGNAL, onRoute),
+        )
+        val walking = Signals.forMode(all, TravelMode.WALK).map { it.kind }
+        assertEquals(
+            listOf(RoadSignalKind.PEDESTRIAN_CROSSING, RoadSignalKind.LEVEL_CROSSING,
+                RoadSignalKind.RAILWAY_CROSSING, RoadSignalKind.RAILWAY_SIGNAL),
+            walking,
+            "the pedestrian crossing and level crossing remain, while a road STOP does not",
+        )
+        val driving = Signals.forMode(all, TravelMode.DRIVE).map { it.kind }
+        assertTrue(RoadSignalKind.PEDESTRIAN_CROSSING !in driving)
+        assertTrue(RoadSignalKind.STOP_SIGN in driving)
+        assertTrue(RoadSignalKind.LEVEL_CROSSING in driving)
+    }
+
+    @Test
     fun walkingAndCyclingKeepBothCrossingKinds() {
         for (mode in listOf(TravelMode.WALK, TravelMode.BIKE)) {
             assertEquals(
@@ -88,6 +110,59 @@ class AuroraStageDRailwaySheetTests {
     }
 
     // 2. A crossing belongs to the active route only when the line really passes through it.
+
+    @Test
+    fun aPassedLevelCrossingOrAParallelViewportCopyIsNotShownAhead() {
+        val passed = signal(1, RoadSignalKind.LEVEL_CROSSING, onRoute, along = 100.0)
+        val viewportCopy = signal(1, RoadSignalKind.LEVEL_CROSSING, onRoute)
+        val selection = Signals.selection(
+            listOf(passed), listOf(viewportCopy), SignalBounds(49.60, 17.26, 49.58, 17.24), 16.0,
+            traveledMeters = 200.0,
+        )
+        assertTrue(selection.signals.isEmpty(), "a passed crossing cannot return from the viewport copy")
+    }
+
+    @Test
+    fun aPedestrianCrossingOnTheRouteIsWalkingContextOnly() {
+        val node = Overpass.SignalNode(1, onRoute, RoadSignalKind.PEDESTRIAN_CROSSING)
+        val road = listOf(ll(49.5900, 17.2440), ll(49.5900, 17.2460))
+        val found = Overpass.signalsOnRoute(listOf(node), eastWest, wayLines = mapOf(1L to listOf(road)))
+        assertEquals(listOf("osm:node:1"), found.map { it.id })
+        assertEquals(RoadSignalKind.PEDESTRIAN_CROSSING, found.single().kind)
+        assertEquals(1, Signals.forMode(found, TravelMode.WALK).size)
+        assertTrue(Signals.forMode(found, TravelMode.DRIVE).isEmpty())
+    }
+
+    @Test
+    fun aPedestrianCrossingMustBelongToAWayAlongTheWalkingRoute() {
+        val crossingNode = Overpass.SignalNode(1, onRoute, RoadSignalKind.PEDESTRIAN_CROSSING)
+        val crossStreet = listOf(ll(49.5895, 17.2450), ll(49.5905, 17.2450))
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(crossingNode), eastWest,
+                wayLines = mapOf(1L to listOf(crossStreet)),
+            ).isEmpty(),
+            "a crossing on a cross street is not a traversal of our walking route",
+        )
+        // An overpass/underpass crosses the route at a steep angle; it is not the footway we walk on.
+        val overpass = listOf(ll(49.5892, 17.2463), ll(49.5908, 17.2477))
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(2, ll(49.5900, 17.2470), RoadSignalKind.PEDESTRIAN_CROSSING)),
+                eastWest,
+                wayLines = mapOf(2L to listOf(overpass)),
+            ).isEmpty(),
+        )
+        // The footway that actually crosses the road runs along the walking route and is kept.
+        val footway = listOf(ll(49.5900, 17.2440), ll(49.5900, 17.2460))
+        assertEquals(
+            listOf("osm:node:1"),
+            Overpass.signalsOnRoute(
+                listOf(crossingNode), eastWest,
+                wayLines = mapOf(1L to listOf(footway)),
+            ).map { it.id },
+        )
+    }
 
     @Test
     fun aCrossingOnTheRoutedRoadIsKeptWithItsKilometrage() {

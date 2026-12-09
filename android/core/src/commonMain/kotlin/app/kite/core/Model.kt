@@ -184,6 +184,22 @@ data class Route(
         return if (next.startMeters - meters <= within && kmh < now - 5) next else null
     }
 
+    /**
+     * The next confirmed speed-limit change in either direction, within [within] metres. An
+     * unmapped or unknown next entry is ambiguous and shows nothing; a passed boundary is never
+     * returned. This is the increase-aware sibling of [nextLimitDrop].
+     */
+    fun nextLimitChange(meters: Double, within: Double): SpeedLimit? {
+        val now = speedLimit(meters) ?: return null
+        for (entry in speedLimits.sortedBy { it.startMeters }) {
+            if (entry.startMeters <= meters) continue
+            val kmh = entry.kmh ?: return null
+            if (abs(kmh - now) < 5.0) continue
+            return if (entry.startMeters - meters <= within) entry else null
+        }
+        return null
+    }
+
     /** How much slower than usual: 0 green, 1 amber, 2 red. */
     val delayLevel: Int
         get() {

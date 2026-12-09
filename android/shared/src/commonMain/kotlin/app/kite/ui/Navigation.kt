@@ -289,7 +289,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                 // The police risk sits up here with the other warnings, so it never covers the car, the next
                 // turn or the road's name on the map. On a short phone with a warning card or the next limit
                 // up there's no room: it gives way, and comes back once they've gone.
-                if (showRiskChip && risk != null && !((mainAlert != null || nav.limitDropAhead != null) && h < 700.dp)) PoliceRiskChip(risk)
+                if (showRiskChip && risk != null && !((mainAlert != null || nav.limitChangeAhead != null) && h < 700.dp)) PoliceRiskChip(risk)
                 // On a short phone with a warning card and lane arrows up there's no room for a third
                 // row: the card matters more, and the GPS and rerouting notes come back once it's gone.
                 if (Voice.missing && nav.voiceMode != VoiceMode.OFF && !nav.arrived && mainAlert == null) {
@@ -385,7 +385,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         // Speed is the one left-hand number, kept clear of the panel and the arrow.
         if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight) {
             Box(Modifier.align(Alignment.BottomStart).padding(start = 16.dp).padding(bottom = controlsLift)) {
-                SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitDropAhead)
+                SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitChangeAhead)
             }
         }
         if (!nav.following) {
@@ -1318,13 +1318,14 @@ fun SpeedBadge(mps: Double, limitKmh: Double?, coming: LimitDrop? = null) {
 }
 
 /**
- * The next lower limit, a little sign with how far to go under it, in a small tile the width of the
- * speed tile below. It counts down, and goes once the new limit starts and takes the big sign's place.
+ * The next confirmed limit change (an increase or a decrease), a little sign with how far to go
+ * under it, in a small tile the width of the speed tile below. It counts down and goes once the
+ * new limit starts and the big sign has taken the new value.
  */
 @Composable
 fun NextLimitTile(drop: LimitDrop) {
     Column(Modifier.width(68.dp).glass(RoundedCornerShape(18.dp)).padding(top = 8.dp, bottom = 6.dp)
-        .semantics { contentDescription = "Limit drops to ${if (Fmt.metric) drop.kmh.roundToInt() else Fmt.postedMph(drop.kmh)} in ${Fmt.distance(drop.meters)}" },
+        .semantics { contentDescription = "Limit changes to ${if (Fmt.metric) drop.kmh.roundToInt() else Fmt.postedMph(drop.kmh)} in ${Fmt.distance(drop.meters)}" },
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         SpeedLimitSign(drop.kmh, 40.dp)
         Text(Fmt.distance(drop.meters), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)

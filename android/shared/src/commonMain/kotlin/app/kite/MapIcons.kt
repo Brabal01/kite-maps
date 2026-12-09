@@ -123,8 +123,10 @@ object MapIcons {
         style.addImage("cam-plate", plateCamera())
         style.addImage("cam-surveillance", badge(c(0x22863A)) { cv, _ -> drawIcon(cv, Icons.Filled.Videocam, RectF(12f, 12f, 34f, 34f), Color.WHITE) })
         style.addImage("traffic-light", trafficLight())
-        // The four signal kinds keep distinct symbols; a crossing is never just the rail line.
+        // Every signal kind keeps a distinct symbol; a crossing is never just the rail line.
         style.addImage("signal-traffic", trafficLight())
+        style.addImage("signal-stop", stopSign())
+        style.addImage("signal-pedestrian", dot(Icons.Filled.DirectionsWalk, c(0x0F766E)))
         style.addImage("signal-level-crossing", levelCrossing())
         style.addImage("signal-railway-crossing", railwayCrossing())
         style.addImage("signal-railway", railwaySignal())
@@ -168,6 +170,24 @@ object MapIcons {
         cv.drawCircle(23f, 20f, 4.6f, paint(amber))
         cv.drawCircle(23f, 20f, 2f, paint(Color.WHITE))
         cv.drawRect(RectF(18f, 26.5f, 28f, 29.5f), paint(amber))
+    }
+
+    /** A red octagon with a white STOP bar: a mapped stop sign, never a signal state. */
+    private fun stopSign() = image(30f, 30f) { cv ->
+        val path = Path()
+        val cx = 15f
+        val cy = 15f
+        val r = 13f
+        for (i in 0..7) {
+            val angle = (kotlin.math.PI / 8.0) + i * (kotlin.math.PI / 4.0)
+            val x = cx + r * kotlin.math.cos(angle).toFloat()
+            val y = cy + r * kotlin.math.sin(angle).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        cv.drawPath(path, paint(c(0xB91C1C)))
+        cv.drawPath(path, paint(Color.WHITE, Fill.STROKE, 1.8f))
+        cv.drawRect(RectF(8.5f, 13.2f, 21.5f, 16.8f), paint(Color.WHITE))
     }
 
     fun trafficLight() = image(14f, 30f) { cv ->

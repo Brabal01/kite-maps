@@ -22,9 +22,11 @@ enum class RoadSignalKind(
     val priority: Int,
 ) {
     TRAFFIC_SIGNALS("traffic_signals", "Traffic lights", "signal-traffic", "road", 0xF59E0BL, 0),
-    LEVEL_CROSSING("level_crossing", "Railway level crossing", "signal-level-crossing", "rail", 0xB91C1CL, 1),
-    RAILWAY_CROSSING("railway_crossing", "Railway pedestrian crossing", "signal-railway-crossing", "rail", 0x0F766EL, 2),
-    RAILWAY_SIGNAL("railway_signal", "Railway signal", "signal-railway", "rail", 0x475569L, 3);
+    STOP_SIGN("stop", "Stop sign", "signal-stop", "road", 0xDC2626L, 1),
+    LEVEL_CROSSING("level_crossing", "Railway level crossing", "signal-level-crossing", "rail", 0xB91C1CL, 2),
+    PEDESTRIAN_CROSSING("pedestrian_crossing", "Pedestrian crossing", "signal-pedestrian", "road", 0x0F766EL, 3),
+    RAILWAY_CROSSING("railway_crossing", "Railway pedestrian crossing", "signal-railway-crossing", "rail", 0x0F766EL, 4),
+    RAILWAY_SIGNAL("railway_signal", "Railway signal", "signal-railway", "rail", 0x475569L, 5);
 
     companion object {
         fun fromKey(raw: String?): RoadSignalKind? = entries.firstOrNull { it.key == raw }
@@ -32,6 +34,8 @@ enum class RoadSignalKind(
         /** Only the mapped tags classify an object. Unknown `railway` values are not guessed. */
         fun fromTags(highway: String?, railway: String?): RoadSignalKind? = when {
             highway == "traffic_signals" -> TRAFFIC_SIGNALS
+            highway == "stop" -> STOP_SIGN
+            highway == "crossing" -> PEDESTRIAN_CROSSING
             railway == "level_crossing" -> LEVEL_CROSSING
             railway == "crossing" -> RAILWAY_CROSSING
             railway == "signal" -> RAILWAY_SIGNAL
@@ -115,9 +119,14 @@ object Signals {
     /** Keep only the next stretch of the active route; crossings far behind the current leg are noise. */
     const val ROUTE_LOOKAHEAD_METERS = 2_500.0
 
-    /** Railway crossings are navigation-only; pedestrian rail crossings only on foot/bike. */
+    /**
+     * Railway crossings are navigation-only; pedestrian crossings and pedestrian rail crossings
+     * are walking/cycling context. A road STOP sign belongs to driving approaches, not a footpath.
+     */
     fun allowedForMode(kind: RoadSignalKind, mode: TravelMode?): Boolean = when (kind) {
+        RoadSignalKind.STOP_SIGN -> mode == null || mode == TravelMode.DRIVE
         RoadSignalKind.LEVEL_CROSSING -> mode != null
+        RoadSignalKind.PEDESTRIAN_CROSSING -> mode == TravelMode.WALK || mode == TravelMode.BIKE
         RoadSignalKind.RAILWAY_CROSSING -> mode == TravelMode.WALK || mode == TravelMode.BIKE
         else -> true
     }

@@ -126,4 +126,63 @@ class NavZoomTests {
         assertEquals(469.5, NavZoom.limitHeadsUp(31.3), 0.1)
         assertEquals(200.0, NavZoom.limitHeadsUp(5.0), 0.0)
     }
+
+    @Test fun nextLimitChangeSupportsIncreasesAndDecreasesWithoutGuessing() {
+        val route = Route(TravelMode.DRIVE, emptyList(), 5_000.0, 300.0, null, null, mutableListOf(), source = "test",
+            speedLimits = listOf(
+                SpeedLimit(0.0, 50.0), SpeedLimit(500.0, 90.0), SpeedLimit(900.0, null),
+                SpeedLimit(1_200.0, 30.0),
+            ))
+        assertEquals(90.0, route.nextLimitChange(100.0, 500.0)?.kmh)
+        assertNull(route.nextLimitChange(100.0, 300.0))
+        assertNull(route.nextLimitChange(700.0, 500.0), "an unknown next entry is ambiguous")
+        assertNull(route.nextLimitChange(1_000.0, 300.0), "an unknown current limit cannot be a base")
+
+        val clear = Route(TravelMode.DRIVE, emptyList(), 5_000.0, 300.0, null, null, mutableListOf(), source = "test",
+            speedLimits = listOf(
+                SpeedLimit(0.0, 90.0), SpeedLimit(500.0, 50.0),
+                SpeedLimit(1_000.0, 50.0), SpeedLimit(1_400.0, 90.0),
+            ))
+        assertEquals(50.0, clear.nextLimitChange(100.0, 500.0)?.kmh)
+        assertEquals(90.0, clear.nextLimitChange(1_100.0, 500.0)?.kmh, "an increase is a valid change")
+        assertEquals(1_400.0, clear.nextLimitChange(900.0, 500.0)?.startMeters,
+            "a repeated 50 is not a change; the next confirmed change is the 90")
+        assertNull(clear.nextLimitChange(1_500.0, 500.0), "a passed boundary is not previewed")
+        // The original drop-only API keeps its narrower contract.
+        assertEquals(50.0, clear.nextLimitDrop(100.0, 500.0)?.kmh)
+        assertNull(clear.nextLimitDrop(1_100.0, 500.0))
+
+        // A reroute starts a new kilometrage: the preview rebases to the new route, never the old one.
+        val rebased = clear.copy(
+            distanceMeters = 2_000.0,
+            speedLimits = listOf(SpeedLimit(0.0, 50.0), SpeedLimit(300.0, 90.0)),
+        )
+        assertEquals(90.0, rebased.nextLimitChange(100.0, 300.0)?.kmh)
+        assertEquals(300.0, rebased.nextLimitChange(100.0, 300.0)?.startMeters)
+        assertEquals(1_400.0, clear.nextLimitChange(1_100.0, 500.0)?.startMeters,
+            "the old route's boundary is not reused after a reroute")
+    }
+
+    @Test fun limitSignageIsReadAndFormattedInMetricAndImperialUnits() {
+        assertEquals(50.0, Overpass.maxspeedKmh("50 km/h")!!, 0.01)
+        assertEquals(50.0, Overpass.maxspeedKmh("50")!!, 0.01)
+        assertEquals(48.28, Overpass.maxspeedKmh("30 mph")!!, 0.01)
+        assertEquals(112.65, Overpass.maxspeedKmh("70 mph")!!, 0.01)
+        assertNull(Overpass.maxspeedKmh("none"))
+        assertNull(Overpass.maxspeedKmh("DE:urban"))
+
+        // A unitless British maxspeed is the posted mph; elsewhere the same number stays km/h.
+        val eastleigh = LatLng(50.9, -1.3)
+        val prague = LatLng(50.08, 14.44)
+        assertEquals(48.28, Overpass.britishLimit(30.0, eastleigh)!!, 0.01)
+        assertEquals(30.0, Overpass.britishLimit(30.0, prague)!!, 0.01)
+
+        // The same imperial signage feeds the preview: 30 mph becomes a sourced 50 mph increase.
+        val mphRoute = Route(TravelMode.DRIVE, emptyList(), 2_000.0, 200.0, null, null, mutableListOf(),
+            source = "osm", speedLimits = listOf(
+                SpeedLimit(0.0, Overpass.maxspeedKmh("30 mph")!!),
+                SpeedLimit(300.0, Overpass.maxspeedKmh("50 mph")!!),
+            ))
+        assertEquals(80.47, mphRoute.nextLimitChange(100.0, 300.0)?.kmh!!, 0.01)
+    }
 }

@@ -28,7 +28,8 @@ class SignalTests {
           {"type":"node","id":13,"lat":49.59,"lon":17.25,"tags":{"railway":"crossing"}},
           {"type":"node","id":14,"lat":49.59,"lon":17.25,"tags":{"railway":"signal"}},
           {"type":"node","id":15,"lat":49.59,"lon":17.25,"tags":{"railway":"rail"}},
-          {"type":"node","id":16,"lat":49.59,"lon":17.25,"tags":{"highway":"crossing"}}
+          {"type":"node","id":16,"lat":49.59,"lon":17.25,"tags":{"highway":"crossing"}},
+          {"type":"node","id":17,"lat":49.59,"lon":17.25,"tags":{"highway":"stop","stop":"all"}}
         ]}"""
         val nodes = Overpass.parseSignalNodes(json.encodeToByteArray())
         assertEquals(
@@ -37,10 +38,16 @@ class SignalTests {
                 RoadSignalKind.LEVEL_CROSSING,
                 RoadSignalKind.RAILWAY_CROSSING,
                 RoadSignalKind.RAILWAY_SIGNAL,
+                RoadSignalKind.PEDESTRIAN_CROSSING,
+                RoadSignalKind.STOP_SIGN,
             ),
             nodes.map { it.kind },
         )
-        assertEquals(listOf("osm:node:11", "osm:node:12", "osm:node:13", "osm:node:14"), nodes.map { Signals.fromNode(it).id })
+        assertEquals(
+            listOf("osm:node:11", "osm:node:12", "osm:node:13", "osm:node:14", "osm:node:16", "osm:node:17"),
+            nodes.map { Signals.fromNode(it).id },
+        )
+        assertTrue(nodes.single { it.id == 17L }.stopAll)
     }
 
     @Test
