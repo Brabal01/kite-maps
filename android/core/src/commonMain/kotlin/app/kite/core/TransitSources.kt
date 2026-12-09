@@ -230,9 +230,47 @@ object TransitStopPairing {
     }
 }
 
+/** One bounded cell answer, kept with its cell so a failed cell cannot stop the rest. */
+data class VehicleCellFetch(val cell: Obehy.VehicleCell, val answer: Obehy.VehiclesAnswer)
+
+/** A per-cell failure record: the next allowed attempt and the attempt count that bounds it. */
+data class VehicleCellBackoff(val attempts: Int, val retryAt: Long, val code: Int)
+
+/** What one bounded multi-cell batch published, and which cells must wait before retrying. */
+data class VehicleBatchOutcome(
+    val published: List<Obehy.VehicleCell>,
+    val backoff: Map<String, VehicleCellBackoff>,
+    /** A 429's `Retry-After` deadline; the whole layer must not issue another request before it. */
+    val rateLimitedUntil: Long?,
+)
+
+/** The freshness dimension is independent of partial failure and emptiness. */
+enum class TransitVehicleFreshness { FRESH, STALE, NONE }
+
+/** Why a cell produced no usable answer; a rejected cell is not a temporary outage. */
+enum class TransitVehicleFailure { INVALID_CELL, RATE_LIMITED, UNAVAILABLE }
+
+/**
+ * A truthful description of the layer: fresh, stale or none; complete, partial or failed; and
+ * which provider failure (if any) explains the missing cells. Empty 200 stays distinct from all
+ * failures because `failures` is empty and [partial] is false.
+ */
+data class TransitVehicleStatus(
+    val freshness: TransitVehicleFreshness,
+    val partial: Boolean,
+    val failures: Set<TransitVehicleFailure>,
+    val validCells: Int,
+    val failedCells: Int,
+)
+
 /** Pure refresh policy for the stationary-map live-vehicle tick. */
 object TransitVehicleRefresh {
     const val intervalMs = 30_000L
+    /** One attempt per cell per tick; a retry is a later bounded window, never an inner loop. */
+    const val transientRetryMs = 30_000L
+    const val rateLimitRetryMs = 60_000L
+    const val invalidCellRetryMs = 5 * 60_000L
+    const val maxRetryMs = 15 * 60_000L
 
     fun shouldPoll(
         layerOn: Boolean,
@@ -283,6 +321,87 @@ object TransitVehicleRefresh {
         if (!answer.valid) return false
         store.put(cellKey, answer.vehicles)
         return true
+    }
+
+    /**
+     * Bounded per-cell retry: a 422 is deterministic, so it waits five minutes (or a viewport
+     * change); a 429 honours the provider's `Retry-After`; anything else backs off exponentially
+     * from one tick to a capped fifteen minutes. A cell is never retried in a tight loop.
+     */
+    fun failureBackoff(
+        answer: Obehy.VehiclesAnswer,
+        attempts: Int,
+        now: Long = nowMillis(),
+    ): VehicleCellBackoff {
+        val count = attempts.coerceAtLeast(1)
+        val delay = when {
+            answer.code == 422 -> invalidCellRetryMs
+            answer.code == 429 -> (answer.retryAfterMs ?: rateLimitRetryMs).coerceIn(1_000L, maxRetryMs)
+            else -> (transientRetryMs * (1L shl (count - 1).coerceIn(0, 5))).coerceAtMost(maxRetryMs)
+        }
+        return VehicleCellBackoff(count, now + delay, answer.code)
+    }
+
+    /**
+     * Publish every valid cell and record every failure. A rejected cell must not discard the
+     * cells that succeeded; only the failed cell goes into backoff.
+     */
+    fun applyCellAnswers(
+        results: List<VehicleCellFetch>,
+        store: ObehyVehicleStore,
+        previous: Map<String, VehicleCellBackoff> = emptyMap(),
+        now: Long = nowMillis(),
+    ): VehicleBatchOutcome {
+        val backoff = previous.toMutableMap()
+        val published = mutableListOf<Obehy.VehicleCell>()
+        var limited: Long? = null
+        for (result in results) {
+            if (result.answer.valid) {
+                store.put(result.cell.key, result.answer.vehicles, now)
+                backoff.remove(result.cell.key)
+                published += result.cell
+            } else {
+                val next = failureBackoff(result.answer, (backoff[result.cell.key]?.attempts ?: 0) + 1, now)
+                backoff[result.cell.key] = next
+                if (result.answer.code == 429) limited = maxOf(limited ?: 0L, next.retryAt)
+            }
+        }
+        return VehicleBatchOutcome(published, backoff, limited)
+    }
+
+    /** The subset of [cells] whose individual backoff window has elapsed. */
+    fun retryable(
+        cells: List<Obehy.VehicleCell>,
+        backoff: Map<String, VehicleCellBackoff>,
+        now: Long = nowMillis(),
+    ): List<Obehy.VehicleCell> =
+        cells.filter { (backoff[it.key]?.retryAt ?: 0L) <= now }
+
+    /** Merge the stored rows' freshness with the current cells' failures into one status. */
+    fun status(
+        fresh: Int,
+        stale: Int,
+        expectedCells: Int,
+        backoff: Collection<VehicleCellBackoff>,
+    ): TransitVehicleStatus {
+        val failed = backoff.size
+        val failures = buildSet {
+            if (backoff.any { it.code == 429 }) add(TransitVehicleFailure.RATE_LIMITED)
+            if (backoff.any { it.code == 422 }) add(TransitVehicleFailure.INVALID_CELL)
+            if (backoff.any { it.code != 422 && it.code != 429 }) add(TransitVehicleFailure.UNAVAILABLE)
+        }
+        return TransitVehicleStatus(
+            freshness = when {
+                fresh > 0 -> TransitVehicleFreshness.FRESH
+                stale > 0 -> TransitVehicleFreshness.STALE
+                else -> TransitVehicleFreshness.NONE
+            },
+            // Some cells worked (with or without rows) while another one is backing off.
+            partial = failed > 0 && (fresh + stale > 0 || expectedCells > failed),
+            failures = failures,
+            validCells = (expectedCells - failed).coerceAtLeast(0),
+            failedCells = failed,
+        )
     }
 }
 

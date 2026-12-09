@@ -115,7 +115,9 @@ class KiteMap(private val model: AppModel) {
     private var lineStopKey = ""
     /** VoiceOver/tap detail: the origin is always the provider named on the pin. */
     var transitVehicleNote by mutableStateOf<String?>(null); private set
-    private var transitVehicleProblem: String? = null
+    /** Per-cell retry windows, so a rejected cell cannot block or repeatedly retry the others. */
+    private val transitVehicleBackoff = mutableMapOf<String, VehicleCellBackoff>()
+    private var transitVehicleCells = 0
     var transitVehicles by mutableStateOf<List<TransitVehicle>>(emptyList()); private set
     private var transitVehicleFetch: Job? = null
     private val transitVehicleGate = TransitResponseGate()
@@ -1345,7 +1347,9 @@ class KiteMap(private val model: AppModel) {
             transitVehicleGate.invalidate()
             transitVehicleFetch?.cancel(); transitVehicleFetch = null
             transitVehicleTick?.cancel(); transitVehicleTick = null
-            transitVehicleProblem = null
+            transitVehicleBackoff.clear()
+            transitVehicleCells = 0
+            transitVehicleRetryAt = 0L
             if (transitVehicles.isNotEmpty()) {
                 transitVehicles = emptyList(); transitVehicleVersion++
                 render()
@@ -1365,6 +1369,10 @@ class KiteMap(private val model: AppModel) {
         val cells = Obehy.cellsForViewport(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, size)
         if (cells.isEmpty()) {
             transitVehicleGate.invalidate()
+            transitVehicleFetch?.cancel(); transitVehicleFetch = null
+            transitVehicleBackoff.clear()
+            transitVehicleCells = 0
+            transitVehicleRetryAt = 0L
             if (transitVehicles.isNotEmpty()) {
                 transitVehicles = emptyList(); transitVehicleVersion++; render()
             }
@@ -1411,40 +1419,76 @@ class KiteMap(private val model: AppModel) {
             transitVehicleTick = tick
             tick.start()
         }
-        val due = TransitVehicleRefresh.dueCells(cells, ObehyVehicleStore.shared)
+        transitVehicleCells = cells.size
+        // Retry state belongs to the current viewport: panning away and back is a new observation.
+        val cellKeys = cells.mapTo(mutableSetOf()) { it.key }
+        transitVehicleBackoff.keys.retainAll(cellKeys)
+        val nowMs = now()
+        val due = TransitVehicleRefresh.dueCells(cells, ObehyVehicleStore.shared, nowMs)
         if (due.isEmpty()) {
             refreshTransitVehicles()
             return
         }
-        if (!TransitVehicleRefresh.canStart(transitVehicleFetch != null, transitVehicleRetryAt)) return
+        val pending = TransitVehicleRefresh.retryable(due, transitVehicleBackoff, nowMs)
+        if (pending.isEmpty()) {
+            // Every due cell is inside its bounded retry window. Keep the last known rows and
+            // the truthful note; the foreground tick checks again when the window elapses.
+            refreshTransitVehicles()
+            return
+        }
+        if (!TransitVehicleRefresh.canStart(transitVehicleFetch != null, transitVehicleRetryAt, nowMs)) {
+            // A global 429 pause must not freeze the viewport note after a pan.
+            refreshTransitVehicles()
+            return
+        }
         val request = transitVehicleGate.begin()
         transitVehicleFetch = scope.launch {
-            var failure: Obehy.VehiclesAnswer? = null
-            for (cell in due) {
-                val answer = Obehy.vehicles(cell)
-                if (!transitVehicleGate.accepts(request)) { transitVehicleFetch = null; return@launch }
-                if (!answer.valid) { failure = answer; break }
-                transitVehicleProblem = null
-                TransitVehicleRefresh.publish(ObehyVehicleStore.shared, cell.key, answer)
-            }
-            transitVehicleFetch = null
-            if (!transitVehicleGate.accepts(request)) return@launch
-            if (failure != null) {
-                transitVehicleRetryAt = now() + if (failure.code == 429) 60_000 else 30_000
-                refreshTransitVehicles()
-                val lastKnown = transitVehicles.isNotEmpty()
-                transitVehicleProblem = when (failure.code) {
-                    429 -> "Live vehicles are rate limited." + if (lastKnown) " Showing the last known positions." else ""
-                    422 -> "Live-vehicle cell was rejected; zoom in or pan."
-                    else -> "Live vehicles are unavailable." + if (lastKnown) " Showing the last known positions." else ""
+            val fetched = mutableListOf<VehicleCellFetch>()
+            try {
+                for (cell in pending) {
+                    if (!transitVehicleGate.accepts(request)) return@launch
+                    val answer = Obehy.vehicles(cell)
+                    if (!transitVehicleGate.accepts(request)) return@launch
+                    fetched += VehicleCellFetch(cell, answer)
+                    if (answer.code == 429) {
+                        // Honour the provider limit: stop this batch, keep the answers already
+                        // received. The per-cell backoff prevents the next tick from hammering.
+                        break
+                    }
                 }
-                transitVehicleNote = transitVehicleProblem
-            } else refreshTransitVehicles()
+            } finally {
+                // Only clear this request; a newer view may already own the field.
+                if (transitVehicleFetch === coroutineContext[Job]) transitVehicleFetch = null
+            }
+            if (fetched.isEmpty() || !transitVehicleGate.accepts(request)) return@launch
+            // A rejected cell is recorded and skipped; every other cell is still published.
+            val outcome = TransitVehicleRefresh.applyCellAnswers(
+                fetched, ObehyVehicleStore.shared, transitVehicleBackoff, now(),
+            )
+            transitVehicleBackoff.clear()
+            transitVehicleBackoff.putAll(outcome.backoff)
+            // Only a 429 pauses every cell. Non-429 failures are bounded by their own backoff;
+            // a global 30 s gate here would block a new valid viewport after panning away.
+            transitVehicleRetryAt = outcome.rateLimitedUntil ?: 0L
+            refreshTransitVehicles()
         }
     }
 
     private fun refreshTransitVehicles() {
-        val bounds = map?.visibleBounds?.let {
+        val handle = map
+        val viewport = handle?.visibleBounds
+        if (handle != null && viewport != null) {
+            // Re-derive from the live camera: a batch started before a pan could otherwise leave
+            // retry state for a cell the new viewport no longer covers.
+            val current = Obehy.cellsForViewport(
+                viewport.latitudeSouth, viewport.longitudeWest,
+                viewport.latitudeNorth, viewport.longitudeEast,
+                Obehy.cellSizeForZoom(handle.cameraPosition.zoom),
+            )
+            transitVehicleBackoff.keys.retainAll(current.mapTo(mutableSetOf()) { it.key })
+            transitVehicleCells = current.size
+        }
+        val bounds = viewport?.let {
             SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
         }
         // The store is a shared multi-cell cache. The layer sees the current viewport and mode
@@ -1461,10 +1505,29 @@ class KiteMap(private val model: AppModel) {
         }
         val fresh = snapshot.count { it.isLive }
         val stale = snapshot.count { it.stale }
-        transitVehicleNote = transitVehicleProblem ?: when {
-            fresh > 0 && stale > 0 -> "Live from Oběhy · $fresh fresh, $stale stale"
-            fresh > 0 -> "Live from Oběhy · $fresh vehicle${if (fresh == 1) "" else "s"}"
-            stale > 0 -> "No fresh position now · $stale stale from Oběhy"
+        val status = TransitVehicleRefresh.status(
+            fresh = fresh,
+            stale = stale,
+            expectedCells = transitVehicleCells,
+            backoff = transitVehicleBackoff.values,
+        )
+        val partialReason = when {
+            TransitVehicleFailure.RATE_LIMITED in status.failures -> "some cells rate limited"
+            TransitVehicleFailure.INVALID_CELL in status.failures -> "one cell was rejected"
+            status.failures.isNotEmpty() -> "some cells unavailable"
+            else -> null
+        }
+        val partial = if (status.partial && partialReason != null) " · $partialReason" else ""
+        // Empty 200, stale-only, partial coverage and each hard failure keep distinct wording.
+        transitVehicleNote = when {
+            fresh > 0 && stale > 0 -> "Live from Oběhy · $fresh fresh, $stale stale$partial"
+            fresh > 0 -> "Live from Oběhy · $fresh vehicle${if (fresh == 1) "" else "s"}$partial"
+            stale > 0 -> "No fresh position now · $stale stale from Oběhy$partial"
+            // Mixed empty 200 + a failed cell: partial empty, not a total outage.
+            status.partial && partialReason != null -> "No live vehicles in the available cells · $partialReason."
+            TransitVehicleFailure.RATE_LIMITED in status.failures -> "Live vehicles are rate limited."
+            TransitVehicleFailure.INVALID_CELL in status.failures -> "Live-vehicle cell was rejected; zoom in or pan."
+            status.failures.isNotEmpty() -> "Live vehicles are unavailable."
             else -> "In this viewport no live vehicles are reported right now."
         }
     }

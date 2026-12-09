@@ -59,14 +59,25 @@ object Obehy {
         /** 0 means the network failed; 200 is a valid answer, possibly empty. */
         val code: Int,
         val error: String? = null,
+        /** A provider `Retry-After` on a 429, in milliseconds; null when absent or not seconds. */
+        val retryAfterMs: Long? = null,
     ) {
         val valid: Boolean get() = code == 200 && error == null
         val empty: Boolean get() = valid && vehicles.isEmpty()
+        /** The cell itself was rejected (422), not a temporary provider/network condition. */
+        val invalidCell: Boolean get() = code == 422
+        val rateLimited: Boolean get() = code == 429
     }
 
     /** A grid cell accepted by `/vehicles`: one aligned 1°, ½° or ¼° square. */
     data class VehicleCell(val size: Double, val west: Double, val south: Double, val east: Double, val north: Double) {
         val key: String get() = "obehy:${fmt("%.2f", size)}:${fmt("%.3f", west)},${fmt("%.3f", south)}"
+        /**
+         * The exact `bbox` query. Oběhy compares the text as well as the value: it accepts
+         * `17.25,49.5,17.5,49.75` but rejects `17.250000,49.500000,17.500000,49.750000` and
+         * `17.50,...` with 422 "bbox must be a cell of the map's grid". The old six-decimal
+         * `%.6f` text was the city-zoom live-vehicle outage; keep this canonical and minimal.
+         */
         val bbox: String get() = "${plain(west)},${plain(south)},${plain(east)},${plain(north)}"
     }
 
@@ -467,7 +478,10 @@ object Obehy {
 
     /** The small set of cells covering a viewport; empty when it would take more than [max]. */
     fun cellsForViewport(south: Double, west: Double, north: Double, east: Double, size: Double, max: Int = 4): List<VehicleCell> {
-        if (size !in setOf(1.0, 0.5, 0.25) || north < south || east < west) return emptyList()
+        if (size !in setOf(1.0, 0.5, 0.25)) return emptyList()
+        if (!south.isFinite() || !west.isFinite() || !north.isFinite() || !east.isFinite()) return emptyList()
+        if (north < -90.0 || south > 90.0 || west < -180.0 || east > 180.0) return emptyList()
+        if (north < south || east < west) return emptyList()
         val x0 = floor(west / size).toInt(); val x1 = floor(east / size).toInt()
         val y0 = floor(south / size).toInt(); val y1 = floor(north / size).toInt()
         if ((x1 - x0 + 1) * (y1 - y0 + 1) > max) return emptyList()
@@ -491,17 +505,21 @@ object Obehy {
         } catch (e: Exception) {
             return VehiclesAnswer(emptyList(), 0, "network")
         }
-        return parseVehicles(r.code, r.body)
+        return parseVehicles(r.code, r.body, retryAfterMs(r.headers["Retry-After"]))
     }
 
-    fun parseVehicles(code: Int, data: ByteArray?): VehiclesAnswer {
+    /** `Retry-After` in seconds, as documented for 429; an HTTP-date is left to the normal retry floor. */
+    fun retryAfterMs(value: String?): Long? =
+        value?.trim()?.toLongOrNull()?.takeIf { it in 1..86_400 }?.times(1_000L)
+
+    fun parseVehicles(code: Int, data: ByteArray?, retryAfterMs: Long? = null): VehiclesAnswer {
         if (code != 200) {
             val why = when (code) {
                 422 -> "invalid cell"
                 429 -> "rate limited"
                 else -> "HTTP $code"
             }
-            return VehiclesAnswer(emptyList(), code, why)
+            return VehiclesAnswer(emptyList(), code, why, retryAfterMs)
         }
         val root = data?.let { Json.obj(it) } ?: return VehiclesAnswer(emptyList(), code, "unreadable")
         val list = root["vehicles"].asMaps() ?: return VehiclesAnswer(emptyList(), code, "unreadable")
@@ -631,4 +649,14 @@ class ObehyVehicleStore {
     fun isEmpty(): Boolean = lock.locked { cells.isEmpty() }
 }
 
-private fun plain(v: Double): String = fmt("%.6f", v)
+/**
+ * Canonical decimal query text: six digits are enough for a coordinate, but trailing zeros are
+ * removed. Oběhy's viewport grammar rejects padded numbers (`17.250000`, `17.50`); see
+ * [Obehy.VehicleCell.bbox]. `-0.0` is written as `0`.
+ */
+private fun plain(v: Double): String {
+    if (v == 0.0) return "0"
+    var s = fmt("%.6f", v)
+    if (s.contains('.')) s = s.trimEnd('0').trimEnd('.')
+    return s
+}

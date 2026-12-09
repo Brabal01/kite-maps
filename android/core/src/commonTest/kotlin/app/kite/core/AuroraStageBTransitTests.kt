@@ -188,7 +188,8 @@ class AuroraStageBTransitTests {
         assertEquals(50.0, q.south, 1e-9)
         assertEquals(14.5, q.east, 1e-9)
         assertEquals(50.25, q.north, 1e-9)
-        assertEquals("14.250000,50.000000,14.500000,50.250000", q.bbox)
+        // Canonical minimal text: padded six-decimal values are the 422 the field QA reproduced.
+        assertEquals("14.25,50,14.5,50.25", q.bbox)
         assertNull(Obehy.cellFor(50.08, 14.42, 0.3))
         val prague = assertNotNull(Obehy.cellFor(50.08, 14.42, 0.25))
         val brno = assertNotNull(Obehy.cellFor(49.19, 16.61, 0.25))

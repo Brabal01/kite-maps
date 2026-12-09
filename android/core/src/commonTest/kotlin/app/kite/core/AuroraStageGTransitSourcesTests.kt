@@ -247,6 +247,81 @@ class AuroraStageGTransitSourcesTests {
         assertTrue(mapped[0].rides.single().line == mapped[1].rides.single().line)
     }
 
+    @Test
+    fun obehyVehicleBboxUsesTheCanonicalAlignedTextThatTheServerAccepts() {
+        // Live controls that returned 200: the same aligned cells written without padding.
+        assertEquals("17.25,49.5,17.5,49.75", assertNotNull(Obehy.cellFor(49.5930, 17.2510, 0.25)).bbox)
+        assertEquals("17,49.5,17.5,50", assertNotNull(Obehy.cellFor(49.5930, 17.2510, 0.5)).bbox)
+        assertEquals("17,49,18,50", assertNotNull(Obehy.cellFor(49.5930, 17.2510, 1.0)).bbox)
+
+        // The filed 422: the provider's grid grammar compares the text, so `17.250000` and
+        // `17.50` are rejected even though they are the same aligned square.
+        val rejection = Obehy.parseVehicles(
+            422,
+            """
+            {"type":"about:blank","title":"Invalid parameter","status":422,
+             "detail":"bbox must be a cell of the map's grid: a 1, 1/2 or 1/4 degree square on its own multiple inside Czechia, such as 14.25,50.5,14.5,50.75"}
+            """.trimIndent().encodeToByteArray(),
+        )
+        assertFalse(rejection.valid)
+        assertTrue(rejection.invalidCell)
+        assertEquals("invalid cell", rejection.error)
+        assertTrue(rejection.vehicles.isEmpty())
+    }
+
+    @Test
+    fun rateLimitAndRetryAfterStayDistinctFromARejectedCell() {
+        assertEquals(120_000L, Obehy.retryAfterMs("120"))
+        assertEquals(1_000L, Obehy.retryAfterMs("1"))
+        assertNull(Obehy.retryAfterMs("0"))
+        assertNull(Obehy.retryAfterMs("-5"))
+        assertNull(Obehy.retryAfterMs("Wed, 21 Oct 2015 07:28:00 GMT"))
+        assertNull(Obehy.retryAfterMs(null))
+
+        val limited = Obehy.parseVehicles(429, null, Obehy.retryAfterMs("120"))
+        assertTrue(limited.rateLimited)
+        assertFalse(limited.invalidCell)
+        assertEquals(120_000L, limited.retryAfterMs)
+        val unavailable = Obehy.parseVehicles(0, null)
+        assertFalse(unavailable.valid)
+        assertFalse(unavailable.rateLimited)
+        assertFalse(unavailable.invalidCell)
+    }
+
+    @Test
+    fun partialEmptyStaleAndInvalidAreDistinctLayerStates() {
+        val now = 1_800_000_000_000L
+        val rejected = VehicleCellBackoff(1, now + 300_000L, 422)
+        val freshPartial = TransitVehicleRefresh.status(3, 0, 4, listOf(rejected))
+        assertEquals(TransitVehicleFreshness.FRESH, freshPartial.freshness)
+        assertTrue(freshPartial.partial)
+        assertEquals(setOf(TransitVehicleFailure.INVALID_CELL), freshPartial.failures)
+        assertEquals(3, freshPartial.validCells)
+
+        val empty = TransitVehicleRefresh.status(0, 0, 1, emptyList())
+        assertEquals(TransitVehicleFreshness.NONE, empty.freshness)
+        assertFalse(empty.partial)
+        assertTrue(empty.failures.isEmpty())
+
+        val stalePartial = TransitVehicleRefresh.status(
+            0, 2, 3, listOf(VehicleCellBackoff(1, now + 30_000L, 0)),
+        )
+        assertEquals(TransitVehicleFreshness.STALE, stalePartial.freshness)
+        assertTrue(stalePartial.partial)
+        assertEquals(setOf(TransitVehicleFailure.UNAVAILABLE), stalePartial.failures)
+
+        val rateLimited = TransitVehicleRefresh.status(
+            0, 0, 1, listOf(VehicleCellBackoff(1, now + 60_000L, 429)),
+        )
+        assertEquals(TransitVehicleFreshness.NONE, rateLimited.freshness)
+        assertFalse(rateLimited.partial, "every cell failed, so this is rate limiting, not partial data")
+        assertEquals(setOf(TransitVehicleFailure.RATE_LIMITED), rateLimited.failures)
+
+        val invalid = TransitVehicleRefresh.status(0, 0, 1, listOf(rejected))
+        assertEquals(setOf(TransitVehicleFailure.INVALID_CELL), invalid.failures)
+        assertFalse(invalid.partial)
+    }
+
     private fun trip(id: String, line: String, headsign: String): TransitTrip {
         val leg = TransitLeg(
             isWalk = false, mode = "bus", line = line, path = listOf(prague, olomouc),

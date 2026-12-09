@@ -3,6 +3,7 @@ package app.kite.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -312,6 +313,259 @@ class AuroraMhdFollowUpTests {
             setOf("obehy-11", "transitous-11", "transitous-12"),
             merged.departures.map { it.tripId }.toSet(),
         )
+    }
+
+    @Test
+    fun theAppBboxIsCanonicalAtEveryGridSizeAndCellEdge() {
+        // The exact app-emitted request from Olomouc-Holice at city zoom. The old client sent the
+        // six-decimal text below; Oběhy rejects it with 422 "bbox must be a cell of the map's grid".
+        val quarter = assertNotNull(Obehy.cellFor(49.5930, 17.2510, 0.25))
+        val oldAppText = "${fmt("%.6f", quarter.west)},${fmt("%.6f", quarter.south)}," +
+            "${fmt("%.6f", quarter.east)},${fmt("%.6f", quarter.north)}"
+        assertEquals("17.250000,49.500000,17.500000,49.750000", oldAppText)
+        assertEquals("17.25,49.5,17.5,49.75", quarter.bbox)
+        assertNotEquals(oldAppText, quarter.bbox)
+        assertFalse(quarter.bbox.contains("000000"))
+
+        // The three documented control cells that answered 200 when sent canonically.
+        assertEquals("17.25,49.5,17.5,49.75", assertNotNull(Obehy.cellFor(49.5930, 17.2510, 0.25)).bbox)
+        assertEquals("17,49.5,17.5,50", assertNotNull(Obehy.cellFor(49.5930, 17.2510, 0.5)).bbox)
+        assertEquals("17,49,18,50", assertNotNull(Obehy.cellFor(49.5930, 17.2510, 1.0)).bbox)
+        // A zero meridian edge is written as `0`, never `-0` or a padded zero.
+        assertEquals("-0.25,51.5,0,51.75", assertNotNull(Obehy.cellFor(51.5, -0.13, 0.25)).bbox)
+
+        // A viewport touching the 17.5° edge spans both aligned cells; every bbox is minimal.
+        // North stays just below its grid line so this asserts the horizontal edge only.
+        val edge = Obehy.cellsForViewport(49.5, 17.25, 49.749, 17.5, 0.25)
+        assertEquals(listOf("17.25,49.5,17.5,49.75", "17.5,49.5,17.75,49.75"), edge.map { it.bbox })
+        val half = Obehy.cellsForViewport(49.5, 17.0, 49.999, 17.5, 0.5)
+        assertEquals(listOf("17,49.5,17.5,50", "17.5,49.5,18,50"), half.map { it.bbox })
+        val whole = Obehy.cellsForViewport(49.0, 17.0, 49.999, 18.0, 1.0)
+        assertEquals(listOf("17,49,18,50", "18,49,19,50"), whole.map { it.bbox })
+        // Exactly on a corner includes both touching rows as well (four cells, no rounding).
+        val corner = Obehy.cellsForViewport(49.5, 17.25, 49.75, 17.5, 0.25)
+        assertEquals(
+            listOf(
+                "17.25,49.5,17.5,49.75", "17.5,49.5,17.75,49.75",
+                "17.25,49.75,17.5,50", "17.5,49.75,17.75,50",
+            ),
+            corner.map { it.bbox },
+        )
+
+        // Non-grid sizes, non-finite viewports and viewports outside the coordinate range are refused.
+        assertTrue(Obehy.cellsForViewport(49.5, 17.25, 49.75, 17.5, 0.3).isEmpty())
+        assertTrue(Obehy.cellsForViewport(Double.NaN, 17.25, 49.75, 17.5, 0.25).isEmpty())
+        assertTrue(Obehy.cellsForViewport(49.5, 17.25, 49.75, 181.0, 0.25).isEmpty())
+        assertNull(Obehy.cellFor(49.5, 17.25, 0.3))
+    }
+
+    @Test
+    fun aRejectedCellDoesNotDiscardTheWorkingCellsAndStaysBounded() {
+        val store = ObehyVehicleStore()
+        val now = 1_800_000_000_000L
+        val working = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
+        val empty = Obehy.VehicleCell(0.25, 17.5, 49.5, 17.75, 49.75)
+        val rejected = Obehy.VehicleCell(0.25, 17.0, 49.5, 17.25, 49.75)
+        val answers = listOf(
+            VehicleCellFetch(working, Obehy.VehiclesAnswer(listOf(vehicle("pid:1", now)), 200)),
+            // The rejected cell sits in the middle: the cell fetched after it must still publish.
+            VehicleCellFetch(rejected, Obehy.VehiclesAnswer(emptyList(), 422, "invalid cell")),
+            VehicleCellFetch(empty, Obehy.VehiclesAnswer(emptyList(), 200)),
+        )
+
+        val outcome = TransitVehicleRefresh.applyCellAnswers(answers, store, emptyMap(), now)
+        assertEquals(listOf(working, empty), outcome.published, "a 422 must not stop later or earlier cells")
+        assertEquals(now, store.snapshot(now).single().positionAt)
+        assertEquals(1, outcome.backoff.size)
+        val failed = assertNotNull(outcome.backoff[rejected.key])
+        assertEquals(1, failed.attempts)
+        assertEquals(422, failed.code)
+        assertEquals(now + TransitVehicleRefresh.invalidCellRetryMs, failed.retryAt)
+        assertNull(outcome.rateLimitedUntil)
+
+        val status = TransitVehicleRefresh.status(
+            fresh = 1, stale = 0, expectedCells = 3, backoff = outcome.backoff.values,
+        )
+        assertEquals(TransitVehicleFreshness.FRESH, status.freshness)
+        assertTrue(status.partial)
+        assertEquals(setOf(TransitVehicleFailure.INVALID_CELL), status.failures)
+        assertEquals(2, status.validCells)
+        assertEquals(1, status.failedCells)
+
+        // The rejected cell is not retried inside its window; the working cells are.
+        assertEquals(listOf(working, empty), TransitVehicleRefresh.retryable(
+            listOf(working, empty, rejected), outcome.backoff, now + 1,
+        ))
+        assertTrue(TransitVehicleRefresh.retryable(
+            listOf(rejected), outcome.backoff, now + TransitVehicleRefresh.invalidCellRetryMs - 1,
+        ).isEmpty())
+        assertEquals(
+            listOf(rejected),
+            TransitVehicleRefresh.retryable(
+                listOf(rejected), outcome.backoff, now + TransitVehicleRefresh.invalidCellRetryMs,
+            ),
+        )
+    }
+
+    @Test
+    fun aPartialEmptyBatchIsNotReportedAsATotalFailure() {
+        val now = 1_800_000_000_000L
+        // One aligned cell answered a valid empty 200; the other was rejected.
+        val rejected = VehicleCellBackoff(1, now + TransitVehicleRefresh.invalidCellRetryMs, 422)
+        val partial = TransitVehicleRefresh.status(0, 0, 2, listOf(rejected))
+        assertEquals(TransitVehicleFreshness.NONE, partial.freshness)
+        assertTrue(partial.partial, "an empty 200 plus one failed cell is partial, not a total outage")
+        assertEquals(setOf(TransitVehicleFailure.INVALID_CELL), partial.failures)
+        assertEquals(1, partial.validCells)
+
+        // Every cell failed: no valid-empty cell exists, so this is a full failure.
+        val allFailed = TransitVehicleRefresh.status(0, 0, 1, listOf(rejected))
+        assertFalse(allFailed.partial)
+        assertEquals(0, allFailed.validCells)
+        assertFalse(TransitVehicleRefresh.status(0, 0, 1, emptyList()).partial)
+    }
+
+    @Test
+    fun panningAwayFromARejectedCellIsNotGloballyPaused() {
+        val now = 1_800_000_000_000L
+        val rejected = Obehy.VehicleCell(0.25, 17.25, 49.5, 17.5, 49.75)
+        val nextView = Obehy.VehicleCell(0.25, 17.5, 49.5, 17.75, 49.75)
+        val outcome = TransitVehicleRefresh.applyCellAnswers(
+            listOf(VehicleCellFetch(rejected, Obehy.VehiclesAnswer(emptyList(), 422, "invalid cell"))),
+            ObehyVehicleStore(), emptyMap(), now,
+        )
+
+        // A 422 sets no global deadline; its own bounded backoff is all that applies.
+        assertNull(outcome.rateLimitedUntil)
+        assertEquals(setOf(rejected.key), outcome.backoff.keys)
+        assertTrue(TransitVehicleRefresh.canStart(inFlight = false, retryAt = 0L, now = now))
+        assertEquals(listOf(nextView), TransitVehicleRefresh.retryable(listOf(nextView), outcome.backoff, now))
+
+        // A 429 is the only failure that pauses the whole layer.
+        val limited = TransitVehicleRefresh.applyCellAnswers(
+            listOf(VehicleCellFetch(rejected, Obehy.VehiclesAnswer(emptyList(), 429, "rate limited", retryAfterMs = 60_000L))),
+            ObehyVehicleStore(), emptyMap(), now,
+        )
+        val deadline = assertNotNull(limited.rateLimitedUntil)
+        assertFalse(TransitVehicleRefresh.canStart(inFlight = false, retryAt = deadline, now = now + 1))
+    }
+
+    @Test
+    fun a429HonoursRetryAfterAndDoesNotHammerTheProvider() {
+        val store = ObehyVehicleStore()
+        val cell = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
+        val now = 1_800_000_000_000L
+        val limited = Obehy.VehiclesAnswer(emptyList(), 429, "rate limited", retryAfterMs = 90_000L)
+
+        val first = TransitVehicleRefresh.applyCellAnswers(
+            listOf(VehicleCellFetch(cell, limited)), store, emptyMap(), now,
+        )
+        assertEquals(now + 90_000L, first.rateLimitedUntil)
+        assertEquals(90_000L, assertNotNull(first.backoff[cell.key]).retryAt - now)
+        assertTrue(first.published.isEmpty())
+        assertTrue(TransitVehicleRefresh.retryable(listOf(cell), first.backoff, now + 89_999L).isEmpty())
+        assertEquals(listOf(cell), TransitVehicleRefresh.retryable(listOf(cell), first.backoff, now + 90_000L))
+
+        // A second 429 honours the provider again instead of growing unbounded or retrying at once.
+        val second = TransitVehicleRefresh.applyCellAnswers(
+            listOf(VehicleCellFetch(cell, limited)), store, first.backoff, now + 90_000L,
+        )
+        val paused = assertNotNull(second.backoff[cell.key])
+        assertEquals(2, paused.attempts)
+        assertEquals(now + 180_000L, paused.retryAt)
+
+        // Without Retry-After the documented one-minute floor applies, capped for safety.
+        val noHeader = TransitVehicleRefresh.failureBackoff(limited.copy(retryAfterMs = null), 1, now)
+        assertEquals(now + TransitVehicleRefresh.rateLimitRetryMs, noHeader.retryAt)
+        val huge = TransitVehicleRefresh.failureBackoff(limited.copy(retryAfterMs = 86_400_000L), 1, now)
+        assertEquals(now + TransitVehicleRefresh.maxRetryMs, huge.retryAt)
+    }
+
+    @Test
+    fun emptyStaleAndUnavailableStatesAreNotInterchangeable() {
+        val now = 1_800_000_000_000L
+        val empty = Obehy.parseVehicles(200, """{"vehicles":[]}""".encodeToByteArray())
+        assertTrue(empty.valid)
+        assertTrue(empty.empty)
+        val emptyStatus = TransitVehicleRefresh.status(0, 0, 1, emptyList())
+        assertEquals(TransitVehicleFreshness.NONE, emptyStatus.freshness)
+        assertFalse(emptyStatus.partial)
+        assertTrue(emptyStatus.failures.isEmpty())
+
+        val store = ObehyVehicleStore()
+        val cell = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
+        store.put(cell.key, listOf(vehicle("stale", now - 120_000L)), now)
+        val stale = store.snapshot(now).single()
+        assertTrue(stale.stale)
+        assertFalse(stale.isLive)
+        assertTrue(TransitVehicleSelection.visible(listOf(stale), freshOnly = true).isEmpty())
+        val staleStatus = TransitVehicleRefresh.status(0, 1, 1, emptyList())
+        assertEquals(TransitVehicleFreshness.STALE, staleStatus.freshness)
+
+        val unavailable = TransitVehicleRefresh.status(
+            0, 0, 1, listOf(TransitVehicleRefresh.failureBackoff(Obehy.VehiclesAnswer(emptyList(), 0, "network"), 1, now)),
+        )
+        assertEquals(setOf(TransitVehicleFailure.UNAVAILABLE), unavailable.failures)
+        assertFalse(unavailable.partial, "all cells failed: unavailable, not partially empty")
+        assertEquals(0, unavailable.validCells)
+    }
+
+    @Test
+    fun aLateAnswerFromAnOlderBatchCannotReplaceTheNewerOne() {
+        val store = ObehyVehicleStore()
+        val cell = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
+        val now = 1_800_000_000_000L
+        val gate = TransitResponseGate()
+        val older = gate.begin()
+        // Pan/zoom or a newer batch owns the viewport now.
+        gate.invalidate()
+        val newer = gate.begin()
+        val answer = Obehy.VehiclesAnswer(listOf(vehicle("fresh", now)), 200)
+        assertFalse(TransitVehicleRefresh.accepts(answer, gate, older, active = true))
+        assertTrue(TransitVehicleRefresh.accepts(answer, gate, newer, active = true))
+
+        val freshOutcome = TransitVehicleRefresh.applyCellAnswers(
+            listOf(VehicleCellFetch(cell, answer)), store, emptyMap(), now,
+        )
+        assertEquals(1, freshOutcome.published.size)
+        // The old batch is rejected before publication, so it cannot inject a row.
+        assertFalse(TransitVehicleRefresh.accepts(answer, gate, older, active = true))
+        assertEquals(listOf("fresh"), store.snapshot(now).map { it.id })
+    }
+
+    @Test
+    fun twoStationaryCyclesRefreshTheWorkingCellWhileTheRejectedOneBacksOff() {
+        val store = ObehyVehicleStore()
+        var backoff: Map<String, VehicleCellBackoff> = emptyMap()
+        val working = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
+        val rejected = Obehy.VehicleCell(0.25, 17.0, 49.5, 17.25, 49.75)
+        val cells = listOf(working, rejected)
+        var now = 1_800_000_000_000L
+        val seen = mutableListOf<Long>()
+
+        repeat(2) { cycle ->
+            now += ObehyVehicleStore.freshMs + 1_000L
+            val due = TransitVehicleRefresh.dueCells(cells, store, now)
+            val pending = TransitVehicleRefresh.retryable(due, backoff, now)
+            if (cycle == 0) assertEquals(cells, pending)
+            else assertEquals(listOf(working), pending, "the rejected cell must still be backing off")
+
+            val results = buildList {
+                add(VehicleCellFetch(working, Obehy.VehiclesAnswer(listOf(vehicle("pid:1", now)), 200)))
+                // Production does not fetch the rejected cell again while it is backing off.
+                if (cycle == 0) add(VehicleCellFetch(rejected, Obehy.VehiclesAnswer(emptyList(), 422, "invalid cell")))
+            }
+            val outcome = TransitVehicleRefresh.applyCellAnswers(results, store, backoff, now)
+            backoff = outcome.backoff
+            val snap = store.snapshot(now).single()
+            assertEquals(now, snap.positionAt)
+            assertTrue(snap.isLive)
+            seen += snap.positionAt!!
+        }
+        assertEquals(2, seen.size)
+        assertTrue(seen[1] > seen[0], "the second stationary fetch must publish a newer position")
+        assertEquals(1, backoff.size, "each cycle is one bounded attempt, not an inner retry loop")
+        assertTrue(TransitVehicleRefresh.retryable(listOf(rejected), backoff, now).isEmpty())
     }
 
     @Test
