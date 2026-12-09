@@ -125,15 +125,17 @@ object Overpass {
             val found = parse(data) ?: emptyList()
             val w = parseWays(data)
             val lights = parseSignalNodes(data)
+            val localBearings = signalWayBearings(data)
+            val localLines = signalWayLines(data)
             for (c in found) cams[c.id] = c
             ways += w
             zones += averageZones(data, line)
             signals += lights
-            for ((node, bearings) in signalWayBearings(data)) wayBearings[node] = bearings
-            for ((node, lines) in signalWayLines(data)) {
+            for ((node, bearings) in localBearings) wayBearings[node] = bearings
+            for ((node, lines) in localLines) {
                 wayLines[node] = wayLines[node].orEmpty() + lines
             }
-            RoadCache.shared.add(w, found, lights)
+            RoadCache.shared.add(w, found, lights, localBearings, localLines)
             // This stretch's answer is the whole truth about its cameras: one the map has dropped goes.
             RoadCache.shared.forgetCameras(piece, found.map { it.id }.toSet(), speed, plate)
         }

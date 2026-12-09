@@ -95,7 +95,7 @@ object LaneGuidance {
      * never manufacture advice.
      */
     fun advice(lanes: List<Lane>): LaneAdvice? {
-        if (lanes.isEmpty() || lanes.any { it.synthetic }) return null
+        if (lanes.isEmpty() || lanes.any { it.synthetic || !it.known }) return null
         val active = lanes.any { it.active }
         val valid = lanes.indices.filter { if (active) lanes[it].active else lanes[it].valid }
         val first = valid.firstOrNull() ?: return null

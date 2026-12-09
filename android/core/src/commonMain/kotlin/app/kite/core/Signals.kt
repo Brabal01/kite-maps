@@ -174,6 +174,21 @@ object Signals {
     fun fromNode(node: Overpass.SignalNode): RoadSignal =
         RoadSignal(id(node.id, node.kind, node.at), node.kind, node.at, osmNodeId = node.id)
 
+    /**
+     * Merge a newer answer into an early one by stable node id. A later partial route reply may
+     * cover only the far end; it must not erase an already-proven near-term signal. A newer object
+     * with the same id replaces the earlier projection, and passed objects stay for the selection
+     * filter to drop by kilometrage.
+     */
+    fun mergeSignals(existing: List<RoadSignal>, incoming: List<RoadSignal>): List<RoadSignal> {
+        if (incoming.isEmpty()) return existing
+        if (existing.isEmpty()) return incoming.sortedBy { it.alongMeters ?: 0.0 }
+        val merged = LinkedHashMap<String, RoadSignal>()
+        for (signal in existing) merged[signal.id] = signal
+        for (signal in incoming) merged[signal.id] = signal
+        return merged.values.sortedBy { it.alongMeters ?: 0.0 }
+    }
+
     fun revision(signal: RoadSignal): Long = revision(listOf(signal))
 
     /** Order-independent revision of the whole set. Empty means 0, never a made-up id. */

@@ -508,6 +508,8 @@ class AuroraStageBGpsAndLaneTests {
         assertNull(LaneGuidance.advice(czech), "no provider recommendation must not become one")
         val turn = step(ManeuverType.TURN_RIGHT, 120.0, czech)
         assertEquals(czech, LaneGuide.strip(turn), "ordered arrows remain visible")
+        assertEquals(czech, LaneGuidance.hudStrip(turn, 100.0, TravelMode.DRIVE),
+            "the real Valhalla arrows reach the HUD strip")
         assertNull(LaneGuide.lanes(turn), "the advice-bearing view stays honest")
 
         // The active lane is the recommendation; an explicitly valid neighbour stays usable.

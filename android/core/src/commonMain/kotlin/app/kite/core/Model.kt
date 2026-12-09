@@ -94,6 +94,10 @@ data class Lane(
     val active: Boolean = false,
     /** Drawn from route/merge geometry rather than provider lane data; never used for lane advice. */
     val synthetic: Boolean = false,
+    /** From a mapped `turn:lanes` way rather than the routing provider's own lane payload. */
+    val mapped: Boolean = false,
+    /** False when the source lane's turn indication is unknown; unknown never becomes advice. */
+    val known: Boolean = true,
 )
 
 data class Maneuver(

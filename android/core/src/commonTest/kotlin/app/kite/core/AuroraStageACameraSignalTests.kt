@@ -154,6 +154,23 @@ class AuroraStageACameraSignalTests {
     }
 
     @Test
+    fun anEarlyNearTermSignalSurvivesALaterPartialRouteReply() {
+        val early = RoadSignal("osm:node:1", RoadSignalKind.TRAFFIC_SIGNALS, ll(49.5900, 17.2420), alongMeters = 120.0)
+        val far = RoadSignal("osm:node:9", RoadSignalKind.LEVEL_CROSSING, ll(49.5900, 17.3000), alongMeters = 9_000.0)
+        assertEquals(listOf(early), Signals.mergeSignals(listOf(early), emptyList()),
+            "a short route keeps its only exact signal when no wider reply exists yet")
+        val partial = Signals.mergeSignals(listOf(early), listOf(far))
+        assertEquals(listOf("osm:node:1", "osm:node:9"), partial.map { it.id },
+            "a later partial full-route answer cannot erase the early near-term object")
+        val updated = early.copy(location = ll(49.59001, 17.24201), alongMeters = 121.0)
+        val replaced = Signals.mergeSignals(listOf(early, far), listOf(updated))
+        assertEquals(2, replaced.size)
+        assertEquals(121.0, replaced.first { it.id == early.id }.alongMeters)
+        assertEquals(listOf("osm:node:9"), Signals.mergeSignals(listOf(early), listOf(far))
+            .filter { it.id != early.id }.map { it.id })
+    }
+
+    @Test
     fun aSameDirectionLightOffsetFromTheLaneCentrelineStillNeedsItsOwnRoadTopology() {
         val line = listOf(ll(49.5900, 17.2400), ll(49.5900, 17.2500))
         val ourWay = listOf(ll(49.5900, 17.2390), ll(49.5900, 17.2510))

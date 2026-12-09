@@ -31,20 +31,46 @@ class AuroraStageACacheTests {
             val old = cache.along(line)
             assertTrue(old.cameras.isEmpty(), "old unverifiable cameras must not be shown")
             assertEquals(listOf(7L), old.ways.map { it.id })
-            assertEquals(1, old.signals.size)
+            assertTrue(old.signals.isEmpty(),
+                "a signal record without direction/parent-way context cannot prove its approach")
 
             cache.add(
                 emptyList(),
                 listOf(RoadCamera(10, RoadCamera.Kind.SPEED, ll(50.902, -1.4001), maxspeedKmh = 50.0)),
+                listOf(
+                    Overpass.SignalNode(
+                        11, ll(50.903, -1.400), RoadSignalKind.STOP_SIGN,
+                        directionTag = "forward", stopAll = false,
+                    ),
+                    Overpass.SignalNode(
+                        12, ll(50.903, -1.400), RoadSignalKind.STOP_SIGN,
+                        directionTag = "backward", stopAll = false,
+                    ),
+                ),
+                wayBearings = mapOf(11L to listOf(0.0), 12L to listOf(0.0)),
+                wayLines = mapOf(
+                    11L to listOf(listOf(ll(50.902, -1.400), ll(50.904, -1.400))),
+                    12L to listOf(listOf(ll(50.902, -1.400), ll(50.904, -1.400))),
+                ),
+            )
+            // A viewport refresh has no parent-way topology. It must not erase the exact-route
+            // direction/parent evidence that makes signal 11 valid and 12 invalid for this line.
+            cache.add(
                 emptyList(),
+                emptyList(),
+                listOf(Overpass.SignalNode(11, ll(50.903, -1.400), RoadSignalKind.STOP_SIGN)),
             )
             cache.flush()
             val saved = assertNotNull(Json.obj(file.readBytes()))
             assertEquals(RoadCache.cameraSchema, saved["cameraSchema"].int())
+            assertEquals(RoadCache.signalSchema, saved["signalSchema"].int())
             val cams = saved["cameras"].asMaps().orEmpty()
             assertEquals(listOf(10L), cams.mapNotNull { it["id"].long() })
             assertEquals(1, saved["ways"].asList()?.size)
-            assertEquals(1, saved["signals"].asList()?.size)
+            assertEquals(2, saved["signals"].asList()?.size)
+            val warm = RoadCache(file.path).along(line)
+            assertEquals(listOf("osm:node:11"), warm.signals.map { it.id },
+                "a saved signal keeps the context its direction check needs")
             assertEquals(listOf(10L), cache.along(line).cameras.map { it.id })
         } finally {
             file.delete()

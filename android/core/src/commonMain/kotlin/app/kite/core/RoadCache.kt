@@ -9,10 +9,17 @@ import kotlin.math.floor
  * every reroute restarts, with no speed limit on screen.
  */
 class RoadCache(private val file: String? = defaultFile) {
+    /** A signal keeps its direction/facing and the parent-way evidence used to validate it. */
+    private data class SignalRecord(
+        val node: Overpass.SignalNode,
+        val wayBearings: List<Double> = emptyList(),
+        val wayLines: List<List<LatLng>> = emptyList(),
+    )
+
     private class Store {
         val ways = LinkedHashMap<Long, Overpass.LimitWay>()
         val cameras = LinkedHashMap<Long, RoadCamera>()
-        val signals = LinkedHashMap<Long, RoadSignal>()
+        val signals = LinkedHashMap<Long, SignalRecord>()
     }
 
     private val lock = KLock()
@@ -35,6 +42,13 @@ class RoadCache(private val file: String? = defaultFile) {
          * Ways and signals have their own identity and are kept.
          */
         const val cameraSchema = 2
+
+        /**
+         * Signals v2 retain facing, the namespaced direction tag and parent-way geometry. A v1
+         * record cannot prove which approach it controls, so it is discarded and refreshed instead
+         * of letting a warm cache disagree with the live direction checks.
+         */
+        const val signalSchema = 2
     }
 
     private fun loaded(): Store {
@@ -65,15 +79,34 @@ class RoadCache(private val file: String? = defaultFile) {
                     }
                 }
                 // An old camera list is simply not loaded: its ids cannot be reclassified, so
-                // dropping it forces a fresh viewport/route answer. Ways and signals stay.
-                for (g in root?.get("signals").asMaps() ?: emptyList()) {
-                    val id = g["id"].long() ?: continue
-                    val lat = g["lat"].num() ?: continue
-                    val lng = g["lng"].num() ?: continue
-                    // Older caches knew only traffic lights; an unknown kind stays that, never a guess.
-                    val kind = RoadSignalKind.fromKey(g["kind"].text()) ?: RoadSignalKind.TRAFFIC_SIGNALS
-                    val at = LatLng(lat, lng)
-                    s.signals[id] = RoadSignal(Signals.id(id, kind, at), kind, at, osmNodeId = id)
+                // dropping it forces a fresh viewport/route answer. Ways stay.
+                if ((root?.get("signalSchema").int() ?: 0) >= signalSchema) {
+                    for (g in root?.get("signals").asMaps() ?: emptyList()) {
+                        val id = g["id"].long() ?: continue
+                        val lat = g["lat"].num() ?: continue
+                        val lng = g["lng"].num() ?: continue
+                        val kind = RoadSignalKind.fromKey(g["kind"].text())
+                            ?: RoadSignalKind.TRAFFIC_SIGNALS
+                        val bearings = g["bearings"].asList()
+                            ?.mapNotNull { it.num() }.orEmpty()
+                        val ways = g["ways"].asList().orEmpty().mapNotNull { raw ->
+                            raw.asList().orEmpty().mapNotNull { p ->
+                                val xy = p.asList() ?: return@mapNotNull null
+                                val a = xy.getOrNull(0).num() ?: return@mapNotNull null
+                                val b = xy.getOrNull(1).num() ?: return@mapNotNull null
+                                LatLng(a, b)
+                            }.takeIf { it.size >= 2 }
+                        }
+                        val node = Overpass.SignalNode(
+                            id = id,
+                            at = LatLng(lat, lng),
+                            kind = kind,
+                            facing = g["facing"].num(),
+                            directionTag = g["direction"].text(),
+                            stopAll = g["stopAll"] == true,
+                        )
+                        s.signals[id] = SignalRecord(node, bearings, ways)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -86,14 +119,36 @@ class RoadCache(private val file: String? = defaultFile) {
         return s
     }
 
-    /** Remembers one Overpass answer. */
-    fun add(ways: List<Overpass.LimitWay>, cameras: List<RoadCamera>, signals: List<Overpass.SignalNode>) {
+    /** Remembers one Overpass answer, including the parent-way evidence used by direction checks. */
+    fun add(
+        ways: List<Overpass.LimitWay>,
+        cameras: List<RoadCamera>,
+        signals: List<Overpass.SignalNode>,
+        wayBearings: Map<Long, List<Double>> = emptyMap(),
+        wayLines: Map<Long, List<List<LatLng>>> = emptyMap(),
+    ) {
         var start: Boolean
         lock.locked {
             val s = loaded()
             for (w in ways) if (w.id != 0L) s.ways[w.id] = w
             for (c in cameras) if (c.id != 0L) s.cameras[c.id] = c.copy(quiet = false)
-            for (g in signals) if (g.id != 0L) s.signals[g.id] = Signals.fromNode(g)
+            for (g in signals) if (g.id != 0L) {
+                val incomingBearings = wayBearings[g.id].orEmpty()
+                val incomingLines = wayLines[g.id].orEmpty()
+                val previous = s.signals[g.id]
+                // A viewport answer has no parent-way topology. Never let it replace a richer
+                // exact-route record with one whose direction checks can no longer be proven.
+                if (previous != null && incomingBearings.isEmpty() && incomingLines.isEmpty()) {
+                    val mergedNode = g.copy(
+                        facing = g.facing ?: previous.node.facing,
+                        directionTag = g.directionTag ?: previous.node.directionTag,
+                        stopAll = g.stopAll || previous.node.stopAll,
+                    )
+                    s.signals[g.id] = previous.copy(node = mergedNode)
+                } else {
+                    s.signals[g.id] = SignalRecord(g, incomingBearings, incomingLines)
+                }
+            }
             if (s.ways.size > maxWays) {
                 // The map keeps the order roads were first remembered in: the oldest half goes.
                 for (id in s.ways.keys.take(s.ways.size - maxWays / 2)) s.ways.remove(id)
@@ -147,7 +202,7 @@ class RoadCache(private val file: String? = defaultFile) {
         lock.locked {
             val s = loaded()
             val gone = s.signals.filter { (id, g) ->
-                id !in kept && g.location.lat in south..north && g.location.lng in west..east
+                id !in kept && g.node.at.lat in south..north && g.node.at.lng in west..east
             }.keys.toList()
             if (gone.isEmpty()) return
             for (id in gone) s.signals.remove(id)
@@ -164,6 +219,7 @@ class RoadCache(private val file: String? = defaultFile) {
             val s = store ?: return
             text = Json.write(mapOf(
                 "cameraSchema" to cameraSchema,
+                "signalSchema" to signalSchema,
                 "ways" to s.ways.values.map { mapOf("id" to it.id, "kmh" to it.kmh, "line" to it.line.map { p -> listOf(p.lat, p.lng) }) },
                 "cameras" to s.cameras.values.map {
                     mapOf("id" to it.id, "kind" to if (it.kind == RoadCamera.Kind.PLATE) "plate" else "speed",
@@ -171,8 +227,16 @@ class RoadCache(private val file: String? = defaultFile) {
                         "kmh" to it.maxspeedKmh, "average" to it.average, "directions" to it.directions,
                         "active" to it.active)
                 },
-                "signals" to s.signals.map { (id, g) ->
-                    mapOf("id" to id, "kind" to g.kind.key, "lat" to g.location.lat, "lng" to g.location.lng)
+                "signals" to s.signals.map { (id, record) ->
+                    mapOf(
+                        "id" to id, "kind" to record.node.kind.key,
+                        "lat" to record.node.at.lat, "lng" to record.node.at.lng,
+                        "facing" to record.node.facing,
+                        "direction" to record.node.directionTag,
+                        "stopAll" to record.node.stopAll,
+                        "bearings" to record.wayBearings,
+                        "ways" to record.wayLines.map { line -> line.map { p -> listOf(p.lat, p.lng) } },
+                    )
                 },
             ))
         }
@@ -180,12 +244,23 @@ class RoadCache(private val file: String? = defaultFile) {
         Disk.write(f, text.encodeToByteArray())
     }
 
-    data class Known(val cameras: List<RoadCamera>, val ways: List<Overpass.LimitWay>, val signals: List<RoadSignal>)
+    data class Known(
+        val cameras: List<RoadCamera>,
+        val ways: List<Overpass.LimitWay>,
+        val signals: List<RoadSignal>,
+        /** Exact node context for the route query, so a warm cache obeys the same direction checks. */
+        val signalNodes: List<Overpass.SignalNode> = emptyList(),
+        val signalWayBearings: Map<Long, List<Double>> = emptyMap(),
+        val signalWayLines: Map<Long, List<List<LatLng>>> = emptyMap(),
+    )
 
     /** Signals remembered inside a viewport, used to draw the map before a fresh answer arrives. */
     fun signalsIn(south: Double, west: Double, north: Double, east: Double, limit: Int = 500): List<RoadSignal> {
         val all = lock.locked { loaded().signals.values.toList() }
-        return all.filter { it.location.lat in south..north && it.location.lng in west..east }.take(limit)
+        return all.map { it.node }
+            .filter { it.at.lat in south..north && it.at.lng in west..east }
+            .take(limit)
+            .map { Signals.fromNode(it) }
     }
 
     /** What's known within about 200 m of [line]: the ways, cameras and lights a live answer would hold. */
@@ -205,7 +280,21 @@ class RoadCache(private val file: String? = defaultFile) {
         while (m <= cum.last()) { samples.add(Geo.point(line, m, cum)); m += 200 }
         for (p in samples) for (dy in listOf(-cell, 0.0, cell)) for (dx in listOf(-cell, 0.0, cell)) cells.add(key(p.lat + dy, p.lng + dx))
         fun near(p: LatLng) = key(p.lat, p.lng) in cells
-        return Known(WazeCameras.merge(cams0.filter { near(it.location) }, waze), ways0.filter { w -> w.line.any { near(it) } },
-            Overpass.signalsOnRoute(sig0.filter { near(it.location) }.map { Overpass.SignalNode(it.osmNodeId, it.location, it.kind) }, line))
+        val nearSignals = sig0.filter { near(it.node.at) }
+        val bearings = mutableMapOf<Long, List<Double>>()
+        val wayLines = mutableMapOf<Long, List<List<LatLng>>>()
+        for (record in nearSignals) {
+            if (record.wayBearings.isNotEmpty()) bearings[record.node.id] = record.wayBearings
+            if (record.wayLines.isNotEmpty()) wayLines[record.node.id] = record.wayLines
+        }
+        val nodes = nearSignals.map { it.node }
+        return Known(
+            cameras = WazeCameras.merge(cams0.filter { near(it.location) }, waze),
+            ways = ways0.filter { w -> w.line.any { near(it) } },
+            signals = Overpass.signalsOnRoute(nodes, line, bearings, wayLines),
+            signalNodes = nodes,
+            signalWayBearings = bearings,
+            signalWayLines = wayLines,
+        )
     }
 }

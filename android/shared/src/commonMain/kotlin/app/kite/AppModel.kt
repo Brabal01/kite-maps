@@ -1274,8 +1274,34 @@ class AppModel {
                     scope.launch {
                         val decorated = sorted.map { it.attachMeasuredFlow(settings.traffic) }
                         if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
-                        if (directions?.routes?.get(m)?.map { it.id } != sorted.map { it.id }) return@launch
-                        edit { it.copy(routes = it.routes + (m to decorated)) }
+                        // Keep any lane enrichment that landed meanwhile: this update owns only
+                        // measured-flow fields, not the whole route object.
+                        val byId = decorated.associateBy { it.id }
+                        edit { state ->
+                            val current = state.routes[m].orEmpty()
+                            state.copy(routes = state.routes + (m to current.map { cur ->
+                                byId[cur.id]?.let {
+                                    cur.copy(
+                                        measuredTrafficSpans = it.measuredTrafficSpans,
+                                        trafficAttribution = it.trafficAttribution,
+                                    )
+                                } ?: cur
+                            }))
+                        }
+                        mapTick++
+                    }
+                    if (sorted.any { it.source == "apple" }) scope.launch {
+                        val enriched = sorted.map { if (it.source == "apple") TurnLaneGuide.enrich(it) ?: it else it }
+                        if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
+                        val byId = enriched.associateBy { it.id }
+                        edit { state ->
+                            val current = state.routes[m].orEmpty()
+                            state.copy(routes = state.routes + (m to current.map { cur ->
+                                byId[cur.id]?.takeIf { it.maneuvers.size == cur.maneuvers.size }?.let { e ->
+                                    cur.copy(maneuvers = e.maneuvers)
+                                } ?: cur
+                            }))
+                        }
                         mapTick++
                     }
                 }

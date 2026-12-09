@@ -2345,8 +2345,11 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
         return want.firstOrNull { it in lane.indications } ?: lane.indications[0]
     }
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        val anyActive = lanes.any { it.active }
-        val anyInvalid = lanes.any { !it.valid }
+        val anyActive = lanes.any { it.known && it.active }
+        val anyInvalid = lanes.any { it.known && !it.valid }
+        // An unknown lane is neutral evidence, not an invalid one: it must never create the
+        // explicit valid/invalid split that LaneGuidance.advice withholds.
+        val anyUnknown = lanes.any { !it.known }
         // Every provider lane is drawn in its physical left-to-right order: trimming the strip
         // would make a right-lane recommendation point at a lane that is not on screen.
         val laneW = when {
@@ -2360,11 +2363,12 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
                 Box(Modifier.size(laneW, laneH).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.08f)))
                 return@forEach
             }
-            val usable = lane.valid || lane.active
+            val usable = lane.known && (lane.valid || lane.active)
             // A provider-active lane is the strongest recommendation. Without one, an explicit
-            // invalid/valid split also distinguishes the usable lanes; all-valid unranked lanes
-            // remain honest neutral arrows, never a fabricated preferred lane.
-            val recommended = lane.active || (!anyActive && anyInvalid && lane.valid)
+            // invalid/valid split also distinguishes the usable lanes; all-valid or any-unknown
+            // lanes remain honest neutral arrows, never a fabricated preferred lane.
+            val recommended = lane.known && !anyUnknown &&
+                (lane.active || (!anyActive && anyInvalid && lane.valid))
             Box(
                 Modifier
                     .size(laneW, laneH)

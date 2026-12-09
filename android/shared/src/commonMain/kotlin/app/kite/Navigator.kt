@@ -176,13 +176,17 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private var cameraSpokenAt = 0L
     private var cameraSpokenLimit: Double? = null
     private var joinedRoute = false
-    private var fullRoadData = false
+
     private var matchedLimits = false
+    private var fullRoadData = false
     private var matchedWays: List<Overpass.LimitWay> = emptyList()
     /** Merges on this route that are really a lane gain (where along the route), said nothing. */
     private var quietMerges: Set<Double> = emptySet()
     /** The road matcher's lane counts into each roundabout on this route. */
     private var entryLanes: List<RoundaboutEntry> = emptyList()
+    /** Mapped turn-lane enrichment runs once per accepted Apple route, then on approach refreshes. */
+    private var turnLaneJob: Job? = null
+    private var turnLaneAt = 0L
     /** Called after arrival; a transit phase uses [onArrived] for an immediate transition. */
     var onFinished: (() -> Unit)? = null
     var onArrived: (() -> Unit)? = null
@@ -324,6 +328,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             }
             if (route0.mode == TravelMode.DRIVE) {
                 refreshMeasuredFlow(force = route0.measuredTrafficSpans.isEmpty())
+                loadTurnLanes()
             }
         }
     }
@@ -529,6 +534,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
         announce(p)
         refreshMeasuredFlow()
+        maybeLoadTurnLanes()
         checkTraffic(p, loc)
         checkCameras(p)
         checkWaze(p)
@@ -660,6 +666,41 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
     }
 
+    /**
+     * Apple supplies the route and its steps but no lane payload. Fill only missing lane fields
+     * from verified OSM `turn:lanes`; every instruction, shape and maneuver identity stays Apple's.
+     */
+    /** A later batch may not have covered this approach yet; refresh only when it matters. */
+    private fun maybeLoadTurnLanes() {
+        if (route.mode != TravelMode.DRIVE || route.source != "apple") return
+        val next = progress?.nextIndex?.let { route.maneuvers.getOrNull(it) } ?: return
+        if (next.lanes.isNotEmpty() || turnLaneJob?.isActive == true) return
+        if (since(turnLaneAt) < 20) return
+        loadTurnLanes()
+    }
+
+    private fun loadTurnLanes() {
+        if (route.mode != TravelMode.DRIVE || route.source != "apple") return
+        if (route.maneuvers.none { it.lanes.isEmpty() && !it.silent }) return
+        turnLaneJob?.cancel()
+        turnLaneAt = now()
+        val start = route
+        turnLaneJob = scope.launch {
+            val enriched = TurnLaneGuide.enrich(start.deep()) ?: return@launch
+            if (route.id != start.id || route.maneuvers.size != enriched.maneuvers.size) return@launch
+            val steps = route.maneuvers.mapIndexed { i, m ->
+                val e = enriched.maneuvers[i]
+                if (m.lanes.isEmpty() && e.lanes.isNotEmpty() &&
+                    m.type == e.type && m.alongMeters == e.alongMeters &&
+                    e.lanesAt == e.alongMeters
+                ) {
+                    m.copy(lanes = e.lanes, lanesAt = e.lanesAt)
+                } else m
+            }
+            route = route.copy(maneuvers = steps.toMutableList())
+        }
+    }
+
     /** New steps on the same route line: what was already said stays said, step by step. */
     private fun useSteps(steps0: List<Maneuver>) {
         val steps = steps0.map { if (it.type == ManeuverType.MERGE && it.alongMeters in quietMerges) it.copy(silent = true) else it }
@@ -678,6 +719,16 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     private fun setLimits(l: List<SpeedLimit>) { route = route.copy(speedLimits = l) }
+
+    /** Keep an early near-term signal when a later partial route reply knows only its far end. */
+    private fun mergeSignals(incoming: List<RoadSignal>) {
+        if (incoming.isEmpty()) return
+        val merged = Signals.mergeSignals(routeSignals, incoming)
+        if (merged != routeSignals) {
+            routeSignals = merged
+            camerasTick++
+        }
+    }
 
     private fun loadCameras() {
         routeCameras = emptyList()
@@ -731,15 +782,21 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             val known = withContext(Dispatchers.Default) {
                 val k = RoadCache.shared.along(line)
                 val cams = CameraAlerts.project(k.cameras.filter { if (it.kind == RoadCamera.Kind.SPEED) speed else plate }, line)
-                Triple(cams, if (k.ways.isEmpty()) emptyList() else Overpass.speedLimits(k.ways, line), k.signals)
+                Triple(
+                    cams,
+                    if (k.ways.isEmpty()) emptyList() else Overpass.speedLimits(k.ways, line),
+                    k.signals,
+                )
             }
-            if (route.id != id || fullRoadData) return
-            if (known.second.isNotEmpty() && !matchedLimits) setLimits(known.second)
-            routeCameras = onOurSide(known.first)
-            zones = CameraAlerts.averageZones(known.first)
-            // The viewport cache has no parent-way topology or direction. Showing its traffic
-            // lights here could leak an opposite/side-street approach into active guidance; the
-            // exact route signal query below owns this set instead.
+            if (route.id != id) return
+            if (!fullRoadData) {
+                if (known.second.isNotEmpty() && !matchedLimits) setLimits(known.second)
+                routeCameras = onOurSide(known.first)
+                zones = CameraAlerts.averageZones(known.first)
+            }
+            // Exact cached signals still merge after a partial full-route reply; the saved
+            // records keep the same facing/direction/parent-way evidence the live answer had.
+            mergeSignals(known.third)
             camerasTick++
         }
         scope.launch { useKnown() }
@@ -748,26 +805,27 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         // with no such evidence start the bounded signals-only route query. The full route answer
         // below then refreshes the same set. A replaced route id invalidates the prefetch.
         val prefetched = RouteSignalPrefetch.take(id)
-        if (prefetched != null) {
-            routeSignals = prefetched
-            camerasTick++
-        }
+        prefetched?.let { mergeSignals(it) }
         scope.launch {
             val signals = prefetched
                 ?: RouteSignalPrefetch.await(id)
                 ?: Overpass.alongRoute(line, speed = false, plate = false, limits = false)?.signals
                 ?: return@launch
-            if (route.id != id || fullRoadData) return@launch
-            routeSignals = signals
-            camerasTick++
+            if (route.id != id) return@launch
+            mergeSignals(signals)
         }
         val cum = Geo.cumulative(line)
+        // A long drive's route-wide multi-piece query can take a while. Publish a short exact
+        // lookahead first, independently of the Valhalla limit matcher, so near-term lights,
+        // STOP signs and crossings do not wait for the far end. The full answer below merges by
+        // stable id and cannot erase these early results.
         if (cum.last() > 8000) {
             val start = Geo.slice(line, 0.0, 6000.0, cum)
             scope.launch {
-                val limits = !matcher.await()
-                Overpass.alongRoute(start, speed, plate, limits) ?: return@launch
-                useKnown()
+                val near = Overpass.alongRoute(start, speed = false, plate = false, limits = false)
+                    ?.signals ?: return@launch
+                if (route.id != id) return@launch
+                mergeSignals(near)
             }
         }
         scope.launch {
@@ -786,7 +844,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             routeCameras = onOurSide(CameraAlerts.project(found.cameras, line))
             if (!matchedLimits) setLimits(Overpass.speedLimits(found.ways, line))
             zones = CameraAlerts.merge(found.zones, CameraAlerts.averageZones(routeCameras))
-            routeSignals = found.signals
+            mergeSignals(found.signals)
             camerasTick++
         }
     }
@@ -803,18 +861,14 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 it.kind == RoadSignalKind.PEDESTRIAN_CROSSING
         }
         val prefetched = RouteSignalPrefetch.take(id)
-        if (prefetched != null) {
-            routeSignals = crossings(prefetched)
-            camerasTick++
-        }
+        prefetched?.let { mergeSignals(crossings(it)) }
         scope.launch {
             val found = prefetched
                 ?: RouteSignalPrefetch.await(id)
                 ?: Overpass.alongRoute(line, speed = false, plate = false, limits = false)?.signals
                 ?: return@launch
             if (route.id != id) return@launch
-            routeSignals = crossings(found)
-            camerasTick++
+            mergeSignals(crossings(found))
         }
     }
 
@@ -1570,6 +1624,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         onRouteChanged?.invoke()
         // A preview route may already carry fresh measured flow; a reroute/candidate may not.
         refreshMeasuredFlow(force = fresh.measuredTrafficSpans.isEmpty())
+        loadTurnLanes()
     }
 
     /** Something the app needs to tell the driver mid-drive, where a notice wouldn't be seen. */
