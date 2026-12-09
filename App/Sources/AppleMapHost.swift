@@ -54,10 +54,7 @@ private final class AuroraPolyline: MKPolyline {
     var colorHex: Int64 = 0x007AFF
     var baseWidth: CGFloat = 6.2
     var lineWidth: CGFloat = 6.2
-    var casingWidth: CGFloat = 8.2
     var lineAlpha: CGFloat = 1.0
-    var hasCasing: Bool = false
-    var casingColor: UIColor? = nil
     var isDashed: Bool = false
     var isAlternative: Bool = false
     var routeIndex: Int32 = -1
@@ -70,16 +67,24 @@ private final class AuroraPolyline: MKPolyline {
  * maneuver highlight, measurement. Foreign overlays are never reordered.
  */
 private enum AuroraLineRole: Int {
+    case baseCasing = -10
     case base = 0
     case alternative = 10
+    case drivenCasing = 19
     case driven = 20
+    case activeRouteCasing = 29
     case activeRoute = 30
     case traffic = 40
+    case maneuverCasing = 49
     case maneuver = 50
     case measure = 60
 }
 
 private func auroraLineRole(_ id: String) -> AuroraLineRole {
+    if id.hasPrefix("casing:route-main-") { return .activeRouteCasing }
+    if id == "casing:route-done" { return .drivenCasing }
+    if id == "casing:preview-highlight" { return .maneuverCasing }
+    if id.hasPrefix("casing:") { return .baseCasing }
     if id.hasPrefix("route-main-") { return .activeRoute }
     if id == "preview-highlight" { return .maneuver }
     if id.hasPrefix("traffic-") { return .traffic }
@@ -141,35 +146,6 @@ private func normalizedOverlayItems(_ items: [MapPolylineItem]) -> [MapPolylineI
             return lhs.index < rhs.index
         }
         .map { $0.item }
-}
-
-/** A thin dark casing plus one solid core: the active route stays readable on light and dark maps. */
-private final class AuroraPolylineRenderer: MKPolylineRenderer {
-    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        let poly = overlay as? AuroraPolyline
-        guard let poly, poly.hasCasing, !poly.isDashed else {
-            super.draw(mapRect, zoomScale: zoomScale, in: context)
-            return
-        }
-        // MKOverlayRenderer works in map points; dividing by zoomScale gives a constant screen edge.
-        // The casing width follows the same RouteLineScale curve as the core, so one zoom never has
-        // a thicker border on one segment than another.
-        let casingWidth = poly.casingWidth
-        // MKOverlayPathRenderer's path can be nil before the first super.draw. Build it explicitly
-        // for the casing so a first snapshot / style refresh cannot silently drop the edge.
-        if path == nil { createPath() }
-        context.saveGState()
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        let casing = poly.casingColor?.withAlphaComponent(0.72 * poly.lineAlpha)
-            ?? UIColor(white: 0.02, alpha: 0.52 * poly.lineAlpha)
-        context.setStrokeColor(casing.cgColor)
-        context.setLineWidth(casingWidth / zoomScale)
-        if let path { context.addPath(path) }
-        context.strokePath()
-        context.restoreGState()
-        super.draw(mapRect, zoomScale: zoomScale, in: context)
-    }
 }
 
 private final class AppleMapHostController: NSObject, AppleMapController, MKMapViewDelegate, UIGestureRecognizerDelegate {
@@ -524,7 +500,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             present.insert(item.id)
             let count = item.coords.count
             let existing = renderedPolylines[item.id]
-            let styleKey = "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.casing)|\(item.casingColorHex)|\(item.routeIndex)"
+            let styleKey = "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.routeIndex)"
             let sameStyle = renderedPolylineStyle[item.id] == styleKey
             let stillOnMap = existing.map { isOverlayAttached($0) } ?? false
             if count >= 2, let existing, sameStyle, existing.pointCount == count, stillOnMap {
@@ -555,8 +531,6 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             poly.baseWidth = CGFloat(item.width)
             applyRouteWidths(poly, zoom: routeZoom())
             poly.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
-            poly.hasCasing = item.casing
-            poly.casingColor = item.casingColorHex != 0 ? uiColor(item.casingColorHex) : nil
             poly.isDashed = item.dashed
             poly.isAlternative = item.isAlternative
             poly.routeIndex = item.routeIndex
@@ -603,7 +577,6 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private func applyRouteWidths(_ poly: AuroraPolyline, zoom: Double, renderer: MKOverlayRenderer? = nil) {
         let base = Double(poly.baseWidth)
         poly.lineWidth = CGFloat(RouteLineScale.shared.width(base: base, zoom: zoom))
-        poly.casingWidth = CGFloat(RouteLineScale.shared.casingWidth(base: base, extra: 2.0, zoom: zoom))
         if let r = renderer as? MKPolylineRenderer {
             r.lineWidth = poly.lineWidth
             r.setNeedsDisplay()
@@ -1250,7 +1223,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         guard let poly = overlay as? AuroraPolyline else {
             return MKOverlayRenderer(overlay: overlay)
         }
-        let renderer = AuroraPolylineRenderer(polyline: poly)
+        // Pure native MapKit vector renderer: no custom raster `draw` pass, so 3D-pitched tile
+        // LODs and bends share one uniform stroke width. Casing is its own paired overlay below.
+        let renderer = MKPolylineRenderer(polyline: poly)
         renderer.strokeColor = uiColor(poly.colorHex).withAlphaComponent(poly.lineAlpha)
         renderer.lineWidth = poly.lineWidth
         renderer.lineCap = .round

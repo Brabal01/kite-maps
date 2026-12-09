@@ -7,16 +7,24 @@ package app.kite.core
  * of this plan and keep their own position.
  */
 enum class MapOverlayRole(val rank: Int) {
+    /** Wide contrast casing under a background line, so the core stays a native vector stroke. */
+    BASE_CASING(-10),
     /** Transit lines/legs and any other background line that belongs under the route. */
     BASE(0),
     /** Planned alternatives and the dashed faster-route offer. */
     ALTERNATIVE(10),
+    /** Wide contrast casing immediately under the driven part. */
+    DRIVEN_CASING(19),
     /** The already driven part of the active route. */
     DRIVEN(20),
+    /** Wide contrast casing immediately under the one active route. */
+    ACTIVE_ROUTE_CASING(29),
     /** Exactly one active route. */
     ACTIVE_ROUTE(30),
     /** Traffic spans painted over the active route. */
     TRAFFIC(40),
+    /** Wide contrast casing immediately under the previewed maneuver. */
+    MANEUVER_CASING(49),
     /** Previewed junction/maneuver. */
     MANEUVER(50),
     /** Browse-only two-point measurement. */
@@ -82,6 +90,10 @@ data class MapOverlayPlan(
  */
 object MapOverlayPlanner {
     fun roleOf(id: String): MapOverlayRole = when {
+        id.startsWith("casing:route-main-") -> MapOverlayRole.ACTIVE_ROUTE_CASING
+        id == "casing:route-done" -> MapOverlayRole.DRIVEN_CASING
+        id == "casing:preview-highlight" -> MapOverlayRole.MANEUVER_CASING
+        id.startsWith("casing:") -> MapOverlayRole.BASE_CASING
         id.startsWith("route-main-") -> MapOverlayRole.ACTIVE_ROUTE
         id == "preview-highlight" -> MapOverlayRole.MANEUVER
         id.startsWith("traffic-") -> MapOverlayRole.TRAFFIC
@@ -90,6 +102,8 @@ object MapOverlayPlanner {
         id == "measure-line" -> MapOverlayRole.MEASURE
         else -> MapOverlayRole.BASE
     }
+
+    fun casingId(id: String): String = "casing:$id"
 
     /** Snapshot order normalized to roles and stable identities. Invalid lines are gone. */
     fun normalize(items: List<MapOverlayLine>): List<MapOverlayLine> {

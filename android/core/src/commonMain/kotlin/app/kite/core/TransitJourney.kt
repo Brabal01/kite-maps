@@ -194,6 +194,73 @@ object TransitRides {
     }
 }
 
+/** One real gap between arriving at a stop and the next ride leaving it. */
+data class TransitWait(
+    val atName: String,
+    val from: Long?,
+    val until: Long?,
+    val seconds: Double,
+    /** The ride leg this wait precedes, so the UI can insert it in the itinerary order. */
+    val legIndex: Int = 0,
+)
+
+/**
+ * Itinerary time split into what the rider actually does. A long wait is not a long ride:
+ * providers may report both in one duration, so the UI must label them separately.
+ */
+data class TransitTiming(
+    val totalSeconds: Double,
+    val rideSeconds: Double,
+    val walkSeconds: Double,
+    val waitSeconds: Double,
+    val waits: List<TransitWait>,
+) {
+    /** A wait long enough that "total duration" alone would be misleading. */
+    val materialWait: Boolean get() = waitSeconds >= TransitTimingRules.MATERIAL_WAIT_SECONDS
+    val firstWaitSeconds: Double get() = waits.firstOrNull()?.seconds ?: 0.0
+}
+
+object TransitTimingRules {
+    const val MATERIAL_WAIT_SECONDS = 5 * 60.0
+
+    fun of(trip: TransitTrip): TransitTiming {
+        val rides = trip.legs.filter { !it.isWalk }
+        val rideSeconds = rides.sumOf { maxOf(0.0, it.durationSeconds) }
+        val walkSeconds = trip.legs.filter { it.isWalk }.sumOf { maxOf(0.0, it.durationSeconds) }
+        val waits = mutableListOf<TransitWait>()
+        trip.legs.forEachIndexed { index, leg ->
+            if (leg.isWalk) return@forEachIndexed
+            val previous = trip.legs.getOrNull(index - 1)
+            val previousEnd = previous?.arrive ?: previous?.scheduledArrive ?: trip.depart
+            val depart = leg.depart ?: leg.scheduledDepart
+            if (previousEnd != null && depart != null && depart > previousEnd) {
+                val seconds = (depart - previousEnd) / 1000.0
+                // Sub-minute differences are scheduling noise, not a rider-visible wait.
+                if (seconds >= 60.0) {
+                    waits += TransitWait(
+                        atName = previous?.toName?.takeIf { it.isNotBlank() }
+                            ?: leg.fromName.ifBlank { "the stop" },
+                        from = previousEnd,
+                        until = depart,
+                        seconds = seconds,
+                        legIndex = index,
+                    )
+                }
+            }
+        }
+        val waitSeconds = waits.sumOf { it.seconds }
+        val total = trip.durationSeconds.takeIf { it > 0 }
+            ?: ((trip.arrive ?: 0L) - (trip.depart ?: 0L)).coerceAtLeast(0L) / 1000.0
+        return TransitTiming(
+            totalSeconds = total,
+            rideSeconds = rideSeconds,
+            walkSeconds = walkSeconds,
+            waitSeconds = waitSeconds,
+            waits = waits,
+        )
+    }
+}
+
 data class TransitJourneyPlan(
     val trip: TransitTrip,
     val phases: List<TransitPhase>,

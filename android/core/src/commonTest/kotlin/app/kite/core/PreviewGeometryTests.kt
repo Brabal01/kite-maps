@@ -46,6 +46,20 @@ class PreviewGeometryTests {
     }
 
     @Test
+    fun aProviderRailBendRemainsExactThroughSliceAndOverlaySelection() {
+        val bend = LatLng(49.5945, 17.2545)
+        val line = listOf(LatLng(49.5900, 17.2500), bend, LatLng(49.6000, 17.2600))
+        val leg = TransitLeg(false, "RAIL", path = line)
+        leg.shapeKind = "provider"
+        assertEquals(line, TransitGeometry.mapPath(leg), "the shared rail bend is not replaced by a chord")
+        val cum = Geo.cumulative(line)
+        val sliced = Geo.slice(line, 5.0, cum.last() - 5.0, cum)
+        assertTrue(sliced.any { it == bend }, "the slice crossing the rail bend retains the real vertex")
+        val mapPath = TransitGeometry.mapPath(leg)
+        assertTrue(mapPath != null && mapPath.first() == line.first() && mapPath.last() == line.last())
+    }
+
+    @Test
     fun aSouthboundApproachPointsSouthUp() {
         val line = listOf(LatLng(0.010, 0.0), LatLng(0.0, 0.0))
         assertEquals(180.0, PreviewCamera.arrivalBearing(line, Geo.length(line))!!, 0.5)

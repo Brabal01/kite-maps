@@ -148,6 +148,7 @@ fun DirectionsOverlay(model: AppModel) {
 private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: TransitTrip) {
     val dark = LocalDark.current
     val firstRide = trip.rides.firstOrNull()
+    val timing = TransitTimingRules.of(trip)
     val waitMins = firstRide?.depart?.let { max(0, ((it - nowMillis()) / 60_000L).toInt()) }
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -180,11 +181,25 @@ private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: Transit
             }
             if (waitMins != null) {
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(if (waitMins <= 0) "Now" else "$waitMins min", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                    Text("${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}",
-                        fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
+                    // "Wait" is time until boarding; the line below is the in-vehicle ride the
+                    // traveller actually sees. A 253-minute itinerary for a 19-minute ride is not
+                    // 19 minutes of travel.
+                    Text(
+                        if (waitMins <= 0) "Now" else "Wait $waitMins min",
+                        fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                    )
+                    Text(
+                        "${Fmt.shortDuration(timing.rideSeconds)} ride · ${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}",
+                        fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f),
+                    )
                 }
             }
+        }
+        if (timing.materialWait) {
+            Text(
+                "Wait ${Fmt.shortDuration(timing.waitSeconds)} · ride ${Fmt.shortDuration(timing.rideSeconds)} · total ${Fmt.shortDuration(trip.durationSeconds)}",
+                fontSize = KType.caption, color = Color.White.copy(alpha = 0.86f),
+            )
         }
         if (!d.previewOnly) {
             AuroraPrimaryButton(
@@ -979,6 +994,7 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
 @Composable
 fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean = false) {
     val dark = LocalDark.current
+    val timing = TransitTimingRules.of(trip)
     val startName = trip.legs.firstOrNull { !it.isWalk }?.fromName
         ?: trip.legs.firstOrNull()?.fromName.orEmpty()
     val endName = trip.legs.lastOrNull { !it.isWalk }?.toName
@@ -1007,10 +1023,19 @@ fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean =
             }
             if (best) Text("Best", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Color.White,
                 modifier = Modifier.clip(CircleShape).background(Aurora.accent(dark)).padding(horizontal = 8.dp, vertical = 3.dp))
-            Text(Fmt.duration(trip.durationSeconds), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
+            Column(horizontalAlignment = Alignment.End) {
+                Text(Fmt.duration(trip.durationSeconds), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
+                Text("total", fontSize = KType.caption2, color = secondaryText)
+            }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}", fontSize = KType.caption, color = secondaryText)
+            if (timing.materialWait) {
+                Text(
+                    "Wait ${Fmt.shortDuration(timing.waitSeconds)} · ride ${Fmt.shortDuration(timing.rideSeconds)}",
+                    fontSize = KType.caption2, color = Aurora.violet(dark),
+                )
+            }
             if (trip.realtime) Text("Live", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Vela.open)
             else Text("Timetable", fontSize = KType.caption2, color = secondaryText)
             trip.rides.firstOrNull()?.delayMinutes?.let { late ->
@@ -1026,6 +1051,13 @@ fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean =
                 val previous = trip.legs.getOrNull(i - 1)
                 val previousArrive = previous?.arrive
                 val depart = leg.depart
+                if (i == 0 && !leg.isWalk && timing.firstWaitSeconds >= 60.0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Schedule, null, tint = Aurora.violet(dark), modifier = Modifier.size(14.dp))
+                        Text("Wait ${kotlin.math.round(timing.firstWaitSeconds / 60.0).toLong()} min",
+                            fontSize = KType.caption2, color = Aurora.violet(dark))
+                    }
+                }
                 if (i > 0 && previousArrive != null && depart != null && depart - previousArrive >= 60_000) {
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Schedule, null, tint = Aurora.violet(dark), modifier = Modifier.size(14.dp))
@@ -1330,10 +1362,25 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
 }
 
 @Composable
-fun TransitSteps(model: AppModel, trip: TransitTrip) {    val dark = LocalDark.current
+fun TransitSteps(model: AppModel, trip: TransitTrip) {
+    val dark = LocalDark.current
+    val timing = TransitTimingRules.of(trip)
     fun times(t: Long?, text: String) = t?.let { "${clock(it)}  $text" } ?: text
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         trip.legs.forEachIndexed { idx, leg ->
+            timing.waits.firstOrNull { it.legIndex == idx }?.let { wait ->
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 36.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Filled.Schedule, null, tint = Aurora.violet(dark), modifier = Modifier.size(15.dp))
+                    Text(
+                        times(wait.from, "Wait ${Fmt.duration(wait.seconds)}") + " at ${wait.atName}",
+                        fontSize = KType.caption, color = Aurora.violet(dark),
+                    )
+                }
+            }
             val legColor = if (leg.isWalk) secondaryText else Color(0xFF000000 or TransitStyle.baseColor(leg))
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(24.dp)) {
@@ -1346,6 +1393,10 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {    val dark = LocalDark.c
                     if (leg.isWalk) {
                         Text(if (leg.toName.isEmpty() || leg.toName == "END") "Walk to destination" else "Walk to ${leg.toName}", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText)
                         Text("${Fmt.duration(leg.durationSeconds)} · ${Fmt.distance(leg.distanceMeters)}", fontSize = KType.caption, color = secondaryText)
+                        if (TransitGeometry.mapPath(leg) == null) {
+                            Text("Walking route unavailable · follow the stop-to-stop direction.",
+                                fontSize = KType.caption2, color = Vela.closed)
+                        }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.tap { model.openTransitLine(leg.tripId, trip) }) { LineChip(leg) }

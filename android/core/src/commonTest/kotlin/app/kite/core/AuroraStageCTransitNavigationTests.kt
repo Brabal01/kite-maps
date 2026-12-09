@@ -97,6 +97,105 @@ class AuroraStageCTransitNavigationTests {
     )
 
     @Test
+    fun onlyGenuineWalkGeometryIsDrawnAndMissingEndpointsStayFetchable() {
+        val provider = TransitLeg(true, "WALK", path = listOf(a, b))
+        provider.shapeKind = "provider"
+        assertNotNull(TransitGeometry.mapPath(provider))
+        assertTrue(!TransitGeometry.needsWalkGeometry(provider))
+
+        val straight = TransitLeg(true, "WALK", path = listOf(a, d))
+        straight.shapeKind = "straight"
+        assertNull(TransitGeometry.mapPath(straight), "two endpoints are not a walked shape")
+        assertTrue(TransitGeometry.needsWalkGeometry(straight))
+        assertEquals(a to d, TransitGeometry.walkEndpoints(straight))
+
+        val twoStop = TransitLeg(true, "WALK", path = listOf(a, d))
+        twoStop.shapeKind = "stops"
+        assertNull(TransitGeometry.mapPath(twoStop))
+        assertTrue(TransitGeometry.needsWalkGeometry(twoStop))
+        val threeStop = TransitLeg(true, "WALK", path = listOf(a, b, d))
+        threeStop.shapeKind = "stops"
+        assertNotNull(TransitGeometry.mapPath(threeStop))
+        assertTrue(TransitGeometry.isApproximate(threeStop))
+
+        val noShape = TransitLeg(true, "WALK")
+        noShape.stopTimes = listOf(stop("a", "Stop A", a, 0L, 0), stop("d", "Stop D", d, 1_000L, 1))
+        assertNull(TransitGeometry.mapPath(noShape))
+        assertTrue(TransitGeometry.needsWalkGeometry(noShape))
+        assertEquals(a to d, TransitGeometry.walkEndpoints(noShape))
+
+        val fetched = TransitLeg(true, "WALK", path = listOf(a, b, c))
+        fetched.shapeKind = "routing"
+        assertEquals(listOf(a, b, c), TransitGeometry.mapPath(fetched),
+            "a fetched pedestrian route is drawn exactly, not simplified or snapped")
+
+        val rail = TransitLeg(false, "RAIL", path = listOf(a, b, c))
+        rail.shapeKind = "provider"
+        assertEquals(listOf(a, b, c), TransitGeometry.mapPath(rail),
+            "the provider's bend survives; no straight connector or basemap snap")
+    }
+
+    @Test
+    fun aWalkRideTransferWalkTripKeepsEveryGenuineLegSeparate() {
+        val access = TransitLeg(true, "WALK", path = listOf(a, b)); access.shapeKind = "provider"
+        val firstRide = ride("trip-1")
+        val transfer = TransitLeg(true, "WALK", path = listOf(c, d)); transfer.shapeKind = "provider"
+        val secondRide = ride("trip-2", line = "4", stops = listOf(stop("c", "Stop C", c, 1_000, 0), stop("d", "Stop D", d, 2_000, 1)))
+        val missingEgress = TransitLeg(true, "WALK", path = emptyList()); missingEgress.shapeKind = "routing"
+        val trip = TransitTrip(0L, 5_000L, 5_000.0, 1, listOf(access, firstRide, transfer, secondRide, missingEgress))
+        val legs = TransitGeometry.drawableLegs(trip)
+        assertEquals(listOf(0, 1, 2, 3), legs.map { it.first }, "the missing egress is not invented")
+        assertEquals(a, legs[0].second.first())
+        assertEquals(d, legs[2].second.last())
+        assertTrue(legs[1].second.size >= 4 && legs[3].second.size >= 2)
+    }
+
+    @Test
+    fun photoFourWaitIsNotTheRideDurationAndIsLabelledAsMaterial() {
+        // 00:19 plan, first boarding 04:25, ride 04:25–04:44. The provider total can differ from
+        // the wall-clock sum; the UI must distinguish waiting from in-vehicle time either way.
+        val start = 0L
+        val rideDepart = 246 * 60_000L
+        val rideArrive = rideDepart + 19 * 60_000L
+        val ride = TransitLeg(false, "BUS", depart = rideDepart, arrive = rideArrive,
+            durationSeconds = 19 * 60.0, path = listOf(a, b))
+        ride.shapeKind = "provider"
+        val trip = TransitTrip(start, rideArrive, 253 * 60.0, 0, listOf(ride), id = "photo-4")
+        val timing = TransitTimingRules.of(trip)
+        assertEquals(246 * 60.0, timing.waitSeconds, 0.001)
+        assertEquals(19 * 60.0, timing.rideSeconds, 0.001)
+        assertEquals(253 * 60.0, timing.totalSeconds, 0.001)
+        assertTrue(timing.materialWait)
+        assertEquals(0, timing.waits.single().legIndex)
+        assertTrue(timing.waitSeconds > timing.rideSeconds * 10,
+            "the 246-minute wait must never be presented as the 19-minute ride")
+    }
+
+    @Test
+    fun aTransferWaitIsCountedWhileAnOrdinaryTripHasNoMaterialWait() {
+        val walk = TransitLeg(true, "WALK", depart = 0L, arrive = 600_000L, durationSeconds = 600.0, path = listOf(a, b))
+        walk.shapeKind = "provider"
+        val first = TransitLeg(false, "TRAM", depart = 600_000L, arrive = 1_200_000L, durationSeconds = 600.0, path = listOf(b, c))
+        first.shapeKind = "provider"
+        val transfer = TransitLeg(true, "WALK", depart = 1_200_000L, arrive = 1_500_000L, durationSeconds = 300.0, path = listOf(c, d))
+        transfer.shapeKind = "provider"
+        val second = TransitLeg(false, "BUS", depart = 1_860_000L, arrive = 2_460_000L, durationSeconds = 600.0, path = listOf(d, a))
+        second.shapeKind = "provider"
+        val withTransfer = TransitTrip(0L, 2_460_000L, 2_460.0, 1, listOf(walk, first, transfer, second))
+        val timing = TransitTimingRules.of(withTransfer)
+        assertEquals(360.0, timing.waitSeconds, 0.001)
+        assertEquals(1_200.0, timing.rideSeconds, 0.001)
+        assertEquals(900.0, timing.walkSeconds, 0.001)
+        assertEquals(3, timing.waits.single().legIndex)
+
+        val noWait = TransitTrip(0L, 1_200_000L, 1_200.0, 0, listOf(
+            walk.copy(arrive = 600_000L), first.copy(depart = 600_000L, arrive = 1_200_000L),
+        ))
+        assertTrue(!TransitTimingRules.of(noWait).materialWait)
+        assertTrue(TransitTimingRules.of(noWait).waits.isEmpty())
+    }
+
+    @Test
     fun liveFixRequiresTheExactTripAndServiceDateAndBeingFresh() {
         val p = phase()
         val live = TransitRides.status(p, now = 2_500, vehicle = vehicle(), user = null)

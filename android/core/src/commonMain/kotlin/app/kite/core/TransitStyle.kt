@@ -12,6 +12,10 @@ import kotlin.math.pow
  * official operator colour. Text is kept readable on both by WCAG contrast.
  */
 object TransitStyle {
+    /** Lighter navigation blue, readable on both basemaps; transit rides keep provider colours. */
+    const val NAVIGATION_BLUE_LIGHT = 0x0A84FFL
+    const val NAVIGATION_BLUE_DARK = 0x4DA3FFL
+
     const val ACTIVE_RIDE_WIDTH = 4.2
     const val CONTEXT_RIDE_WIDTH = 2.8
     const val WALK_WIDTH = 3.2
@@ -21,6 +25,8 @@ object TransitStyle {
 
     private const val BLACK = 0x000000L
     private const val WHITE = 0xFFFFFFL
+
+    fun navigationBlue(dark: Boolean): Long = if (dark) NAVIGATION_BLUE_DARK else NAVIGATION_BLUE_LIGHT
 
     /** Distinct, documented fallback colours; none of them claims to be an operator's colour. */
     fun fallbackColor(v: TransitLeg.Vehicle): Long = when (v) {
@@ -115,7 +121,15 @@ object TransitStyle {
 object TransitGeometry {
     fun mapPath(leg: TransitLeg): List<LatLng>? {
         if (leg.path.size < 2) return null
-        if (leg.isWalk) return leg.path
+        if (leg.isWalk) return when (leg.shapeKind) {
+            // A provider path or a route Kite fetched from the pedestrian router is genuine.
+            "provider", "routing" -> leg.path
+            // Stop-to-stop walking is real but approximate; two points alone are a straight
+            // connector, not a walked shape.
+            "stops" -> leg.path.takeIf { it.size >= 3 }
+            // "straight" and "none" are explicitly not drawn; AppModel resolves them.
+            else -> null
+        }
         return when (leg.shapeKind) {
             "provider" -> leg.path
             "stops" -> leg.path.takeIf { it.size >= 3 }
@@ -123,7 +137,23 @@ object TransitGeometry {
         }
     }
 
-    fun isApproximate(leg: TransitLeg): Boolean = !leg.isWalk && leg.shapeKind == "stops"
+    /** The two real endpoints of a walk leg, from its calls first and its path second. */
+    fun walkEndpoints(leg: TransitLeg): Pair<LatLng, LatLng>? {
+        if (!leg.isWalk) return null
+        fun point(stop: TransitStop?): LatLng? =
+            stop?.lat?.let { lat -> stop.lng?.let { lng -> LatLng(lat, lng) } }
+        val from = point(leg.stopTimes.firstOrNull()) ?: leg.path.firstOrNull()
+        val to = point(leg.stopTimes.lastOrNull()) ?: leg.path.lastOrNull()
+        if (from == null || to == null || from.distanceTo(to) < 1.0) return null
+        return from to to
+    }
+
+    /** True when a walk has known endpoints but needs Kite's pedestrian router. */
+    fun needsWalkGeometry(leg: TransitLeg): Boolean =
+        leg.isWalk && mapPath(leg) == null && walkEndpoints(leg) != null
+
+    fun isApproximate(leg: TransitLeg): Boolean =
+        (leg.isWalk && leg.shapeKind == "stops") || (!leg.isWalk && leg.shapeKind == "stops")
 
     /** One path per leg, in trip order. Used by both renderers; never a flatMap into one line. */
     fun drawableLegs(trip: TransitTrip): List<Pair<Int, List<LatLng>>> =

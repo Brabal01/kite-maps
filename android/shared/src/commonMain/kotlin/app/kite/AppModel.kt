@@ -179,6 +179,12 @@ class AppModel {
     private var pendingPlanIntent: String? = null
     /** A route fit is allowed only for a deliberate planning action, not every late mode answer. */
     private var plannerFitAllowed = true
+    /** Bounded pedestrian-geometry cache for preview walk legs; never a second planner. */
+    private class CachedWalk(val at: Long, val path: List<LatLng>)
+    private val walkGeometryCache = LinkedHashMap<String, CachedWalk>()
+    private var walkGeometryJob: Job? = null
+    private var selectedTripAt = 0L
+    private var planningGestureAt = 0L
     var showLayers by mutableStateOf(false)
     /** The top transit-mode strip stays available while Lines is on until the user closes it. */
     var transitFilterOpen by mutableStateOf(true)
@@ -809,6 +815,8 @@ class AppModel {
         autoStart = false
         directions = null
         showSteps = false
+        walkGeometryJob?.cancel()
+        walkGeometryJob = null
         pendingPlanJob?.cancel()
         pendingPlanJob = null
         pendingPlanIntent = null
@@ -885,7 +893,9 @@ class AppModel {
     fun selectTrip(i: Int) {
         cancelRouteFrameIntent()
         edit { it.copy(trip = i) }
+        selectedTripAt = elapsedRealtime()
         plannerFitAllowed = true
+        ensureSelectedTripWalkGeometry()
         frameRoute()
     }
 
@@ -1192,6 +1202,8 @@ class AppModel {
         transitLoadedAt = nowMillis()
         // A new request either way, so one still loading can't put back trips without the stops.
         transitRequest++
+        walkGeometryJob?.cancel()
+        walkGeometryJob = null
         // The planner can't go via stops: rather say so than show trains for a different trip.
         if (d.stops.isNotEmpty()) {
             edit { it.copy(trips = emptyList(), tripsError = "Public transport can't go via stops. Remove the stops to see trains and buses.") }
@@ -1223,8 +1235,13 @@ class AppModel {
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { planned }
                 } else planned
+                // The picked itinerary is fitted complete: a missing access/egress walk gets the
+                // real pedestrian route before the map preview is built. Other picks resolve lazily.
+                val complete = trips.firstOrNull()?.let { first ->
+                    listOf(withWalkGeometry(first)) + trips.drop(1)
+                } ?: trips
                 if (directions?.destination?.id != destId || transitRequest != req) return@launch
-                edit { it.copy(trips = trips, tripsError = if (trips.isEmpty()) "No transit trips found here." else null) }
+                edit { it.copy(trips = complete, tripsError = if (complete.isEmpty()) "No transit trips found here." else null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1232,6 +1249,68 @@ class AppModel {
                 edit { it.copy(trips = emptyList(), tripsError = Connectivity.explain("Couldn't reach the transit planner.")) }
             }
             if (directions?.transit == true) frameRoute()
+        }
+    }
+
+    /**
+     * Fill only genuinely missing walk geometry through the same pedestrian router the active walk
+     * uses. Provider shapes, real stop polylines and fetched routes are left untouched. Requests are
+     * bounded per trip, cached for ten minutes and rejected when the picked itinerary changed.
+     */
+    private suspend fun withWalkGeometry(trip: TransitTrip): TransitTrip {
+        var changed = false
+        val legs = trip.legs.map { leg ->
+            if (!TransitGeometry.needsWalkGeometry(leg)) return@map leg
+            val endpoints = TransitGeometry.walkEndpoints(leg) ?: return@map leg
+            val key = "walk:${fmt("%.5f,%.5f", endpoints.first.lat, endpoints.first.lng)}:" +
+                fmt("%.5f,%.5f", endpoints.second.lat, endpoints.second.lng)
+            val now = nowMillis()
+            val cached = walkGeometryCache[key]
+            val path = (if (cached != null && now - cached.at in 0..600_000L) cached.path else {
+                val route = try {
+                    withTimeoutOrNull(8_000) {
+                        Directions.routes(
+                            endpoints.first, endpoints.second, TravelMode.WALK,
+                            useGoogle = !settings.noGoogle, alternatives = false, router = settings.routeProvider,
+                        ).routes.firstOrNull()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                route?.polyline?.takeIf { it.size >= 2 }?.also { fetched ->
+                    if (walkGeometryCache.size >= 32) {
+                        walkGeometryCache.entries.minByOrNull { it.value.at }?.let { walkGeometryCache.remove(it.key) }
+                    }
+                    walkGeometryCache[key] = CachedWalk(now, fetched)
+                }
+            }) ?: return@map leg
+            changed = true
+            leg.copy(path = path, shapeKind = "routing", distanceMeters = Geo.length(path))
+        }
+        return if (changed) trip.copy(legs = legs) else trip
+    }
+
+    /** The initial plan is fitted complete; later trip picks complete their own walk geometry. */
+    private fun ensureSelectedTripWalkGeometry() {
+        val d = directions ?: return
+        val trip = d.pickedTrip ?: return
+        if (trip.legs.none { TransitGeometry.needsWalkGeometry(it) }) return
+        val req = transitRequest
+        val selectedAt = selectedTripAt
+        walkGeometryJob?.cancel()
+        walkGeometryJob = scope.launch {
+            val updated = withWalkGeometry(trip)
+            if (directions?.pickedTrip?.id != trip.id || transitRequest != req) return@launch
+            if (updated === trip) return@launch
+            edit { state -> state.copy(trips = state.trips?.map { if (it.id == updated.id) updated else it }) }
+            // Manual camera ownership wins; an untouched selection gets one complete fit.
+            if (planningGestureAt <= selectedAt) {
+                plannerFitAllowed = true
+                frameRoute()
+            }
+            mapTick++
         }
     }
 
@@ -2014,6 +2093,7 @@ class AppModel {
     fun onPlanningGesture() {
         // The user's new view supersedes an old "waiting for location" tap. This happens before any
         // list/sheet state change, so a late fix cannot pull the map back.
+        planningGestureAt = elapsedRealtime()
         cameraIntents.request(CameraOwner.MANUAL)
         if (recenterIntent.waiting) recenterIntent.onManualGesture()
         if (nav == null) {

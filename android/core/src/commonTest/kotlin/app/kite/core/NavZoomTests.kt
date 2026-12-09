@@ -50,6 +50,18 @@ class NavZoomTests {
         assertEquals(42.0, turn.pitch)
     }
 
+    @Test
+    fun walkStrokeIsUniformAtOneZoomAndSmoothlyThinnerWhenZoomedOut() {
+        val near = RouteLineScale.width(TransitStyle.WALK_WIDTH, 16.0)
+        val mid = RouteLineScale.width(TransitStyle.WALK_WIDTH, 14.0)
+        val wide = RouteLineScale.width(TransitStyle.WALK_WIDTH, 11.0)
+        assertEquals(near, RouteLineScale.width(TransitStyle.WALK_WIDTH, 16.0), 0.0)
+        assertTrue(wide < mid && mid < near, "walk width thins continuously with camera distance")
+        assertTrue(RouteLineScale.width(TransitStyle.WALK_WIDTH, 18.0) > near)
+        // Guided MHD walk uses the active route core, without changing the walk's own base.
+        assertTrue(RouteLineScale.width(RouteLineScale.NAVIGATION_CORE_WIDTH, 14.0) > mid)
+    }
+
     @Test fun walkingStaysContinuousAcrossTheApproach() {
         var last = NavZoom.view(1.4, 250.0, ManeuverType.TURN_RIGHT, TravelMode.WALK).across
         var d = 248.0

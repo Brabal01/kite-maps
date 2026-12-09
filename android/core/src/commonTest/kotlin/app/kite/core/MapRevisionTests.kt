@@ -3,6 +3,7 @@ package app.kite.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 /**
  * Regression for the native renderer's "same id + same point count" trap: a re-route or a shifted
@@ -27,6 +28,24 @@ class MapRevisionTests {
         assertEquals(straight.first(), detour.first())
         assertEquals(straight.last(), detour.last())
         assertNotEquals(Geo.revision(straight), Geo.revision(detour))
+    }
+
+    @Test
+    fun aProgressSliceAcrossABendKeepsTheBendVertexAndItsOwnRevision() {
+        val bend = LatLng(51.5010, -0.1220)
+        val route = listOf(a, bend, c)
+        val cum = Geo.cumulative(route)
+        val whole = Geo.slice(route, 0.0, cum.last(), cum)
+        assertTrue(whole.any { it == bend }, "a round join must have the real bend vertex, not a chord")
+        val from = cum[1] - 5.0
+        val to = cum[1] + 5.0
+        val clipped = Geo.slice(route, from, to, cum)
+        assertTrue(clipped.any { it == bend }, "the slice crossing the bend retains the same vertex")
+        assertNotEquals(
+            Geo.sliceRevision(Geo.revision(route), 0.0, cum.last()),
+            Geo.sliceRevision(Geo.revision(route), from, to),
+            "a moved progress boundary is a new overlay revision",
+        )
     }
 
     @Test

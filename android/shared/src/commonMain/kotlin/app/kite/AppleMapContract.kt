@@ -10,16 +10,17 @@ import kotlin.math.min
 
 /** The line roles actually drawn by both renderers. Widths are in MapKit points / MapLibre px. */
 object MapLineStyle {
-    /** Public iOS UIColor.systemBlue reference: light and dark appearances. */
-    const val ACTIVE_COLOR_LIGHT = 0x007AFFL
-    const val ACTIVE_COLOR_DARK = 0x0A84FFL
+    /** Lighter, readable navigation blue in both appearances; transit rides keep provider colours. */
+    const val ACTIVE_COLOR_LIGHT = TransitStyle.NAVIGATION_BLUE_LIGHT
+    const val ACTIVE_COLOR_DARK = TransitStyle.NAVIGATION_BLUE_DARK
     /** Backwards-compatible default; the contract picks the theme-specific value. */
     const val ACTIVE_COLOR = ACTIVE_COLOR_LIGHT
-    const val ACTIVE_WIDTH = 6.2
+    const val ACTIVE_WIDTH = RouteLineScale.NAVIGATION_CORE_WIDTH
     const val ACTIVE_ALPHA = 1.0
     const val PREVIEW_WIDTH = 5.8
     const val DONE_COLOR = 0x64748BL
-    const val DONE_WIDTH = 4.6
+    /** Same core width as the active route: only colour/alpha marks progress, never a width step. */
+    const val DONE_WIDTH = RouteLineScale.NAVIGATION_CORE_WIDTH
     const val DONE_ALPHA = 0.45
     const val ALT_WIDTH = 4.8
     const val ALT_ALPHA = 0.72
@@ -128,6 +129,31 @@ private fun MapPolylineItem.overlayLine(): MapOverlayLine = MapOverlayLine(
  * mirrors these rules so a malformed/late snapshot cannot reach an index-based overlay operation:
  * alternatives stay below the one active route, traffic above it, maneuver highlight on top.
  */
+/**
+ * Casings are separate native polylines, never a custom raster draw pass. MapKit can therefore
+ * keep its Metal vector renderer and a 3D-pitched bend has one uniform width at every tile LOD.
+ */
+private fun withNativeCasings(items: List<MapPolylineItem>): List<MapPolylineItem> {
+    val out = ArrayList<MapPolylineItem>(items.size + 4)
+    for (item in items) {
+        if (item.casing && !item.dashed && item.coords.size >= 2) {
+            out += item.copy(
+                id = MapOverlayPlanner.casingId(item.id),
+                colorHex = item.casingColorHex.takeIf { it != 0L } ?: 0x050505L,
+                width = item.width + MapLineStyle.CASING_TOTAL,
+                // Keep the intended translucent native border instead of a solid black edge.
+                alpha = item.alpha * (if (item.casingColorHex != 0L) 0.72 else 0.52),
+                isAlternative = false,
+                routeIndex = -1,
+                casing = false,
+                casingColorHex = 0L,
+            )
+        }
+        out += item.copy(casing = false, casingColorHex = 0L)
+    }
+    return out
+}
+
 private fun normalizeOverlayPolylines(items: List<MapPolylineItem>): List<MapPolylineItem> {
     if (items.isEmpty()) return items
     val drawable = items.filter { item ->
@@ -353,6 +379,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                         routeIndex = -1,
                         revision = sliceRevision(geo, 0.0, from),
                         alpha = MapLineStyle.DONE_ALPHA,
+                        casing = true,
                     )
                 }
             }
@@ -830,7 +857,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         // under a "Google Places" label. The preference is kept separately in Settings.
         showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable),
         navigating = navigating,
-        polylines = normalizeOverlayPolylines(polylines),
+        polylines = normalizeOverlayPolylines(withNativeCasings(polylines)),
         pins = pins,
         signals = signalItems,
         signalsRevision = signalsRevision,

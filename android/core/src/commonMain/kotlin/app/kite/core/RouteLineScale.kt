@@ -8,9 +8,13 @@ import kotlin.math.max
  * single route cannot have segments with different widths at the same zoom.
  */
 object RouteLineScale {
+    /** Base core width of the accepted navigation route, in renderer points. */
+    const val NAVIGATION_CORE_WIDTH = 6.2
+
     const val MIN_ZOOM = 10.0
     const val MAX_ZOOM = 18.0
-    const val MIN_SCALE = 0.80
+    /** Wide city views thin the line visibly; close navigation keeps a readable full stroke. */
+    const val MIN_SCALE = 0.55
     const val MAX_SCALE = 1.18
 
     fun scaleAt(zoom: Double): Double {

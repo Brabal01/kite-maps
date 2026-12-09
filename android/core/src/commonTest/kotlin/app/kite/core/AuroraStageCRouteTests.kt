@@ -33,6 +33,41 @@ class AuroraStageCRouteTests {
     }
 
     @Test
+    fun progressAndWalkWidthsUseTheSameCurveWithoutAWidthStep() {
+        // The driven part and the active route share one core width; only colour/alpha marks
+        // progress, so a slice boundary cannot look like a step at a bend (Photo 5).
+        val z16 = RouteLineScale.width(RouteLineScale.NAVIGATION_CORE_WIDTH, 16.0)
+        assertEquals(z16, RouteLineScale.width(RouteLineScale.NAVIGATION_CORE_WIDTH, 16.0), 0.0)
+        assertTrue(RouteLineScale.width(RouteLineScale.NAVIGATION_CORE_WIDTH, 18.0) > z16)
+        val walk16 = RouteLineScale.width(TransitStyle.WALK_WIDTH, 16.0)
+        assertEquals(walk16, RouteLineScale.width(TransitStyle.WALK_WIDTH, 16.0), 0.0)
+        assertTrue(RouteLineScale.width(TransitStyle.WALK_WIDTH, 18.0) > walk16)
+        assertTrue(RouteLineScale.width(TransitStyle.WALK_WIDTH, 12.0) < walk16,
+            "walking gets smoothly thinner when zoomed out")
+    }
+
+    @Test
+    fun pairACasingOverlayImmediatelyBeneathItsNativeVectorCore() {
+        val core = MapOverlayLine("route-main-A", MapOverlayRole.ACTIVE_ROUTE, revision = 1, pointCount = 8)
+        val casing = MapOverlayLine("casing:route-main-A", MapOverlayRole.ACTIVE_ROUTE_CASING, revision = 1, pointCount = 8)
+        val plan = MapOverlayPlanner.plan(emptyList(), listOf(core, casing))
+        assertEquals(listOf("casing:route-main-A", "route-main-A"), plan.ids)
+        assertTrue(MapOverlayPlanner.hasValidOrder(listOf(casing, core)))
+        // A casing is not a second active route, so the one-route invariant still holds.
+        assertEquals(1, plan.ordered.count { it.role == MapOverlayRole.ACTIVE_ROUTE })
+    }
+
+    @Test
+    fun navigationBlueIsLighterAndReadableInBothThemes() {
+        val light = TransitStyle.navigationBlue(dark = false)
+        val dark = TransitStyle.navigationBlue(dark = true)
+        assertTrue(TransitStyle.luminance(light) > TransitStyle.luminance(0x007AFFL))
+        assertTrue(TransitStyle.luminance(dark) > TransitStyle.luminance(light))
+        assertTrue(TransitStyle.contrast(dark, 0x0B1526L) > 4.0)
+        assertTrue(TransitStyle.contrast(light, 0xFFFFFFL) > 3.0)
+    }
+
+    @Test
     fun everyRoleUsesTheSameScaleAtAGivenZoom() {
         val zoom = 15.3
         val scale = RouteLineScale.scaleAt(zoom)

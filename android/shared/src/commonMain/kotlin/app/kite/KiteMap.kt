@@ -453,10 +453,14 @@ class KiteMap(private val model: AppModel) {
         listOf(done, altEdge, altFill, edge, fill, chevrons).forEach { insert(it) }
 
         src("vela-transit")
-        val walk = line("vela-transit-walk", "vela-transit", c(0x5F6368), 5f).withProperties(lineDasharray(arrayOf(0.1f, 1.8f)))
+        val walk = line("vela-transit-walk", "vela-transit", c(0x5F6368), 5f)
+            .withProperties(lineDasharray(arrayOf(0.1f, 1.8f)), lineWidth(routeWidth(5f)))
         walk.setFilter(eq(get("walk"), literal(1)))
         val approx = line("vela-transit-approx", "vela-transit", c(0x64748B), 4f)
-            .withProperties(lineColor(toColor(get("color"))), lineOpacity(0.55f), lineDasharray(arrayOf(0.3f, 1.4f)))
+            .withProperties(
+                lineColor(toColor(get("color"))), lineOpacity(0.55f),
+                lineDasharray(arrayOf(0.3f, 1.4f)), lineWidth(routeWidth(4f)),
+            )
         approx.setFilter(eq(get("walk"), literal(2)))
         val rideEdge = line("vela-transit-edge", "vela-transit", c(0x1A1A1A, 0.55f), 10f)
         rideEdge.setFilter(eq(get("walk"), literal(0)))
@@ -1858,11 +1862,14 @@ class KiteMap(private val model: AppModel) {
             "c${main?.colorHex ?: 0L}"
         if (key == lastRouteKey) return
         lastRouteKey = key
-        // A transit ride keeps its line colour; ordinary routes stay Aurora blue.
+        // A transit ride keeps its line colour; ordinary routes stay Aurora blue. The driven part
+        // shares the exact core width so a progress slice cannot show a step at a bend.
+        val activeBase = if (main?.colorHex != null) 8f else 10f
         style.getLayer("vela-route-line")?.setProperties(
             lineColor(c(main?.colorHex ?: MapLineStyle.activeColor(dark))),
-            lineWidth(routeWidth(if (main?.colorHex != null) 8f else 10f)),
+            lineWidth(routeWidth(activeBase)),
         )
+        style.getLayer("vela-route-done")?.setProperties(lineWidth(routeWidth(activeBase)))
         // The active route keeps a subtle contrast edge; while choosing, the picked route is stronger.
         style.getLayer("vela-route-edge")?.setProperties(
             lineOpacity(if (n == null && alts.isNotEmpty()) 0.9f else 0.5f),
