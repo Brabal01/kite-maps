@@ -100,31 +100,17 @@ private object AppleNativeRoutes : NativeRouteProvider {
                 "Apple Maps legs don't join cleanly.",
                 "Apple Maps returned disconnected waypoint legs. Choose Automatic, Valhalla or OSRM, or remove a stop.",
             )
-        val maneuvers = mutableListOf<Maneuver>()
-        var offset = 0.0
         var distance = 0.0
         var seconds = 0.0
-        legs.forEachIndexed { index, leg ->
-            val legRoute = toRoute(leg, mode) ?: return Directions.Result(emptyList(), "Apple Maps couldn't read a waypoint leg.")
-            val lastLeg = index == legs.lastIndex
-            legRoute.maneuvers.forEach { m ->
-                if (!lastLeg && m.type == ManeuverType.ARRIVE) return@forEach
-                val at = (offset + m.alongMeters).coerceIn(0.0, Geo.length(line))
-                maneuvers += m.copy(alongMeters = at, location = RouteGeometry.pointAt(line, at))
-            }
-            offset += Geo.length(legRoute.polyline)
+        val legRoutes = legs.map { leg ->
+            val legRoute = toRoute(leg, mode)
+                ?: return Directions.Result(emptyList(), "Apple Maps couldn't read a waypoint leg.")
             distance += leg.distanceMeters
             seconds += leg.seconds
+            legRoute
         }
-        if (maneuvers.none { it.type == ManeuverType.ARRIVE }) {
-            maneuvers += Maneuver(
-                type = ManeuverType.ARRIVE,
-                instruction = "You have arrived",
-                location = line.last(),
-                alongMeters = Geo.length(line),
-                distanceMeters = 0.0,
-            )
-        }
+        val maneuvers = AppleViaLegs.maneuvers(line, legRoutes)
+            ?: return Directions.Result(emptyList(), "Apple Maps couldn't join the waypoint steps.")
         return Directions.Result(listOf(Route(
             mode = mode,
             polyline = line,
@@ -173,21 +159,37 @@ private object AppleNativeRoutes : NativeRouteProvider {
             val instruction = step.instruction.trim().ifEmpty { "Continue" }
             // Use the real MKDirections step geometry for the anchor. A malformed/missing step
             // polyline falls back to the previous step's own distance, never another provider's.
-            val anchor = AppleStepInstruction.anchorAlong(step.polyline, line, cum)
+            // The window starts after the previous step so a loop or parallel segment cannot pull
+            // a later step back onto an earlier branch.
+            val anchor = AppleStepInstruction.anchorAlong(step.polyline, line, cum, previousAt)
             val at = (anchor ?: along).coerceIn(previousAt, total)
             val before = Geo.point(line, maxOf(0.0, at - 12.0), cum)
             val here = Geo.point(line, at, cum)
             val after = Geo.point(line, minOf(total, at + 15.0), cum)
             val incoming = if (before.distanceTo(here) > 3.0) Geo.bearing(before, here) else null
             val outgoing = if (here.distanceTo(after) > 3.0) Geo.bearing(here, after) else null
+            val longBefore = Geo.point(line, maxOf(0.0, at - 30.0), cum)
+            val longAfter = Geo.point(line, minOf(total, at + 40.0), cum)
+            val incomingLong = if (longBefore.distanceTo(here) > 6.0) Geo.bearing(longBefore, here) else null
+            val outgoingLong = if (here.distanceTo(longAfter) > 6.0) Geo.bearing(here, longAfter) else null
+            val shortTurn = AppleStepInstruction.signedTurn(incoming, outgoing)
+            val longTurn = AppleStepInstruction.signedTurn(incomingLong, outgoingLong)
+            val geometryConfident = shortTurn != null && longTurn != null &&
+                kotlin.math.abs(shortTurn - longTurn) <= 22.0
+            val type = AppleStepInstruction.maneuverType(
+                instruction, incoming, outgoing, geometryConfident,
+            )
             maneuvers += Maneuver(
-                type = AppleStepInstruction.maneuverType(instruction, incoming, outgoing),
+                type = type,
                 instruction = instruction,
                 location = RouteGeometry.pointAt(line, at),
                 alongMeters = at,
                 distanceMeters = step.distanceMeters.coerceAtLeast(0.0),
                 exit = AppleStepInstruction.exitNumber(instruction),
             )
+            // Targeted device diagnostic: source text, assigned arrow and anchor only, never
+            // coordinates or the user's location.
+            klog("KiteApple", "step type=${type.name} anchor=${at.toInt()}m instruction=${instruction.take(100)}")
             previousAt = at
             along = (at + step.distanceMeters.coerceAtLeast(0.0)).coerceAtMost(total)
         }

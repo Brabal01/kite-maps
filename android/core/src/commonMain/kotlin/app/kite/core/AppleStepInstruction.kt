@@ -13,7 +13,12 @@ object AppleStepInstruction {
         "šestý" to 6, "sedmý" to 7, "osmý" to 8,
     )
 
-    fun maneuverType(instruction: String, incomingBearing: Double?, outgoingBearing: Double?): ManeuverType {
+    fun maneuverType(
+        instruction: String,
+        incomingBearing: Double?,
+        outgoingBearing: Double?,
+        geometryConfident: Boolean = true,
+    ): ManeuverType {
         val t = instruction.lowercase()
         if (t.contains("arrive") || t.contains("destination") || t.contains("cíl")) return ManeuverType.ARRIVE
         if (t.contains("roundabout") || t.contains("kruhov") || t.contains("kruž")) return ManeuverType.ROUNDABOUT
@@ -46,6 +51,10 @@ object AppleStepInstruction {
             t.contains("rovně") || t.contains("rovne")
         ) return ManeuverType.STRAIGHT
 
+        // An unrecognized provider language is preserved verbatim. Geometry may supply the arrow
+        // only when two independent approach windows agree; otherwise the typed turn stays unknown
+        // instead of inventing a direction at a closely spaced junction or a curving approach.
+        if (!geometryConfident) return ManeuverType.UNKNOWN
         val turn = signedTurn(incomingBearing, outgoingBearing) ?: return ManeuverType.UNKNOWN
         return when {
             abs(turn) < 20.0 -> ManeuverType.STRAIGHT
@@ -76,11 +85,20 @@ object AppleStepInstruction {
         stepPolyline: List<LatLng>,
         route: List<LatLng>,
         cumulative: DoubleArray = Geo.cumulative(route),
+        fromMeters: Double = 0.0,
     ): Double? {
         val first = stepPolyline.firstOrNull() ?: return null
         if (route.size < 2) return null
-        val p = Geo.project(first, route, cumulative)
-        return if (p.offset <= 30.0) p.along else null
+        val total = cumulative.last()
+        val start = fromMeters.coerceIn(0.0, total)
+        // Search only the route still ahead of the previous step. On a loop or a close parallel
+        // segment the step's first point can be nearest to an earlier pass; that is not this step.
+        val window = if (start <= 0.0) route else Geo.slice(route, maxOf(0.0, start - 2.0), total, cumulative)
+        if (window.size < 2) return null
+        val p = Geo.project(first, window)
+        if (p.offset > 30.0) return null
+        val offset = if (start <= 0.0) 0.0 else maxOf(0.0, start - 2.0)
+        return (offset + p.along).coerceIn(0.0, total)
     }
 
     /** Positive turns right, negative turns left. Null when there is no usable geometry. */
