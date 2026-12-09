@@ -162,17 +162,24 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         )
         val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val statusInset = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
-        val collapsed = 84.dp
+        val fontScale = density.fontScale
+        val tripStacked = NavHudLayout.TripPanelLayout.stacked(fontScale)
+        val tripRowHeight = NavHudLayout.TripPanelLayout.rowDp(fontScale).dp
+        val tripArrivalHeight = NavHudLayout.TripPanelLayout.arrivalRowDp(fontScale).dp
+        val collapsed = NavHudLayout.TripPanelLayout.collapsedSheetDp(fontScale, arrivalRow = !nav.arrived).dp
         val expandedBase = minOf(h * 0.58f, 440.dp)
         val offer = nav.fasterOffer?.takeIf { !nav.arrived }
         val alternativesOpen = nav.alternativesOpen && !nav.arrived
-        val expandedMax = when {
+        val expandedTarget = when {
             confirmEnd -> minOf(h * 0.50f, 310.dp)
             alternativesOpen -> minOf(h * 0.72f, 560.dp)
             offer != null -> minOf(h * 0.64f, 480.dp)
             nav.arrived -> minOf(h * 0.62f, 380.dp)
             else -> expandedBase
         }
+        // With very large Dynamic Type the collapsed row can exceed a short screen's normal
+        // expanded target; the sheet must still have a positive, non-inverted range.
+        val expandedMax = maxOf(collapsed + 16.dp, minOf(h * 0.92f, expandedTarget))
         var expanded by rememberSaveable(nav.route.id) { mutableStateOf(false) }
         var dragging by remember { mutableStateOf(false) }
         var dragPx by remember { mutableFloatStateOf(0f) }
@@ -198,9 +205,11 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         // A tapped Waze report sits between the sheet and these controls: move them above it so
         // both remain readable and tappable.
         val controlsLift = panelLift + if (model.wazeInfo != null) 92.dp else 0.dp
-        // On a short/partly open screen the panel owns the room: the rail keeps one primary control
-        // and the secondary map/voice choices move into the sheet's action grid.
+        // On a short/partly open screen or with large Dynamic Type the panel owns the room: the
+        // rail keeps the alternatives and layers entries, while the secondary map/voice choices
+        // move into the sheet's action grid. The speed badge keeps its place either way.
         val tight = sheet > h * 0.40f
+        val compactRail = tight || fontScale > 1.3f
         // Live panel height, not the target: rows appear as the finger lifts the sheet and stay
         // visible through the closing animation instead of vanishing on a detent flip.
         val showExpanded = SheetReveal.showsBody(sheet.value, collapsed.value)
@@ -396,7 +405,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                 }
             }
             MapFab(Icons.Outlined.Layers, size = 48.dp) { model.showLayers = true }
-            if (!tight) {
+            if (!compactRail) {
                 // 3D, 2D or north up: one tap each, and the drive carries on.
                 MapLookButton(AppSettings.driveLook, size = 48.dp) {
                     model.cycleDriveLook()
@@ -472,41 +481,69 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                 ) {
                     Box(Modifier.size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
                 }
-                Row(
-                    Modifier.fillMaxWidth().height(58.dp).then(sheetDrag)
-                        .tap { expanded = !expanded }.padding(horizontal = 14.dp)
+                // Handle and content rows are one drag/tap target. Every group fills the same
+                // content height and centres inside it, so the car icon, time/distance, arrival
+                // and chevron share one vertical axis at normal and large Dynamic Type.
+                Column(
+                    Modifier.fillMaxWidth().then(sheetDrag).tap { expanded = !expanded }
                         .semantics { contentDescription = if (nav.arrived) "Arrived. Trip details" else "Trip: ${Fmt.duration(nav.progress?.remainingSeconds ?: nav.route.durationSeconds)} remaining" },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    val modeIc = when (nav.route.mode) {
-                        TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
-                        TravelMode.BIKE -> Icons.AutoMirrored.Filled.DirectionsBike
-                        TravelMode.DRIVE -> Icons.Filled.DirectionsCar
-                    }
-                    Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
-                        .background(if (dark) Color(0xFF1A3A63) else Color(0xFFE7F0FF)), contentAlignment = Alignment.Center) {
-                        Icon(modeIc, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
-                    }
-                    if (nav.arrived) {
-                        Text("Arrived", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Aurora.mint(dark), modifier = Modifier.weight(1f))
-                    } else {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(Fmt.duration(nav.progress?.remainingSeconds ?: nav.route.durationSeconds),
-                                fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark), maxLines = 1)
-                            Text(Fmt.distance(nav.progress?.remainingMeters ?: nav.route.distanceMeters),
-                                fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1)
+                    Row(
+                        Modifier.fillMaxWidth().height(tripRowHeight).padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val modeIc = when (nav.route.mode) {
+                            TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
+                            TravelMode.BIKE -> Icons.AutoMirrored.Filled.DirectionsBike
+                            TravelMode.DRIVE -> Icons.Filled.DirectionsCar
                         }
-                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text("Arrive", fontSize = 11.sp, color = secondaryText, maxLines = 1)
-                            Text(arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).first +
-                                arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).second,
-                                fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
+                        Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (dark) Color(0xFF1A3A63) else Color(0xFFE7F0FF)), contentAlignment = Alignment.Center) {
+                            Icon(modeIc, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
+                        }
+                        if (nav.arrived) {
+                            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                                Text("Arrived", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Aurora.mint(dark),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
+                                Text(Fmt.duration(nav.progress?.remainingSeconds ?: nav.route.durationSeconds),
+                                    fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(Fmt.distance(nav.progress?.remainingMeters ?: nav.route.distanceMeters),
+                                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (!tripStacked) {
+                                Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.Center) {
+                                    Text("Arrive", fontSize = 11.sp, color = secondaryText, maxLines = 1)
+                                    Text(arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).first +
+                                        arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).second,
+                                        fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
+                                }
+                            }
+                        }
+                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null,
+                                tint = primaryText, modifier = Modifier.size(26.dp))
                         }
                     }
-                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                        Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null,
-                            tint = primaryText, modifier = Modifier.size(26.dp))
+                    if (!nav.arrived && tripStacked) {
+                        Row(
+                            Modifier.fillMaxWidth().height(tripArrivalHeight).padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.Center) {
+                                Text("Arrive", fontSize = 11.sp, color = secondaryText, maxLines = 1)
+                                Text(arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).first +
+                                    arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).second,
+                                    fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
+                            }
+                        }
                     }
                 }
                 if (showExpanded) {
@@ -545,7 +582,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                         if (previewing) model.endManeuverPreview(true) else { expanded = false; model.previewManeuver(1) }
                                     }
                                 }
-                                if (tight) {
+                                if (compactRail) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         TripAction(Icons.Filled.Layers, AppSettings.driveLook.title) { model.cycleDriveLook() }
                                         TripAction(

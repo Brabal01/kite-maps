@@ -21,6 +21,41 @@ object NavHudLayout {
     const val PANEL_CLEARANCE_DP = 8f
     const val DEFAULT_BOTTOM_INSET_DP = 170f
 
+    /**
+     * Collapsed trip panel geometry. The handle and the content rows are one measured block:
+     * the row centres its icon, time/distance column, arrival column and chevron in exactly the
+     * height that [collapsedSheetDp] reserves, so neither a drag handle nor a fixed row can push
+     * one of them down. Height follows Dynamic Type so text is never clipped; above
+     * [TripPanelLayout.STACK_AT_FONT_SCALE] the arrival group moves to its own line.
+     */
+    object TripPanelLayout {
+        const val GRAB_HANDLE_DP = 26f
+        const val ROW_BASE_DP = 58f
+        const val STACKED_ICON_ROW_BASE_DP = 54f
+        const val STACKED_ARRIVAL_ROW_BASE_DP = 40f
+        const val STACK_AT_FONT_SCALE = 1.6f
+        const val MIN_TOUCH_TARGET_DP = 44f
+
+        fun stacked(fontScale: Float): Boolean = fontScale > STACK_AT_FONT_SCALE
+
+        private fun scale(fontScale: Float): Float = fontScale.coerceIn(1f, 3.2f)
+
+        /** The icon/time/chevron row; the arrival column shares this row unless stacked. */
+        fun rowDp(fontScale: Float): Float =
+            (if (stacked(fontScale)) STACKED_ICON_ROW_BASE_DP else ROW_BASE_DP) * scale(fontScale)
+
+        /** The second, arrival-only row; zero while the single-row layout is in use. */
+        fun arrivalRowDp(fontScale: Float): Float =
+            if (stacked(fontScale)) STACKED_ARRIVAL_ROW_BASE_DP * scale(fontScale) else 0f
+
+        /** Height below the grab handle: exactly what the collapsed content may use. */
+        fun contentDp(fontScale: Float): Float = rowDp(fontScale) + arrivalRowDp(fontScale)
+
+        /** The full collapsed panel target, handle included, in dp from its top edge. */
+        fun collapsedSheetDp(fontScale: Float, arrivalRow: Boolean = true): Float =
+            GRAB_HANDLE_DP + rowDp(fontScale) + if (arrivalRow) arrivalRowDp(fontScale) else 0f
+    }
+
     data class Anchor(
         /** Screen-space centre of the puck, in dp from the top. */
         val centerY: Float,

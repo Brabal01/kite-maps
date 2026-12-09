@@ -1895,13 +1895,14 @@ class KiteMap(private val model: AppModel) {
             model.previewIndex != null && model.previewRouteId == n.route.id &&
                 model.previewRouteGeneration == n.routeGeneration
         } == true
-        val key = "${list.joinToString(",") { it.id }}|${target?.id ?: ""}|${model.directions?.reversed ?: false}|${model.nav == null}|${stops.joinToString(",") { it.id }}|${model.previewIndex ?: -1}|${model.transitJourney?.phaseIndex ?: -1}|${model.transitRideStatus?.currentStopId ?: model.transitRideStatus?.currentStopName}/${model.transitRideStatus?.nextStopId ?: model.transitRideStatus?.nextStopName}"
+        val committedCategory = model.resultsCategoryKey
+        val key = "${list.joinToString(",") { it.id + ":" + MapIcons.iconName(it, committedCategory) }}|${committedCategory ?: ""}|${target?.id ?: ""}|${model.directions?.reversed ?: false}|${model.nav == null}|${stops.joinToString(",") { it.id }}|${model.previewIndex ?: -1}|${model.transitJourney?.phaseIndex ?: -1}|${model.transitRideStatus?.currentStopId ?: model.transitRideStatus?.currentStopName}/${model.transitRideStatus?.nextStopId ?: model.transitRideStatus?.nextStopName}"
         if (key == lastResultsKey) return
         lastResultsKey = key
         setShape(style, "vela-results", list.mapIndexedNotNull { i, p ->
             if (p.id == target?.id) return@mapIndexedNotNull null
             val rating = p.rating?.let { fmt("%.1f", it) }
-            point(p.location, mapOf("id" to p.id, "icon" to MapIcons.iconName(p), "label" to listOfNotNull(p.name, rating).joinToString("\n"), "rank" to i,
+            point(p.location, mapOf("id" to p.id, "icon" to MapIcons.iconName(p, committedCategory), "label" to listOfNotNull(p.name, rating).joinToString("\n"), "rank" to i,
                 "op" to if (target != null) 0.28 else 1.0))
         })
         val sel = mutableListOf<Feature>()

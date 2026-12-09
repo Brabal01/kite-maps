@@ -232,6 +232,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var tapBlockedUntil: CFTimeInterval = 0
     private var lastLongPressAt: CFTimeInterval = 0
     private var lastLongPressCoordinate: CLLocationCoordinate2D?
+    /**
+     * One resolved MKMarker glyph per semantic key. Reusing the UIImage keeps a GPS tick, a pin
+     * move or a category switch from constructing system images on every snapshot update.
+     */
+    private var markerGlyphCache: [String: UIImage] = [:]
 
     var view: UIView { mapView }
 
@@ -856,7 +861,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         mv.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
         mv.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
         mv.titleVisibility = ann.isSelectedPin ? .visible : .adaptive
-        mv.glyphImage = UIImage(systemName: symbolName(for: ann.kind))
+        mv.glyphImage = markerGlyph(for: ann.kind)
     }
 
     func setMeasureMode(active: Bool) {
@@ -1540,27 +1545,54 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
-    private func symbolName(for kind: String) -> String {
+    /**
+     * Symbol candidates in preference order. A newer SF Symbol that this iOS version does not
+     * know falls through to an older, universally available one, never a blank marker.
+     */
+    private func symbolNames(for kind: String) -> [String] {
         switch kind {
-        case "selected": return "star.fill"
-        case "home": return "house.fill"
-        case "work": return "briefcase.fill"
-        case "parking": return "p.circle.fill"
-        case "saved": return "bookmark.fill"
-        case "stop": return "flag.fill"
-        case "waze": return "exclamationmark.triangle.fill"
-        case "camera-speed": return "speedometer"
-        case "camera-plate": return "camera.fill"
-        case "measure-a": return "a.circle.fill"
-        case "measure-b": return "b.circle.fill"
-        case "preview": return "location.north.circle.fill"
-        case "transit-stop": return "tram.fill"
-        case "transit-vehicle": return "bus.fill"
-        case "transit-vehicle-tram": return "tram.fill"
-        case "transit-vehicle-rail", "transit-vehicle-train", "transit-vehicle-regional_rail": return "train.side.front.car"
-        case "transit-vehicle-metro", "transit-vehicle-subway": return "tram.fill.tunnel"
-        default: return "mappin"
+        case "selected": return ["star.fill"]
+        case "home": return ["house.fill"]
+        case "work": return ["briefcase.fill"]
+        case "parking": return ["p.circle.fill"]
+        case "saved": return ["bookmark.fill"]
+        case "stop": return ["flag.fill"]
+        case "waze": return ["exclamationmark.triangle.fill"]
+        case "camera-speed": return ["speedometer"]
+        case "camera-plate": return ["camera.fill"]
+        case "measure-a": return ["a.circle.fill"]
+        case "measure-b": return ["b.circle.fill"]
+        case "preview": return ["location.north.circle.fill"]
+        case "transit-stop": return ["tram.fill"]
+        case "transit-vehicle": return ["bus.fill"]
+        case "transit-vehicle-tram": return ["tram.fill"]
+        case "transit-vehicle-rail", "transit-vehicle-train", "transit-vehicle-regional_rail": return ["train.side.front.car", "tram.fill"]
+        case "transit-vehicle-metro", "transit-vehicle-subway": return ["tram.fill.tunnel", "tram.fill"]
+        // Shared Aurora POI keys, one glyph per semantic category.
+        case "poi-coffee": return ["cup.and.saucer.fill", "mappin"]
+        case "poi-food": return ["fork.knife", "mappin"]
+        case "poi-gas": return ["fuelpump.fill", "fuelpump", "mappin"]
+        case "poi-groceries": return ["cart.fill", "mappin"]
+        case "poi-parking": return ["parkingsign", "p.circle.fill", "mappin"]
+        case "poi-hotel": return ["bed.double.fill", "mappin"]
+        case "poi-park": return ["leaf.fill", "tree.fill", "mappin"]
+        case "poi-health": return ["cross.case.fill", "heart.text.square.fill", "mappin"]
+        case "poi-pharmacy": return ["pills.fill", "cross.case.fill", "mappin"]
+        case "poi-transit": return ["tram.fill", "mappin"]
+        case "poi-money": return ["banknote.fill", "creditcard.fill", "mappin"]
+        default: return ["mappin"]
         }
+    }
+
+    private func markerGlyph(for kind: String) -> UIImage? {
+        if let cached = markerGlyphCache[kind] { return cached }
+        for name in symbolNames(for: kind) {
+            if let image = UIImage(systemName: name) {
+                markerGlyphCache[kind] = image
+                return image
+            }
+        }
+        return nil
     }
 
     private func uiColor(_ hex: Int64) -> UIColor {

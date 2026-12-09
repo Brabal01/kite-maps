@@ -351,16 +351,17 @@ private fun TransitModeFilterBar(model: AppModel) {
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (selected.isNotEmpty()) {
-                Text(
-                    "Clear filters",
-                    fontSize = KType.caption, fontWeight = FontWeight.Bold, color = tint,
-                    modifier = Modifier.clip(CircleShape).tap { s.transitFilterModes = emptySet() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                Box(
+                    Modifier.heightIn(min = 44.dp).clip(CircleShape).tap { s.transitFilterModes = emptySet() }
+                        .padding(horizontal = 8.dp)
                         .semantics { contentDescription = "Clear transit mode filters" },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Clear filters", fontSize = KType.caption, fontWeight = FontWeight.Bold, color = tint)
+                }
             }
             Box(
-                Modifier.size(30.dp).clip(CircleShape).tap { model.transitFilterOpen = false }
+                Modifier.size(44.dp).clip(CircleShape).tap { model.transitFilterOpen = false }
                     .semantics { contentDescription = "Close transit filter" },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Filled.Close, null, tint = secondaryText, modifier = Modifier.size(17.dp)) }
@@ -378,7 +379,7 @@ private fun TransitModeFilterBar(model: AppModel) {
                     TransitFilterMode.FERRY -> Color(0xFF0369A1)
                 }
                 Row(
-                    Modifier.clip(CircleShape)
+                    Modifier.heightIn(min = 44.dp).clip(CircleShape)
                         .background(if (active) modeTint.copy(alpha = if (dark) 0.34f else 0.16f) else Vela.chip(dark))
                         .border(1.dp, if (active) modeTint else Aurora.border(dark), CircleShape)
                         .tap {
@@ -425,13 +426,18 @@ private fun QuickCategoryChipRow(model: AppModel) {
             val active = model.resultsTitle.equals(cat.label, ignoreCase = true) || model.query.equals(cat.query, ignoreCase = true)
             Row(
                 Modifier
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 44.dp)
                     .clip(CircleShape)
                     .then(
                         if (active) Modifier.background(Aurora.ctaGradient)
                         else Modifier.glass(CircleShape)
                     )
-                    .clickable { model.search(cat.query, title = cat.label) }
+                    .clickable {
+                        model.search(
+                            cat.query, title = cat.label,
+                            categoryKey = PoiCategory.committedKey(cat.query, cat.label),
+                        )
+                    }
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -644,7 +650,13 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (dark) Aurora.darkPanel.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f))
                             .border(1.dp, Aurora.border(dark), RoundedCornerShape(18.dp))
-                            .clickable { done(); model.search(cat.query, title = cat.label) }
+                            .clickable {
+                                done()
+                                model.search(
+                                    cat.query, title = cat.label,
+                                    categoryKey = PoiCategory.committedKey(cat.query, cat.label),
+                                )
+                            }
                             .padding(horizontal = 6.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
@@ -731,7 +743,15 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
                 }
                 Text("Explore nearby", fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = secondaryText,
                     modifier = Modifier.padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 4.dp))
-                Category.all.forEach { c -> IconRow(c.icon, c.label) { done(); model.search(c.query, title = c.label) } }
+                Category.all.forEach { c ->
+                    IconRow(c.icon, c.label) {
+                        done()
+                        model.search(
+                            c.query, title = c.label,
+                            categoryKey = PoiCategory.committedKey(c.query, c.label),
+                        )
+                    }
+                }
             }
         }
     }

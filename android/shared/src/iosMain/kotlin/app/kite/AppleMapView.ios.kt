@@ -416,6 +416,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             // Read every state value that affects map rendering.
             model.mapTick
             model.results
+            model.resultsCategoryKey
+            model.openNowOnly
+            model.rating4Only
+            model.sort
             model.selected?.id
             model.directions
             model.nav

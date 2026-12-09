@@ -233,7 +233,7 @@ private fun PlaceActions(model: AppModel, place: Place, driveSeconds: Double?, m
         webUrl(place.website)?.let { PillButton("Website", Icons.Filled.Language) { ctx.open(it) } }
         if (place.id == model.settings.parking?.id) PillButton("Clear spot", Icons.Outlined.Cancel) { model.clearParking() }
         Box {
-            Row(Modifier.height(40.dp).clip(CircleShape).background(Vela.tonal(dark)).clickable { more = true }.padding(horizontal = 16.dp),
+            Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.tonal(dark)).clickable { more = true }.padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Filled.MoreHoriz, null, tint = Vela.onTonal(dark), modifier = Modifier.size(18.dp))
                 Text("More", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = Vela.onTonal(dark))
@@ -618,7 +618,7 @@ fun PhotoViewer(urls: List<String>, start: Int, close: () -> Unit) {
             HorizontalPager(pager, Modifier.fillMaxSize()) { i ->
                 AsyncImage(largePhoto(urls[i]), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             }
-            Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(16.dp).size(40.dp).clip(CircleShape)
+            Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(16.dp).size(44.dp).clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.2f)).clickable(onClick = close), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.Close, "Close", tint = Color.White)
             }

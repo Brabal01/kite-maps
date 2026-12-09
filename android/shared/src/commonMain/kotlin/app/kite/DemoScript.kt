@@ -381,7 +381,10 @@ object DemoScript {
                 return
             }
         }
-        model.search("restaurants", title = "Restaurants")
+        model.search(
+            "restaurants", title = "Restaurants",
+            categoryKey = PoiCategory.committedKey("restaurants", "Restaurants"),
+        )
         delay(8000)
         if (step == "search") return
         if (step == "listscroll") { model.detent = SheetDetent.FULL; return }

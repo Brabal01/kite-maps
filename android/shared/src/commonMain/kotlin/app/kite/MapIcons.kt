@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
 import app.kite.core.Place
+import app.kite.core.PoiCategory
 import app.kite.core.WazeAlert
 import app.kite.map.Color
 import app.kite.map.RectF
@@ -41,29 +42,33 @@ fun Path.arcTo(r: RectF, start: Float, sweep: Float, forceMoveTo: Boolean) = arc
 
 /** The images Kite's map layers draw: category pins, the red picked pin, the puck, route bubbles. */
 object MapIcons {
-    data class Kind(val name: String, val icon: ImageVector, val color: Int, val words: List<String>)
+    data class Kind(val name: String, val icon: ImageVector, val color: Int)
 
     private fun c(hex: Long, a: Float = 1f) = Color.argb((a * 255).toInt(), ((hex shr 16) and 0xFF).toInt(), ((hex shr 8) and 0xFF).toInt(), (hex and 0xFF).toInt())
 
+    /** Keyed by the shared [PoiCategory] vocabulary so Apple and MapLibre cannot drift apart. */
     val kinds = listOf(
-        Kind("cat-coffee", Icons.Filled.LocalCafe, c(0xE8710A), listOf("coffee", "cafe", "café", "bakery", "tea", "donut")),
-        Kind("cat-food", Icons.Filled.Restaurant, c(0xE8453C), listOf("restaurant", "food", "pizza", "sushi", "burger", "grill", "bar", "pub", "diner", "taco", "bistro", "steak", "ramen", "noodle", "kitchen", "eatery", "sandwich", "chicken")),
-        Kind("cat-gas", Icons.Filled.LocalGasStation, c(0x1A73E8), listOf("gas", "fuel", "petrol", "charging")),
-        Kind("cat-shop", Icons.Filled.ShoppingCart, c(0x1A73E8), listOf("grocery", "supermarket", "store", "shop", "market", "mall", "pharmacy", "drugstore")),
-        Kind("cat-hotel", Icons.Filled.Hotel, c(0xD01884), listOf("hotel", "motel", "inn", "lodging", "hostel", "resort")),
-        Kind("cat-park", Icons.Filled.Park, c(0x188038), listOf("park", "garden", "trail", "playground", "beach")),
-        Kind("cat-health", Icons.Filled.MedicalServices, c(0xC5221F), listOf("hospital", "clinic", "doctor", "dentist", "medical", "urgent")),
-        Kind("cat-transit", Icons.Filled.Tram, c(0x12B5A5), listOf("station", "bus", "subway", "metro", "train", "airport")),
-        Kind("cat-money", Icons.Filled.Payments, c(0x5F6368), listOf("atm", "bank")),
-        Kind("cat-parking", Icons.Filled.LocalParking, c(0x1A73E8), listOf("parking", "garage")),
+        Kind(PoiCategory.COFFEE, Icons.Filled.LocalCafe, c(0xE8710A)),
+        Kind(PoiCategory.FOOD, Icons.Filled.Restaurant, c(0xE8453C)),
+        Kind(PoiCategory.GAS, Icons.Filled.LocalGasStation, c(0x1A73E8)),
+        Kind(PoiCategory.GROCERIES, Icons.Filled.ShoppingCart, c(0x7B2FF7)),
+        Kind(PoiCategory.HOTEL, Icons.Filled.Hotel, c(0xE81680)),
+        Kind(PoiCategory.PARK, Icons.Filled.Park, c(0x009B72)),
+        Kind(PoiCategory.HEALTH, Icons.Filled.MedicalServices, c(0xC5221F)),
+        Kind(PoiCategory.PHARMACY, Icons.Filled.LocalPharmacy, c(0x0F9D58)),
+        Kind(PoiCategory.TRANSIT, Icons.Filled.Tram, c(0x12B5A5)),
+        Kind(PoiCategory.MONEY, Icons.Filled.Payments, c(0x5F6368)),
+        Kind(PoiCategory.PARKING, Icons.Filled.LocalParking, c(0x0066FF)),
+        Kind(PoiCategory.DEFAULT, Icons.Filled.Place, c(0x0055FF)),
     )
 
-    fun iconName(p: Place): String {
-        val cat = (p.category ?: "").lowercase()
-        // Stations first: a railway station's list of types can include a café or restaurant inside it.
-        if (listOf("train", "railway", "rail station", "bus station", "bus_station", "subway", "transit", "airport").any { cat.contains(it) }) return "cat-transit"
-        return kinds.firstOrNull { k -> k.words.any { cat.contains(it) } }?.name ?: "cat-default"
-    }
+    /** A result pin's style key: actual category, committed chip category, then neutral. */
+    fun iconName(p: Place, committedCategory: String? = null): String =
+        PoiCategory.resultKey(p, committedCategory)
+
+    /** RGB for the same key on the native Apple marker. */
+    fun colorFor(key: String): Long =
+        (kinds.firstOrNull { it.name == key }?.color?.toLong() ?: 0x0055FFL) and 0xFFFFFFL
 
     /** The screen's density (pixels per dp), set by the map when it starts. */
     var density = 2.75f
@@ -113,7 +118,6 @@ object MapIcons {
 
     fun register(style: Style, dark: Boolean) {
         for (k in kinds) style.addImage(k.name, dot(k.icon, k.color))
-        style.addImage("cat-default", dot(Icons.Filled.Place, c(0xE8453C)))
         style.addImage("pin-selected", selectedPin())
         style.addImage("pin-origin", originDot())
         style.addImage("puck", puck(dark))

@@ -125,7 +125,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
     LaunchedEffect(useAppleMaps) {
         if (useAppleMaps) return@LaunchedEffect
         snapshotFlow {
-            listOf(model.mapTick, model.results, model.selected?.id, model.directions, model.nav, model.openNowOnly, model.rating4Only,
+            listOf(model.mapTick, model.results, model.resultsCategoryKey, model.selected?.id, model.directions, model.nav, model.openNowOnly, model.rating4Only, model.sort,
                 s.traffic, s.satellite, s.terrain, s.transitLines, s.transitStops, s.transitVehicles, s.transitSource,
                 s.speedCameras, s.plateCameras, s.wazeOnMap, s.wazeHeatmap, s.transitFilterModes,
                 s.home, s.work, s.parking, s.saved, LocationService.authorized, model.tab,

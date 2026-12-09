@@ -238,7 +238,10 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
                     }
                     Text(stop.name, fontSize = KType.body, fontWeight = FontWeight.Medium, color = primaryText, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Icon(Icons.Filled.Close, "Remove stop", tint = secondaryText, modifier = Modifier.size(20.dp).clip(CircleShape).tap { model.removeStop(i) })
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap { model.removeStop(i) },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Close, "Remove stop", tint = secondaryText, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
             HorizontalDivider(Modifier.padding(start = 30.dp))
@@ -316,8 +319,10 @@ private fun OriginRow(model: AppModel, state: DirectionsState) {
         Text(state.origin?.name ?: "Your location", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).tap { model.pickingOrigin = true })
         if (state.origin != null) {
-            Icon(Icons.Filled.Close, "Start from your location", tint = secondaryText,
-                modifier = Modifier.size(20.dp).clip(CircleShape).tap { model.setOrigin(null) })
+            Box(Modifier.size(44.dp).clip(CircleShape).tap { model.setOrigin(null) },
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, "Start from your location", tint = secondaryText, modifier = Modifier.size(20.dp))
+            }
         }
     }
 }

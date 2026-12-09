@@ -680,24 +680,17 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     if (dir == null && nav == null) {
         model.visibleResults.forEach { p ->
             if (p.id != target?.id) {
-                val pinColor = when (MapIcons.iconName(p)) {
-                    "cat-coffee" -> 0xEA7B12L
-                    "cat-food" -> 0xE8453CL
-                    "cat-gas", "cat-parking" -> 0x0066FFL
-                    "cat-shop" -> 0x7B2FF7L
-                    "cat-hotel" -> 0xE81680L
-                    "cat-park" -> 0x009B72L
-                    "cat-transit" -> 0x12B5A5L
-                    else -> 0x0055FFL
-                }
+                // The marker kind is the shared semantic key, so the native glyph and MapLibre
+                // icon agree. The selection identity stays result:${p.id} for both renderers.
+                val kind = PoiCategory.resultKey(p, model.resultsCategoryKey)
                 pins += MapPinItem(
                     id = "result:${p.id}",
                     lat = p.location.lat,
                     lng = p.location.lng,
                     title = p.name,
                     subtitle = p.rating?.let { fmt("%.1f ★", it) } ?: (p.category ?: ""),
-                    kind = "result",
-                    colorHex = pinColor,
+                    kind = kind,
+                    colorHex = MapIcons.colorFor(kind),
                     selected = false,
                 )
             }

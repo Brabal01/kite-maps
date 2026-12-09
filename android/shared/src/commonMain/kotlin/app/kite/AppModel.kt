@@ -123,6 +123,9 @@ class AppModel {
     private val suggestRequests = LatestRequest()
     var results by mutableStateOf<List<Place>>(emptyList())
     var resultsTitle by mutableStateOf("")
+    /** Semantic marker key of the committed category chip, or null for an ordinary text search. */
+    var resultsCategoryKey by mutableStateOf<String?>(null)
+        private set
     var selected by mutableStateOf<Place?>(null)
     var searching by mutableStateOf(false)
     /** A confirmed search can be re-run for the current viewport without changing the query. */
@@ -305,6 +308,7 @@ class AppModel {
         settings.trip = null
         selected = null
         results = emptyList()
+        resultsCategoryKey = null
         directions = DirectionsState(destination = t.destination, mode = TravelMode.entries.firstOrNull { it.raw == t.mode } ?: TravelMode.DRIVE,
             stops = t.stops)
         detent = SheetDetent.PEEK
@@ -359,12 +363,13 @@ class AppModel {
             return Pair(c, if (span.isFinite() && span > 0) span else null)
         }
 
-    fun search(text: String? = null, title: String? = null) {
+    fun search(text: String? = null, title: String? = null, categoryKey: String? = null) {
         val q = (text ?: query).trim()
         if (q.isEmpty()) return
         if (title == null && MapLinks.looksLikeLink(q)) { openLink(q); return }
         query = title ?: q
         confirmedQuery = q
+        val resultCategory = categoryKey?.takeIf { it in PoiCategory.keys }
         searchHere = false
         settings.addRecent(title ?: q)
         searchTask?.cancel()
@@ -394,6 +399,7 @@ class AppModel {
             searching = false
             resultsTitle = title ?: q
             results = places
+            resultsCategoryKey = resultCategory
             if (places.isEmpty()) {
                 notice = Connectivity.explain("No results for \"$q\" here. Try another word, or move the map.")
             } else if (r.googleError != null && useGoogle) {
@@ -463,6 +469,7 @@ class AppModel {
         selected = null
         directions = null
         results = emptyList()
+        resultsCategoryKey = null
         notice = null
         searching = true
         query = "Opening link…"
@@ -503,6 +510,7 @@ class AppModel {
         query = place.name
         confirmedQuery = place.name
         results = emptyList()
+        resultsCategoryKey = null
         directions = null
         resolve(place)
     }
@@ -515,6 +523,7 @@ class AppModel {
         query = ""
         results = emptyList()
         resultsTitle = ""
+        resultsCategoryKey = null
         resultsScrollIndex = 0
         resultsScrollOffset = 0
         selected = null
@@ -540,14 +549,14 @@ class AppModel {
         val q = confirmedQuery.ifBlank { query }.trim()
         if (q.isEmpty()) return
         searchHere = false
-        search(q, resultsTitle.ifBlank { query })
+        search(q, resultsTitle.ifBlank { query }, categoryKey = resultsCategoryKey)
     }
 
     /** The home sheet's "Search this area": use the confirmed query, or open the search field. */
     fun searchCurrentArea() {
         val q = confirmedQuery.ifBlank { query }.trim()
         if (q.isEmpty()) { searchFocused = true; return }
-        search(q, resultsTitle.ifBlank { q })
+        search(q, resultsTitle.ifBlank { q }, categoryKey = resultsCategoryKey)
     }
 
     private fun updateSearchHere() {
@@ -590,7 +599,7 @@ class AppModel {
         selected = null
         if (results.isNotEmpty()) detent = SheetDetent.HALF
         // Back on the plain map: an empty box, so it doesn't look like a search is still on.
-        else if (directions == null) { query = ""; resultsTitle = "" }
+        else if (directions == null) { query = ""; resultsTitle = ""; resultsCategoryKey = null }
     }
 
     /** A tap on a place the basemap draws: look it up on Google by name at that spot. */
