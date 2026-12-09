@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Stage E: layer filter policy, multi-mode stations and disconnected transit geometry. */
@@ -483,15 +484,6 @@ class AuroraStageELayersTransitTests {
     }
 
     @Test
-    fun appleTransitPoiFilterFollowsOnlyARealAuroraStopLayer() {
-        assertFalse(TransitLayers.hideAppleTransitPoi(applePoi = false, auroraStopVisible = true))
-        assertFalse(TransitLayers.hideAppleTransitPoi(applePoi = true, auroraStopVisible = false))
-        assertTrue(TransitLayers.hideAppleTransitPoi(applePoi = true, auroraStopVisible = true))
-        // Unrelated Apple categories are never excluded by the policy itself.
-        assertTrue(TransitLayers.isTransitStopKind("transit-stop-tram"))
-    }
-
-    @Test
     fun stopGlyphsUseTheRealModeAndAMultiModeHubWithAccessibleLabels() {
         assertEquals(TransitStopGlyph.TRAM, TransitLayers.stopGlyph(listOf("TRAM")))
         assertEquals(TransitStopGlyph.BUS, TransitLayers.stopGlyph(listOf("BUS")))
@@ -568,5 +560,148 @@ class AuroraStageELayersTransitTests {
         assertEquals(TransitFilterMode.TROLLEYBUS, TransitFilterMode.fromRaw("TROLLEYBUS", 11))
         assertEquals(TransitFilterMode.TRAM, TransitFilterMode.fromRaw("BUS", 0))
         assertEquals(TransitFilterMode.FERRY, TransitFilterMode.fromRaw("FERRY"))
+    }
+
+    @Test
+    fun inViewStopsNeverLeakFromThePreviousCity() {
+        val olomouc = stop("o1", "o", listOf("TRAM"), 49.59, 17.25)
+        val brno = stop("b1", "b", listOf("BUS"), 49.19, 16.60)
+        val view = SignalBounds(49.65, 17.35, 49.55, 17.20)
+        assertEquals(listOf("o1"), TransitLayers.stopsInView(listOf(olomouc, brno), view).map { it.id })
+        assertEquals(2, TransitLayers.stopsInView(listOf(olomouc, brno), null).size)
+    }
+
+    // 5. Captured production payloads: the exact parser → filter → renderer-item path.
+
+    @Test
+    fun capturedOlomoucTramAndBusPublishWithoutAnotherPanAndClearHonestly() {
+        val lines = Transitous.parseLines(OLOMOUC_CAPTURED.encodeToByteArray())
+        assertEquals(2, lines.size, "the captured payload contains one tram and one routed bus line")
+        val bounds = SignalBounds(49.605, 17.275, 49.585, 17.245)
+
+        val tram = TransitLayers.visibleLines(lines, 14.0, setOf(TransitFilterMode.TRAM), bounds)
+        assertEquals(1, tram.size)
+        assertTrue(tram.single().modes.contains(TransitFilterMode.TRAM))
+        assertTrue(TransitLayers.parts(tram.single()).isNotEmpty(), "selected tram geometry is drawable")
+        assertEquals("TIMETABLE", tram.single().pathSource)
+
+        // Replacing the selection with Bus alone must not need a pan, a Lines refetch or a
+        // live-vehicle layer: the already parsed viewport is filtered locally.
+        val bus = TransitLayers.visibleLines(lines, 14.0, setOf(TransitFilterMode.BUS), bounds)
+        assertEquals(1, bus.size)
+        assertTrue(bus.single().modes.contains(TransitFilterMode.BUS))
+        assertTrue(TransitLayers.parts(bus.single()).isNotEmpty(), "selected bus geometry is drawable")
+        assertEquals("ROUTED", bus.single().pathSource)
+
+        // A deliberate clear is zero lines, not every mode, and it is reusable when re-selected.
+        assertTrue(TransitLayers.visibleLines(lines, 14.0, emptySet(), bounds).isEmpty())
+        assertEquals(tram, TransitLayers.visibleLines(lines, 14.0, setOf(TransitFilterMode.TRAM), bounds))
+    }
+
+    @Test
+    fun capturedViennaPayloadRendersInTheSecondCountry() {
+        val lines = Transitous.parseLines(VIENNA_CAPTURED.encodeToByteArray())
+        assertEquals(1, lines.size)
+        assertEquals(TransitFilterMode.TRAIN, TransitFilterMode.fromRaw("SUBURBAN"))
+        val visible = TransitLayers.visibleLines(
+            lines, 14.0, setOf(TransitFilterMode.TRAIN),
+            SignalBounds(48.218, 16.386, 48.197, 16.360),
+        )
+        assertEquals(1, visible.size)
+        assertTrue(TransitLayers.parts(visible.single()).isNotEmpty())
+    }
+
+    @Test
+    fun aLateOlomoucAnswerCannotOverwriteTheBrnoViewAndReturnsFromCache() {
+        val lines = Transitous.parseLines(OLOMOUC_CAPTURED.encodeToByteArray())
+        val request = TransitLineWindow(49.585, 17.245, 49.605, 17.275, 14).expanded(0.5)
+        val brno = TransitLineWindow(49.185, 16.595, 49.205, 16.620, 14)
+        assertFalse(TransitLineResponsePolicy.accepts(request, brno, 14),
+            "an old-city answer is not publishable after a jump")
+        assertTrue(TransitLineResponsePolicy.accepts(
+            request, TransitLineWindow(49.590, 17.250, 49.600, 17.260, 14), 14,
+        ))
+
+        val cache = TransitLineWindowCache(4)
+        cache.remember(request, lines)
+        assertEquals(lines, cache.find(request)?.lines,
+            "returning to Olomouc reuses the parsed shapes immediately")
+        val bus = TransitLayers.visibleLines(
+            cache.find(request)!!.lines, 14.0, setOf(TransitFilterMode.BUS),
+            SignalBounds(49.605, 17.275, 49.585, 17.245),
+        )
+        assertEquals(1, bus.size)
+    }
+
+    @Test
+    fun liveVehicleModesAreIndependentHonourZeroAndNormaliseProviderTags() {
+        fun vehicle(id: String, mode: String, routeType: Int? = null) = TransitVehicle(
+            provider = TransitProvider.OBEHY, id = id, line = "1", mode = mode,
+            routeType = routeType, color = null, textColor = null, headsign = null,
+            location = ll(49.59, 17.25), bearing = null, tripId = null, serviceDate = null,
+            positionAt = 1L, lastSeen = 1L, state = "running", punctuality = null,
+            delayMinutes = null, fresh = true,
+        )
+        val fleet = listOf(
+            vehicle("tram", "tram"),
+            vehicle("bus", "bus"),
+            vehicle("rail", "rail"),
+            vehicle("vlak", "vlak"),
+            vehicle("trolley", "BUS", 11),
+        )
+        assertEquals(fleet.map { it.id }, TransitVehicleSelection.visible(fleet).map { it.id },
+            "null selection keeps the pre-filter behaviour")
+        assertTrue(TransitVehicleSelection.visible(
+            fleet, selectedModes = emptySet(),
+        ).isEmpty(), "an explicit zero selection draws no live vehicle")
+        assertEquals(listOf("tram"), TransitVehicleSelection.visible(
+            fleet, selectedModes = setOf(TransitFilterMode.TRAM),
+        ).map { it.id })
+        assertEquals(listOf("rail", "vlak"), TransitVehicleSelection.visible(
+            fleet, selectedModes = setOf(TransitFilterMode.TRAIN),
+        ).map { it.id })
+        assertEquals(listOf("trolley"), TransitVehicleSelection.visible(
+            fleet, selectedModes = setOf(TransitFilterMode.TROLLEYBUS),
+        ).map { it.id })
+        assertEquals(TransitFilterMode.TRAIN, TransitVehicleSelection.mode(fleet[2]))
+        assertEquals(TransitFilterMode.TRAM, TransitFilterMode.fromRaw("tramvaj"))
+        assertEquals(TransitFilterMode.BUS, TransitFilterMode.fromRaw("autobus"))
+    }
+
+    @Test
+    fun automaticStopsPreserveEmptySuccessAndOnlyReturnNullWhenNobodyAnswered() {
+        val primary = listOf(stop("o1", "o", listOf("BUS")))
+        val fallback = listOf(stop("t1", "t", listOf("COACH")))
+        assertEquals(fallback, TransitStopDiscovery.autoStops(null, fallback))
+        assertEquals(fallback, TransitStopDiscovery.autoStops(emptyList(), fallback))
+        // A usable primary keeps its pins and only gains a unique coach hub.
+        assertEquals(listOf("o1", "t1"), TransitStopDiscovery.autoStops(primary, fallback)?.map { it.id })
+
+        // An empty list is a successful provider answer, not a failure. A manual source or a
+        // failed optional secondary must not turn it into null/retry.
+        assertEquals(emptyList(), TransitStopDiscovery.autoStops(emptyList(), null))
+        assertEquals(emptyList(), TransitStopDiscovery.autoStops(null, emptyList()))
+        assertEquals(emptyList(), TransitStopDiscovery.autoStops(emptyList(), emptyList()))
+        assertNull(TransitStopDiscovery.autoStops(null, null))
+    }
+
+    @Test
+    fun obehyVehicleRouteTypeAndRailTagStayFilterable() {
+        val json = """
+        {"vehicles":[{"vehicle_id":"rail-1","latitude":49.59,"longitude":17.25,
+          "position_at":"2026-12-09T23:12:10+01:00","line":{"short_name":"S1","mode":"rail"}}]}
+        """.trimIndent()
+        val vehicle = Obehy.parseVehicles(200, json.encodeToByteArray()).vehicles.single()
+        assertEquals(2, vehicle.routeType)
+        assertEquals(TransitFilterMode.TRAIN, TransitVehicleSelection.mode(vehicle))
+    }
+
+    private companion object {
+        /** A real Transitous map-routes excerpt for Olomouc (tram 6 TIMETABLE + bus 364 ROUTED). */
+        const val OLOMOUC_CAPTURED =
+            """{"routes":[{"mode":"TRAM","pathSource":"TIMETABLE","routeIdx":347810,"transitRoutes":[{"id":"627","shortName":"6","longName":""},{"id":"626","shortName":"6","longName":""}]},{"mode":"BUS","pathSource":"ROUTED","routeIdx":385471,"transitRoutes":[{"id":"jdf:route:890364","shortName":"364","longName":"Unicov-Olomouc"}]}],"polylines":[{"polyline":{"points":"wv`r}Ac`u{_@{EgcE","precision":6},"routeIndexes":[0]},{"polyline":{"points":"woqr}Aua_|_@qGPeIRmFNc{@xB_{@xByPb@gEJ}LZyJVeHRsN^","precision":6},"routeIndexes":[1]}]}"""
+        /** A real Transitous S7 (SUBURBAN/ROUTED) excerpt from Vienna. */
+        const val VIENNA_CAPTURED =
+            """{"routes":[{"mode":"SUBURBAN","pathSource":"ROUTED","routeIdx":55087,"transitRoutes":[{"id":"1-S7-W-j27-1","shortName":"S7","longName":"Wien - Salzburg - Kufstein - Innsbruck - Bludenz - Bregenz - Lindau"}]}],"polylines":[{"polyline":{"points":"g}r|zAmbcg^oAPiBXE?{ATmEr@q@JyCf@if@hIC@mARsDn@uDr@eCf@e@JG@eL`CaCf@cCd@aCb@mIxAC?qgAjRgRdDC@aXxE{Cj@}Cn@{Cr@{Cx@uKxC{Cx@{Cr@{Cn@}Cl@u@LC?{s@fMa`@zGC?c`@zGqSpDgF|@}Ch@{Cj@qCj@yBd@yBh@cBd@E?OFyBl@g_@zKiDbAmDbAeCn@yBf@yB`@yB\\{BVoAJcAFE?G@oADqA@qA@qACqAEqAGe@Eu@GyAOo@Ki@GyAW{Be@yBi@yBm@yBo@wBu@{Ai@[MwBy@uB}@uBaAuBcAsBgAuBkAwCgBwCkBuCoBiBkACA{GoEc@Y","precision":6},"routeIndexes":[0]}]}"""
     }
 }

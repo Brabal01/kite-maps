@@ -37,6 +37,7 @@ import app.kite.core.GpsStatusRules
 import app.kite.core.KeyValue
 import app.kite.core.LatLng
 import app.kite.core.RoadCache
+import app.kite.core.TransitLineFeedStatus
 import app.kite.core.WazeCameraStore
 import org.maplibre.compose.map.DefaultMapRuntime
 import app.kite.ui.*
@@ -128,6 +129,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
             listOf(model.mapTick, model.results, model.resultsCategoryKey, model.selected?.id, model.directions, model.nav, model.openNowOnly, model.rating4Only, model.sort,
                 s.traffic, s.satellite, s.terrain, s.transitLines, s.transitStops, s.transitVehicles, s.transitSource,
                 s.speedCameras, s.plateCameras, s.wazeOnMap, s.wazeHeatmap, s.transitFilterModes,
+                s.transitVehicleModes,
                 s.home, s.work, s.parking, s.saved, LocationService.authorized, model.tab,
                 s.welcomed, s.noGoogle, s.surveillanceCameras,
                 s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports, model.measure,
@@ -236,6 +238,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
         model.wazeLiveCount,
         model.map?.cameraPosition?.zoom,
         transitNote = model.kiteMap?.transitVehicleNote,
+        transitLineStatus = model.kiteMap?.transitLineStatus ?: TransitLineFeedStatus(),
     ) { model.showLayers = false }
     if (model.addingStop) StopPicker(model)
     if (model.pickingOrigin) StopPicker(model, EndpointPickTarget.ORIGIN)

@@ -335,6 +335,7 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("transitStops", "false"),
         SettingsPreferenceSpec("transitVehicles", "false"),
         SettingsPreferenceSpec("transitFilterModes", "empty"),
+        SettingsPreferenceSpec("transitVehicleModes", "all"),
         SettingsPreferenceSpec("transitSource", "AUTO"),
         SettingsPreferenceSpec("avoidTolls", "false"),
         SettingsPreferenceSpec("avoidHighways", "false"),

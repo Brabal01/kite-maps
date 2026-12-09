@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,7 +73,9 @@ fun BrowseOverlay(model: AppModel) {
     val hasSheet = model.selected != null || model.results.isNotEmpty()
     val idle = !hasSheet && !focused
     // Turning Lines back on is an explicit request for the transit filter strip.
-    LaunchedEffect(s.transitLines) { if (s.transitLines) model.transitFilterOpen = true }
+    LaunchedEffect(s.transitLines, s.transitVehicles) {
+        if (s.transitLines || s.transitVehicles) model.transitFilterOpen = true
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val full = maxHeight
@@ -247,7 +250,7 @@ fun BrowseOverlay(model: AppModel) {
                 onFocus = { model.searchFocused = it },
                 unfocus = { focus.clearFocus(); model.searchFocused = false },
             )
-            if (s.transitLines && model.transitFilterOpen && !focused) {
+            if ((s.transitLines || s.transitVehicles) && model.transitFilterOpen && !focused) {
                 TransitModeFilterBar(model)
             }
             if (hasSheet && !focused) {
@@ -332,32 +335,120 @@ private fun HomeTransportModeRow(
     }
 }
 
+private enum class TransitFilterTarget { LINES, VEHICLES }
+
+private fun TransitFilterTarget.label(lang: AppLanguage): String = when (this) {
+    TransitFilterTarget.LINES -> SettingsText.pick("Linky", "Lines", lang)
+    TransitFilterTarget.VEHICLES -> SettingsText.pick("Živá vozidla", "Live vehicles", lang)
+}
+
 /**
- * The top transit-mode filter strip. Lines are explicit opt-in: no chip selected shows no lines.
- * Tapping a chip adds its mode, tapping it again removes it. Closing the strip keeps the choice.
+ * One chip row shared by Lines and Live vehicles. The two layers keep separate saved sets, so a
+ * vehicle filter is usable with Lines off and clearing every vehicle chip really means none.
+ */
+@Composable
+fun TransitModeChipRow(
+    selected: Set<TransitFilterMode>,
+    modifier: Modifier = Modifier,
+    onChange: (Set<TransitFilterMode>) -> Unit,
+) {
+    val dark = LocalDark.current
+    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        TransitFilterMode.entries.forEach { mode ->
+            val active = mode in selected
+            val modeTint = when (mode) {
+                TransitFilterMode.TRAM -> Color(0xFFC2410C)
+                TransitFilterMode.BUS -> Color(0xFF1F6FEB)
+                TransitFilterMode.TROLLEYBUS -> Color(0xFF7C3AED)
+                TransitFilterMode.METRO -> Color(0xFF0F766E)
+                TransitFilterMode.TRAIN -> Color(0xFF475569)
+                TransitFilterMode.COACH -> Color(0xFF0369A1)
+                TransitFilterMode.FERRY -> Color(0xFF0369A1)
+            }
+            Row(
+                Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                    .background(if (active) modeTint.copy(alpha = if (dark) 0.34f else 0.16f) else Vela.chip(dark))
+                    .border(1.dp, if (active) modeTint else Aurora.border(dark), CircleShape)
+                    .tap { onChange(if (active) selected - mode else selected + mode) }
+                    .semantics {
+                        contentDescription = mode.label + if (active) ", selected" else ", not selected"
+                    }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(transitFilterIcon(mode), null, tint = if (active) modeTint else secondaryText, modifier = Modifier.size(16.dp))
+                Text(mode.label, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = if (active) primaryText else secondaryText, maxLines = 1)
+            }
+        }
+    }
+}
+
+/**
+ * The top transit-mode filter strip. Lines default to explicit opt-in; Live vehicles have their
+ * own independent set. Tapping a chip adds its mode, tapping it again removes it. Closing the
+ * strip keeps the choice.
  */
 @Composable
 private fun TransitModeFilterBar(model: AppModel) {
     val s = AppSettings
     val dark = LocalDark.current
-    val selected = s.transitFilterModes
+    val lang = SettingsText.language
+    val both = s.transitLines && s.transitVehicles
+    // Boolean state is saveable on both Compose targets; the enum is derived below.
+    var vehicleTarget by rememberSaveable { mutableStateOf(!s.transitLines) }
+    LaunchedEffect(s.transitLines, s.transitVehicles) {
+        if (!s.transitLines && s.transitVehicles) vehicleTarget = true
+        else if (!s.transitVehicles && s.transitLines) vehicleTarget = false
+    }
+    val target = if (vehicleTarget && s.transitVehicles) TransitFilterTarget.VEHICLES else TransitFilterTarget.LINES
+    val selected = if (target == TransitFilterTarget.LINES) s.transitFilterModes else s.transitVehicleModes
     val tint = Aurora.accent(dark)
+    val filterWord = SettingsText.pick("filtr", "filter", lang)
+    val label = when {
+        selected.isEmpty() -> "${target.label(lang)} $filterWord · " +
+            SettingsText.pick("vyberte druh", "choose a mode", lang)
+        else -> "${target.label(lang)} $filterWord · " +
+            selected.sortedBy { it.ordinal }.joinToString(" + ") { it.label }
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                if (selected.isEmpty()) "Transit filter · choose a mode"
-                else "Transit filter · " + selected.sortedBy { it.ordinal }.joinToString(" + ") { it.label },
+                label,
                 fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = primaryText,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (both) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TransitFilterTarget.entries.forEach { option ->
+                        val active = target == option
+                        Text(
+                            option.label(lang),
+                            fontSize = KType.caption2, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) Color.White else secondaryText,
+                            modifier = Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                                .background(if (active) tint else Vela.chip(dark))
+                                .tap { vehicleTarget = option == TransitFilterTarget.VEHICLES }
+                                .padding(horizontal = 10.dp),
+                        )
+                    }
+                }
+            }
             if (selected.isNotEmpty()) {
                 Box(
-                    Modifier.heightIn(min = 44.dp).clip(CircleShape).tap { s.transitFilterModes = emptySet() }
+                    Modifier.heightIn(min = 44.dp).clip(CircleShape).tap {
+                        if (target == TransitFilterTarget.LINES) s.transitFilterModes = emptySet()
+                        else s.transitVehicleModes = emptySet()
+                    }
                         .padding(horizontal = 8.dp)
-                        .semantics { contentDescription = "Clear transit mode filters" },
+                        .semantics { contentDescription = SettingsText.pick("Vymazat filtry", "Clear filters", lang) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("Clear filters", fontSize = KType.caption, fontWeight = FontWeight.Bold, color = tint)
+                    Text(
+                        SettingsText.pick("Vymazat filtry", "Clear filters", lang),
+                        fontSize = KType.caption, fontWeight = FontWeight.Bold, color = tint,
+                    )
                 }
             }
             Box(
@@ -366,42 +457,13 @@ private fun TransitModeFilterBar(model: AppModel) {
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Filled.Close, null, tint = secondaryText, modifier = Modifier.size(17.dp)) }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            TransitFilterMode.entries.forEach { mode ->
-                val active = mode in selected
-                val modeTint = when (mode) {
-                    TransitFilterMode.TRAM -> Color(0xFFC2410C)
-                    TransitFilterMode.BUS -> Color(0xFF1F6FEB)
-                    TransitFilterMode.TROLLEYBUS -> Color(0xFF7C3AED)
-                    TransitFilterMode.METRO -> Color(0xFF0F766E)
-                    TransitFilterMode.TRAIN -> Color(0xFF475569)
-                    TransitFilterMode.COACH -> Color(0xFF0369A1)
-                    TransitFilterMode.FERRY -> Color(0xFF0369A1)
-                }
-                Row(
-                    Modifier.heightIn(min = 44.dp).clip(CircleShape)
-                        .background(if (active) modeTint.copy(alpha = if (dark) 0.34f else 0.16f) else Vela.chip(dark))
-                        .border(1.dp, if (active) modeTint else Aurora.border(dark), CircleShape)
-                        .tap {
-                            s.transitFilterModes = if (active) selected - mode else selected + mode
-                        }
-                        .semantics {
-                            contentDescription = mode.label + if (active) ", selected" else ", not selected"
-                        }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(transitFilterIcon(mode), null, tint = if (active) modeTint else secondaryText, modifier = Modifier.size(16.dp))
-                    Text(mode.label, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) primaryText else secondaryText, maxLines = 1)
-                }
-            }
+        TransitModeChipRow(selected) {
+            if (target == TransitFilterTarget.LINES) s.transitFilterModes = it else s.transitVehicleModes = it
         }
     }
 }
 
-private fun transitFilterIcon(mode: TransitFilterMode): ImageVector = when (mode) {
+internal fun transitFilterIcon(mode: TransitFilterMode): ImageVector = when (mode) {
     TransitFilterMode.TRAM -> Icons.Filled.Tram
     TransitFilterMode.BUS -> Icons.Filled.DirectionsBus
     TransitFilterMode.TROLLEYBUS -> Icons.Filled.DirectionsBus

@@ -20,13 +20,15 @@ enum class TransitFilterMode(val key: String, val label: String) {
 
     companion object {
         fun fromRaw(mode: String?, routeType: Int? = null): TransitFilterMode? {
-            // GTFS route_type 3 covers both city buses and coaches. An explicit COACH provider
-            // tag must win, otherwise FlixBus/long-distance services disappear from the coach
-            // filter and are drawn as local buses.
-            when (mode?.uppercase()) {
-                "COACH", "LONG_DISTANCE_BUS" -> return COACH
-                "TROLLEYBUS", "TROLLEY_BUS" -> return TROLLEYBUS
-                "FERRY", "SHIP" -> return FERRY
+            // Provider tags are not one enum: Oběhy sends lower-case "rail", Transitous sends
+            // LONG_DISTANCE / REGIONAL_RAIL / SUBURBAN, and FlixBus is sometimes only a GTFS
+            // route_type 3. Normalise punctuation/case once so a known mode can never fall out
+            // of the filter because a provider spells it differently.
+            val raw = mode?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_')
+            when (raw) {
+                "COACH", "LONG_DISTANCE_BUS", "INTERCITY_BUS", "INTERCITY_COACH" -> return COACH
+                "TROLLEYBUS", "TROLLEY_BUS", "TROLEJBUS" -> return TROLLEYBUS
+                "FERRY", "SHIP", "FERRY_BOAT", "WATERBUS" -> return FERRY
             }
             when (routeType) {
                 0, 5 -> return TRAM
@@ -36,12 +38,12 @@ enum class TransitFilterMode(val key: String, val label: String) {
                 4 -> return FERRY
                 11 -> return TROLLEYBUS
             }
-            return when (mode?.uppercase()) {
-                "TRAM", "CABLE_CAR", "FUNICULAR", "AERIAL_LIFT" -> TRAM
-                "BUS", "FLEX", "ODM" -> BUS
-                "SUBWAY", "METRO" -> METRO
+            return when (raw) {
+                "TRAM", "TRAMVAJ", "CABLE_CAR", "CABLE_TRAM", "FUNICULAR", "AERIAL_LIFT" -> TRAM
+                "BUS", "AUTOBUS", "FLEX", "ODM" -> BUS
+                "SUBWAY", "METRO", "UNDERGROUND" -> METRO
                 "REGIONAL_RAIL", "NIGHT_RAIL", "HIGHSPEED_RAIL", "LONG_DISTANCE", "SUBURBAN",
-                "RAIL", "TRAIN" -> TRAIN
+                "RAIL", "VLAK", "TRAIN", "HEAVY_RAIL", "LIGHT_RAIL", "COMMUTER_RAIL", "INTERCITY_RAIL" -> TRAIN
                 else -> null
             }
         }
@@ -139,10 +141,6 @@ object TransitLayers {
     fun isTransitStopKind(kind: String): Boolean =
         kind == "transit-stop-label" || TransitStopGlyph.entries.any { it.key == kind }
 
-    /** Native Apple transit POIs are hidden only while Aurora can present a real stop symbol. */
-    fun hideAppleTransitPoi(applePoi: Boolean, auroraStopVisible: Boolean): Boolean =
-        applePoi && auroraStopVisible
-
     /** Accessible/provider-facing mode list, never a single guessed mode. */
     fun stopModesLabel(modes: Iterable<String>): String {
         val known = modes.mapNotNull { TransitFilterMode.fromRaw(it) }.distinct()
@@ -207,6 +205,10 @@ object TransitLayers {
 
     fun filterStops(stops: List<TransitStopPlace>, selected: Set<TransitFilterMode>): List<TransitStopPlace> =
         stops.filter { matches(selected, modesOf(it)) }
+
+    /** A late stop answer may never leave pins from the previous city on the current viewport. */
+    fun stopsInView(stops: List<TransitStopPlace>, bounds: SignalBounds?): List<TransitStopPlace> =
+        if (bounds == null) stops else stops.filter { bounds.contains(it.location) }
 
     /**
      * The exact stop list belonging to one provider route. The route-details caller supplies it;
@@ -478,3 +480,24 @@ class TransitLineBackoff(private val maxEntries: Int = 8) {
 
     fun clear() = untilByKey.clear()
 }
+
+/**
+ * A provider answer is publishable only for the viewport that is still on screen. Kept pure so
+ * the Apple and MapLibre paths can never disagree about a late city's answer.
+ */
+object TransitLineResponsePolicy {
+    fun accepts(request: TransitLineWindow, current: TransitLineWindow?, requestZoom: Int): Boolean {
+        if (current == null) return false
+        if (!request.contains(current)) return false
+        return kotlin.math.abs(current.zoom - requestZoom) <= 2
+    }
+}
+
+/** Engine state for the Lines row; the UI supplies the EN/CZ copy. */
+enum class TransitLineFeedState { IDLE, CHOOSE_MODE, ZOOM_IN, LOADING, READY, EMPTY, UNAVAILABLE }
+
+data class TransitLineFeedStatus(
+    val state: TransitLineFeedState = TransitLineFeedState.IDLE,
+    /** Parsed lines in the last answer, used only as an optional ready detail. */
+    val lines: Int = 0,
+)

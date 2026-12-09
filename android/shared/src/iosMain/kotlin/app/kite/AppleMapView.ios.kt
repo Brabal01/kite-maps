@@ -463,6 +463,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             s.transitStops
             s.transitVehicles
             s.transitFilterModes
+            s.transitVehicleModes
             s.transitSource
             s.home
             s.work
@@ -496,7 +497,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     LaunchedEffect(
         controller, layers.speedCameras, layers.plateCameras, layers.wazeOn, layers.wazeOnMap,
         layers.transitLines, layers.transitStops, layers.transitVehicles, layers.transitSource,
-        layers.transitFilterModes,
+        layers.transitFilterModes, layers.transitVehicleModes,
     ) {
         val h = handleBox[0] ?: return@LaunchedEffect
         model.kiteMap?.let { km ->

@@ -508,6 +508,26 @@ object TransitStopPairing {
  * duplicating the ordinary street/station pins and without changing manual source choices.
  */
 object TransitStopDiscovery {
+    /**
+     * Automatic stop coverage for the current viewport. A failed or empty Oběhy answer is replaced
+     * by Transitous only when the source policy allows that fallback; a usable primary keeps its
+     * pins and merely gains unique coach hubs. Null means no source answered at all.
+     */
+    fun autoStops(
+        primary: List<TransitStopPlace>?,
+        fallback: List<TransitStopPlace>?,
+        center: LatLng? = null,
+        maxCoachStops: Int = 60,
+    ): List<TransitStopPlace>? = when {
+        // null means "that provider did not answer"; an empty list is a successful empty view.
+        primary == null -> fallback
+        primary.isNotEmpty() -> autoCoachStops(primary, fallback, center, maxCoachStops)
+        // The primary answered successfully but empty. Never turn that into a failure just
+        // because the optional secondary failed or is unavailable.
+        fallback.isNullOrEmpty() -> primary
+        else -> fallback
+    }
+
     fun autoCoachStops(
         primary: List<TransitStopPlace>,
         transitous: List<TransitStopPlace>?,
@@ -761,17 +781,21 @@ object TransitVehicleRefresh {
 
 /** Freshness/type/viewport gate shared by MapLibre and Apple snapshots. */
 object TransitVehicleSelection {
-    fun mode(v: TransitVehicle): TransitFilterMode? = TransitFilterMode.fromRaw(v.mode)
+    fun mode(v: TransitVehicle): TransitFilterMode? = TransitFilterMode.fromRaw(v.mode, v.routeType)
 
+    /**
+     * [selectedModes] null means "no explicit filter" (all modes). An empty set is a deliberate
+     * zero selection and must show no vehicle, not silently fall back to every mode.
+     */
     fun visible(
         vehicles: List<TransitVehicle>,
         bounds: SignalBounds? = null,
-        selectedModes: Set<TransitFilterMode> = emptySet(),
+        selectedModes: Set<TransitFilterMode>? = null,
         freshOnly: Boolean = true,
     ): List<TransitVehicle> = vehicles.filter { v ->
         ((if (freshOnly) v.isLive else (v.fresh || v.stale))) &&
             (bounds == null || bounds.contains(v.location)) &&
-            (selectedModes.isEmpty() || mode(v) in selectedModes)
+            (selectedModes == null || mode(v) in selectedModes)
     }
 
     /** Exact trip/service matching for an active ride; stale rows remain available for status. */

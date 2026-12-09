@@ -108,6 +108,17 @@ object AppSettings {
         },
         { e, v -> e.putStringSet("transitFilterModes", v.map { it.key }.toSet()) })
     /**
+     * Live vehicles have their own mode opt-in, independent of the Lines layer. Until the user
+     * touches it every known mode is shown (existing behaviour); an explicit clear is stored as
+     * an empty set and then really means no live vehicles.
+     */
+    var transitVehicleModes: Set<TransitFilterMode> by Pref("transitVehicleModes",
+        { p ->
+            if (!p.contains("transitVehicleModes")) TransitFilterMode.entries.toSet()
+            else TransitFilterMode.ofKeys(p.getStringSet("transitVehicleModes").orEmpty())
+        },
+        { e, v -> e.putStringSet("transitVehicleModes", v.map { it.key }.toSet()) })
+    /**
      * Automatic is the default for new installs. Existing stored `obehy`/`transitous` values are
      * read unchanged and are never migrated to Automatic.
      */

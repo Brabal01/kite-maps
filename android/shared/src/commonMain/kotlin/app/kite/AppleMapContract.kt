@@ -232,7 +232,10 @@ data class MapRenderSnapshot(
     val userConeOpacity: Double,
     /** Apple's own passive POIs. False only when an authorised Google map layer is really active. */
     val showApplePoi: Boolean,
-    /** True only when Aurora has a real stop symbol on screen; excludes Apple's duplicate transit POIs. */
+    /**
+     * Reserved for a future authoritative native-stop replacement. The public MapKit API cannot
+     * prove completeness, so production keeps native transit POIs visible (possible duplicates).
+     */
     val hideAppleTransitPoi: Boolean = false,
     val navigating: Boolean,
     val polylines: List<MapPolylineItem>,
@@ -902,10 +905,12 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
     }
     val showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable)
-    val hideAppleTransitPoi = TransitLayers.hideAppleTransitPoi(
-        applePoi = showApplePoi,
-        auroraStopVisible = pins.any { TransitLayers.isTransitStopKind(it.kind) },
-    )
+    // MapKit cannot hide one native POI: the category filter applies to the whole viewport.
+    // The public API cannot prove that Aurora's own (cap/filter-limited) pins cover every native
+    // stop, so the native category is always preserved and an overlapping stop may be drawn
+    // twice. The stop layer note tells the user. A future authoritative native list may change
+    // this; a successful custom fetch alone must never suppress it.
+    val hideAppleTransitPoi = false
     return MapRenderSnapshot(
         dark = dark,
         satellite = s.satellite,

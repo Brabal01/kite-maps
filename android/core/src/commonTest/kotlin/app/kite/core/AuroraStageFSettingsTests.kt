@@ -140,7 +140,8 @@ class AuroraStageFSettingsTests {
         assertEquals(SettingsPreferenceContract.specs.size, SettingsPreferenceContract.keys.size)
         val required = setOf(
             "theme", "appLanguage", "mapEngine", "mapPlaces", "units", "voice", "voiceAlertsOnly", "traffic", "satellite",
-            "terrain", "transitLines", "transitStops", "transitVehicles", "transitFilterModes", "transitSource",
+            "terrain", "transitLines", "transitStops", "transitVehicles", "transitFilterModes",
+            "transitVehicleModes", "transitSource",
             "avoidTolls", "avoidHighways", "routeProvider", "noGoogle", "speedCameras", "surveillanceCameras",
             "plateCameras", "cameraWarnings", "speedingAlert", "mapZoom", "driveLook", "waze", "wazeAsked",
             "wazeKinds", "wazeOnMap", "wazeVoice", "wazeMaxAge", "wazeHeatmap", "policeRisk", "policeAircraft",
@@ -152,6 +153,7 @@ class AuroraStageFSettingsTests {
         assertEquals("EN", SettingsPreferenceContract.spec("appLanguage")?.defaultValue)
         assertEquals("AUTO", SettingsPreferenceContract.spec("transitSource")?.defaultValue)
         assertEquals("empty", SettingsPreferenceContract.spec("transitFilterModes")?.defaultValue)
+        assertEquals("all", SettingsPreferenceContract.spec("transitVehicleModes")?.defaultValue)
         assertEquals("120", SettingsPreferenceContract.spec("wazeMaxAge")?.defaultValue)
         assertEquals("POLICE,ACCIDENT,HAZARD,WEATHER", SettingsPreferenceContract.spec("wazeKinds")?.defaultValue)
         assertEquals("platform-default", SettingsPreferenceContract.spec("mapEngine")?.defaultValue)

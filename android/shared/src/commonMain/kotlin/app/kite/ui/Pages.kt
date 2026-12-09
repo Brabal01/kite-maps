@@ -1241,24 +1241,52 @@ fun LayersSheet(
     liveCount: Int? = null,
     zoom: Double? = null,
     transitNote: String? = null,
+    transitLineStatus: TransitLineFeedStatus = TransitLineFeedStatus(),
     close: () -> Unit,
 ) {
     val s = AppSettings
     val dark = LocalDark.current
-    var transitExpanded by rememberSaveable { mutableStateOf(s.transitLines) }
+    val lang = SettingsText.language
+    var transitExpanded by rememberSaveable { mutableStateOf(s.transitLines || s.transitVehicles) }
     val selectedModes = s.transitFilterModes
+    val vehicleModes = s.transitVehicleModes
     val liveStatus = when {
-        !s.transitVehicles -> "Off"
-        s.transitSource == TransitProvider.TRANSITOUS -> "No live feed"
-        zoom != null && zoom < 10 -> "Zoom in"
+        !s.transitVehicles -> SettingsText.pick("Vypnuto", "Off", lang)
+        s.transitSource == TransitProvider.TRANSITOUS ->
+            SettingsText.pick("Živý feed není", "No live feed", lang)
+        zoom != null && zoom < 10 -> SettingsText.pick("Přibližte", "Zoom in", lang)
+        vehicleModes.isEmpty() -> SettingsText.pick("Bez vybraných druhů", "No modes selected", lang)
         transitNote != null -> transitNote
-        else -> "On"
+        else -> SettingsText.pick(
+            "${vehicleModes.size} druhů", "${vehicleModes.size} modes", lang,
+        )
     }
     val lineStatus = when {
-        !s.transitLines -> "Off"
-        zoom != null && zoom < 10 -> "Zoom in"
-        selectedModes.isEmpty() -> "Choose a mode"
-        else -> selectedModes.size.toString() + " modes"
+        !s.transitLines -> SettingsText.pick("Vypnuto", "Off", lang)
+        zoom != null && zoom < 10 -> SettingsText.pick("Přibližte", "Zoom in", lang)
+        selectedModes.isEmpty() -> SettingsText.pick("Vyberte druh", "Choose a mode", lang)
+        else -> SettingsText.pick(
+            "${selectedModes.size} druhů", "${selectedModes.size} modes", lang,
+        )
+    }
+    val lineNote = when (transitLineStatus.state) {
+        TransitLineFeedState.IDLE -> null
+        TransitLineFeedState.CHOOSE_MODE ->
+            SettingsText.pick("Vyberte druh pro zobrazení linek.", "Choose a mode to show transit lines.", lang)
+        TransitLineFeedState.ZOOM_IN ->
+            SettingsText.pick("Přibližte pro zobrazení linek MHD.", "Zoom in to see transit lines.", lang)
+        TransitLineFeedState.LOADING ->
+            SettingsText.pick("Načítání linek MHD…", "Loading transit lines…", lang)
+        TransitLineFeedState.READY -> SettingsText.pick(
+            "Linky MHD načteny (${transitLineStatus.lines}).",
+            "Transit lines loaded (${transitLineStatus.lines}).", lang,
+        )
+        TransitLineFeedState.EMPTY ->
+            SettingsText.pick("V tomto pohledu nejsou linky pro vybrané druhy.", "No transit lines in this view for the selected modes.", lang)
+        TransitLineFeedState.UNAVAILABLE -> SettingsText.pick(
+            "Linky MHD nejsou dostupné (offline nebo chyba zdroje); poslední načtené linky zůstávají.",
+            "Transit lines are unavailable (offline or provider error); the last loaded lines stay on screen.", lang,
+        )
     }
     ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark), dragHandle = null) {
         Column(
@@ -1410,18 +1438,45 @@ fun LayersSheet(
                     Text("Transitous publishes no live positions. Switch Public transport to Automatic or Oběhy for Czech live vehicles.",
                         fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
                 }
+                if (s.transitVehicles) {
+                    Text(
+                        if (vehicleModes.isEmpty()) {
+                            SettingsText.pick(
+                                "Druhy živých vozidel · žádný (vozidla se nekreslí)",
+                                "Live vehicle modes · none selected (no vehicles are drawn)", lang,
+                            )
+                        } else {
+                            SettingsText.pick("Druhy živých vozidel · ", "Live vehicle modes · ", lang) +
+                                vehicleModes.sortedBy { it.ordinal }.joinToString(" + ") { it.label }
+                        },
+                        fontSize = KType.caption2, fontWeight = FontWeight.SemiBold, color = secondaryText,
+                    )
+                    TransitModeChipRow(vehicleModes) { s.transitVehicleModes = it }
+                }
                 if (s.transitLines && selectedModes.isEmpty()) {
                     Text("Pick a mode to show its lines, labels and line-owned stops. No line data is fetched until then.",
                         fontSize = KType.caption2, color = secondaryText)
                 } else if (s.transitLines) {
-                    Text("Mode filter: ${selectedModes.sortedBy { it.ordinal }.joinToString(" + ") { it.label }}. Stops for these lines appear from city zoom even when Stops is off.",
+                    Text("Line mode filter: ${selectedModes.sortedBy { it.ordinal }.joinToString(" + ") { it.label }}. Stops for these lines appear from city zoom even when Stops is off.",
                         fontSize = KType.caption2, color = secondaryText)
+                }
+                if (s.transitLines && lineNote != null) {
+                    Text(lineNote, fontSize = KType.caption2, color = secondaryText)
                 }
                 if (s.transitLines && !s.transitStops && selectedModes.isNotEmpty() && zoom != null &&
                     zoom < TransitLayers.LINE_OWNED_STOP_MIN_ZOOM
                 ) {
                     Text("Zoom to ${TransitLayers.LINE_OWNED_STOP_MIN_ZOOM.toInt()} for stops belonging to the selected lines.",
                         fontSize = KType.caption2, color = secondaryText)
+                }
+                if (appleMapsAvailable && s.transitStops) {
+                    Text(
+                        SettingsText.pick(
+                            "Apple může kreslit i vlastní zastávky; stejná zastávka se proto může zobrazit dvakrát.",
+                            "Apple may also draw its own stops, so one stop can appear twice.", lang,
+                        ),
+                        fontSize = KType.caption2, color = secondaryText,
+                    )
                 }
             }
 

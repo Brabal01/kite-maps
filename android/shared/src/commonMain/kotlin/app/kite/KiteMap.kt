@@ -109,9 +109,13 @@ class KiteMap(private val model: AppModel) {
     /** Shared transit geometry for MapLibre and the Apple overlay snapshot. */
     var transitLines by mutableStateOf<List<Transitous.Line>>(emptyList()); private set
     var transitLinesVersion by mutableIntStateOf(0); private set
+    /** What the Lines layer is doing for the current view; localized by Layers. */
+    var transitLineStatus by mutableStateOf(TransitLineFeedStatus()); private set
     private var transitStopFetch: Job? = null
+    private var transitStopRetryJob: Job? = null
     private val transitStopGate = TransitResponseGate()
     private var transitStopRetryAt = 0L
+    private var transitStopRetryBox: Box? = null
     private var transitStopBox: Box? = null
     private var transitStopAt = 0L
     private var transitStopProvider: TransitProvider? = null
@@ -1036,7 +1040,8 @@ class KiteMap(private val model: AppModel) {
             else -> listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })
         }
         val filter = s.transitFilterModes.map { it.key }.sorted().joinToString(",")
-        val key = "${s.transitVehicles}:$filter:${transitVehicleVersion}:${shown.size}:" +
+        val vehicleFilter = s.transitVehicleModes.map { it.key }.sorted().joinToString(",")
+        val key = "${s.transitVehicles}:$filter:$vehicleFilter:${transitVehicleVersion}:${shown.size}:" +
             "${model.transitLiveVehicle?.id ?: ""}:${model.transitLine?.tripId ?: ""}:$dark"
         if (key == lastTransitVehicleKey) return
         lastTransitVehicleKey = key
@@ -1206,6 +1211,12 @@ class KiteMap(private val model: AppModel) {
                 model.transitLine == null && (model.nav == null || model.transitJourney != null)
             lineStopFetch?.cancel(); lineStopFetch = null; lineStopKey = ""
             lineViewKey = ""
+            transitLineStatus = when {
+                !s.transitLines || model.transitLine != null -> TransitLineFeedStatus()
+                s.transitFilterModes.isEmpty() -> TransitLineFeedStatus(TransitLineFeedState.CHOOSE_MODE)
+                zoom < 10.0 -> TransitLineFeedStatus(TransitLineFeedState.ZOOM_IN)
+                else -> TransitLineFeedStatus()
+            }
             if (transitLineStops.isNotEmpty()) {
                 transitLineStops = emptyList(); transitLineStopsVersion++
             }
@@ -1243,6 +1254,7 @@ class KiteMap(private val model: AppModel) {
             transitLines = hit.lines
             transitLinesVersion++
             lineViewKey = ""
+            transitLineStatus = lineStatus(hit.lines)
             render()
             loadTransitLineStops(m)
             return
@@ -1263,6 +1275,7 @@ class KiteMap(private val model: AppModel) {
         val box = view.expanded(0.5)
         val request = railGate.begin()
         railFetchWindow = box
+        transitLineStatus = TransitLineFeedStatus(TransitLineFeedState.LOADING)
         railFetch = scope.launch {
             val lines = try {
                 Transitous.lines(box.south, box.west, box.north, box.east, min(z, 14))
@@ -1287,19 +1300,19 @@ class KiteMap(private val model: AppModel) {
             if (!model.settings.transitLines || model.transitLine != null) return@launch
             if (lines == null) {
                 railBackoff.fail(box, now(), now() + 60_000)
-                if (transitLines.isNotEmpty()) {
-                    transitLines = emptyList(); transitLinesVersion++; lineViewKey = ""; render()
-                }
+                transitLineStatus = TransitLineFeedStatus(TransitLineFeedState.UNAVAILABLE)
                 scheduleRailRetry()
                 return@launch
             }
-            val current = map ?: return@launch
+            // The active renderer owns the current camera. Apple Maps has no MapLibre handle,
+            // so a MapLibre-only check here used to discard every valid answer on the iPhone.
+            val current = model.map ?: return@launch
             val cb = current.visibleBounds ?: return@launch
             val currentView = TransitLineWindow(
                 cb.latitudeSouth, cb.longitudeWest, cb.latitudeNorth, cb.longitudeEast,
                 current.cameraPosition.zoom.toInt(),
             )
-            if (!box.contains(currentView) || abs(current.cameraPosition.zoom.toInt() - z) > 2) {
+            if (!TransitLineResponsePolicy.accepts(box, currentView, z)) {
                 // This answer belongs to the city the traveller left; keep it cached for the
                 // return journey and chase the settled view they actually see now.
                 if (lines.isNotEmpty()) railCache.remember(box, lines)
@@ -1311,6 +1324,7 @@ class KiteMap(private val model: AppModel) {
             transitLines = lines
             transitLinesVersion++
             lineViewKey = ""
+            transitLineStatus = lineStatus(lines)
             render()
             loadTransitLineStops(current)
             // The feed may answer the box in more than one piece; keep filling the view.
@@ -1318,12 +1332,17 @@ class KiteMap(private val model: AppModel) {
         }
     }
 
+    /** No extra geometry filtering here: the renderer already filters this answer. */
+    private fun lineStatus(lines: List<Transitous.Line>): TransitLineFeedStatus =
+        if (lines.isEmpty()) TransitLineFeedStatus(TransitLineFeedState.EMPTY)
+        else TransitLineFeedStatus(TransitLineFeedState.READY, lines.size)
+
     /** A bounded wake-up for a failed same-window fetch; new cities are not blocked. */
     private fun scheduleRailRetry() {
         railRetryJob?.cancel()
         railRetryJob = scope.launch {
             delay(60_000)
-            val current = map ?: return@launch
+            val current = model.map ?: return@launch
             if (model.settings.transitLines) loadRail(current)
         }
     }
@@ -1349,7 +1368,7 @@ class KiteMap(private val model: AppModel) {
 
     /** Closing the run returns to the saved Lines/Stops selection without changing either switch. */
     fun restoreTransitLayersAfterTrip() {
-        val m = map ?: return
+        val m = model.map ?: return
         railBox = null
         railRetryJob?.cancel(); railRetryJob = null
         railBackoff.clear()
@@ -1417,7 +1436,8 @@ class KiteMap(private val model: AppModel) {
         // over any cached or late geometry.
         if (model.transitLine != null || !model.settings.transitLines) return emptyList()
         val selected = model.settings.transitFilterModes
-        val m = map
+        // Read the active renderer, not the MapLibre-only handle: Apple Maps sets model.map too.
+        val m = model.map
         val bounds = m?.visibleBounds?.let {
             SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
         }
@@ -1437,7 +1457,7 @@ class KiteMap(private val model: AppModel) {
     /** Exact stops fetched for the selected Lines filter, or empty when the rules do not allow them. */
     fun lineOwnedStopItems(): List<TransitStopPlace> {
         if (model.transitLine != null) return emptyList()
-        val m = map ?: return emptyList()
+        val m = model.map ?: return emptyList()
         val s = model.settings
         if (!TransitLayers.lineOwnedStopsAllowed(
                 m.cameraPosition.zoom, s.transitLines, s.transitStops, s.transitFilterModes,
@@ -1467,28 +1487,46 @@ class KiteMap(private val model: AppModel) {
         if (!active) {
             transitStopGate.invalidate()
             transitStopFetch?.cancel(); transitStopFetch = null
+            transitStopRetryJob?.cancel(); transitStopRetryJob = null
             transitStopBox = null
+            transitStopRetryBox = null
+            transitStopRetryAt = 0
             if (transitStops.isNotEmpty()) {
                 transitStops = emptyList(); transitStopsVersion++; render()
             }
             return
         }
-        if (transitStopFetch != null || now() < transitStopRetryAt) return
         val b = m.visibleBounds ?: return
         val center = m.cameraPosition.target
         val provider = s.transitProviderAt(center)
         // Automatic inside Oběhy coverage adds Transitous coach hubs; manual sources stay exact.
         val supplementCoach = s.transitSource == TransitProvider.AUTO && provider == TransitProvider.OBEHY
+        // Automatic may replace failed/empty Oběhy coverage with Transitous in the same viewport.
+        val fallback = TransitSourcePolicy.fallbackFor(
+            s.transitSource, center, TransitCapability.STOPS, provider,
+        )
         if (transitStopProvider != null &&
             (transitStopProvider != provider || transitStopSupplementCoach != supplementCoach)
         ) {
             transitStopGate.invalidate()
+            transitStopFetch?.cancel(); transitStopFetch = null
+            transitStopRetryJob?.cancel(); transitStopRetryJob = null
             transitStops = emptyList(); transitStopsVersion++
             transitStopBox = null
+            transitStopRetryBox = null
             transitStopRetryAt = 0
         }
+        // A failed answer is retried by its own bounded job; a cached box is reused only while
+        // it still contains the whole current view.
+        if (transitStopFetch != null) return
         val dLat = (b.latitudeNorth - b.latitudeSouth) * 0.25; val dLng = (b.longitudeEast - b.longitudeWest) * 0.25
         val box = Box(b.latitudeSouth - dLat, b.longitudeWest - dLng, b.latitudeNorth + dLat, b.longitudeEast + dLng)
+        transitStopRetryBox?.let { r ->
+            if (now() < transitStopRetryAt &&
+                b.latitudeSouth >= r.s && b.longitudeWest >= r.w &&
+                b.latitudeNorth <= r.n && b.longitudeEast <= r.e
+            ) return
+        }
         transitStopBox?.let { r ->
             if (provider == transitStopProvider && supplementCoach == transitStopSupplementCoach &&
                 b.latitudeSouth >= r.s && b.longitudeWest >= r.w &&
@@ -1499,34 +1537,69 @@ class KiteMap(private val model: AppModel) {
         transitStopSupplementCoach = supplementCoach
         val request = transitStopGate.begin()
         transitStopFetch = scope.launch {
-            var found = runCatching {
-                if (provider == TransitProvider.OBEHY) Obehy.stops(box.s, box.w, box.n, box.e)
-                else Transitous.stops(box.s, box.w, box.n, box.e)
-            }.getOrNull()
-            // The coach supplement is strictly best-effort: a Transitous failure never clears the
-            // valid Oběhy pins. The request gate below still rejects a late answer after a source
-            // switch, viewport reset or layer change.
-            if (found != null && supplementCoach) {
-                val coaches = runCatching { Transitous.stops(box.s, box.w, box.n, box.e) }.getOrNull()
-                found = TransitStopDiscovery.autoCoachStops(found, coaches, center)
+            try {
+                val primary = try {
+                    if (provider == TransitProvider.OBEHY) Obehy.stops(box.s, box.w, box.n, box.e)
+                    else Transitous.stops(box.s, box.w, box.n, box.e)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                // A failed or empty primary is substituted only when the source policy permits it.
+                // A usable primary keeps its pins and merely gains unique coach hubs.
+                val secondary = if (fallback != null || supplementCoach) {
+                    try {
+                        Transitous.stops(box.s, box.w, box.n, box.e)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else null
+                val found = TransitStopDiscovery.autoStops(primary, secondary, center)
+                val stillSupplement = model.settings.transitSource == TransitProvider.AUTO &&
+                    model.settings.transitProviderAt(m.cameraPosition.target) == TransitProvider.OBEHY
+                if (!transitStopGate.accepts(request) ||
+                    provider != model.settings.transitProviderAt(m.cameraPosition.target) ||
+                    stillSupplement != supplementCoach
+                ) return@launch
+                // A late stop answer for the city the traveller left must not populate the new view.
+                val current = model.map ?: return@launch
+                val cb = current.visibleBounds ?: return@launch
+                if (!(cb.latitudeSouth >= box.s && cb.longitudeWest >= box.w &&
+                        cb.latitudeNorth <= box.n && cb.longitudeEast <= box.e)
+                ) {
+                    loadTransitStops(current)
+                    return@launch
+                }
+                if (found == null) {
+                    transitStopRetryAt = now() + 30_000
+                    transitStopRetryBox = box
+                    scheduleTransitStopRetry()
+                    return@launch
+                }
+                transitStops = found.distinctBy { "${it.provider.key}:${it.id}" }
+                transitStopBox = box
+                transitStopRetryBox = null
+                transitStopRetryAt = 0
+                transitStopAt = now()
+                transitStopsVersion++
+                render()
+                loadTransitStops(current)
+            } finally {
+                // A cancelled answer must never clear the handle owned by its newer replacement.
+                if (transitStopFetch === coroutineContext[Job]) transitStopFetch = null
             }
-            transitStopFetch = null
-            val stillSupplement = model.settings.transitSource == TransitProvider.AUTO &&
-                model.settings.transitProviderAt(m.cameraPosition.target) == TransitProvider.OBEHY
-            if (!transitStopGate.accepts(request) ||
-                provider != model.settings.transitProviderAt(m.cameraPosition.target) ||
-                stillSupplement != supplementCoach
-            ) return@launch
-            if (found == null) {
-                transitStopRetryAt = now() + 30_000
-                return@launch
-            }
-            transitStops = found.distinctBy { "${it.provider.key}:${it.id}" }
-            transitStopBox = box
-            transitStopAt = now()
-            transitStopsVersion++
-            render()
-            loadTransitStops(m)
+        }
+    }
+
+    private fun scheduleTransitStopRetry() {
+        transitStopRetryJob?.cancel()
+        transitStopRetryJob = scope.launch {
+            delay(30_000)
+            val current = model.map ?: return@launch
+            if (model.settings.transitStops) loadTransitStops(current)
         }
     }
 
@@ -1537,8 +1610,11 @@ class KiteMap(private val model: AppModel) {
         // While inspecting a run, its own ordered stop pins are the only stops on the map.
         if (model.transitLine != null) return emptyList()
         val center = model.map?.cameraPosition?.target
+        val bounds = model.map?.visibleBounds?.let {
+            SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
+        }
         val cap = limit ?: TransitLayers.stopLimitForZoom(model.map?.cameraPosition?.zoom ?: 0.0)
-        return TransitLayers.dedupeStops(transitStops, center)
+        return TransitLayers.dedupeStops(TransitLayers.stopsInView(transitStops, bounds), center)
             .filter { TransitLayers.matches(model.settings.transitFilterModes, TransitLayers.modesOf(it)) }
             .sortedBy { it.location.distanceTo(center ?: it.location) }
             .take(cap)
@@ -1710,7 +1786,7 @@ class KiteMap(private val model: AppModel) {
     }
 
     private fun refreshTransitVehicles() {
-        val handle = map
+        val handle = model.map
         val viewport = handle?.visibleBounds
         if (handle != null && viewport != null) {
             // Re-derive from the live camera: a batch started before a pan could otherwise leave
@@ -1767,15 +1843,16 @@ class KiteMap(private val model: AppModel) {
         }
     }
 
-    /** Only verified fresh positions become pins; the shared transit mode filter still applies. */
+    /** Only verified fresh positions become pins; the independent live-vehicle modes apply. */
     fun transitVehicleItems(): List<TransitVehicle> {
-        val bounds = map?.visibleBounds?.let {
+        // model.map is the active renderer; Apple Maps never sets the MapLibre-only handle.
+        val bounds = model.map?.visibleBounds?.let {
             SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
         }
         return TransitVehicleSelection.visible(
             transitVehicles,
             bounds = bounds,
-            selectedModes = model.settings.transitFilterModes,
+            selectedModes = model.settings.transitVehicleModes,
             freshOnly = true,
         )
     }

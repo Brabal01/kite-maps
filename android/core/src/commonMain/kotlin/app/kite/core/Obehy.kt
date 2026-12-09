@@ -22,6 +22,8 @@ data class TransitVehicle(
     val id: String,
     val line: String,
     val mode: String,
+    /** Provider GTFS route type when present; the mode tag is the fallback. */
+    val routeType: Int? = null,
     val color: Long?,
     val textColor: Long?,
     val headsign: String?,
@@ -536,11 +538,13 @@ object Obehy {
             // FlixBus must never become a map vehicle merely because it has a destination.
             if (positionAt == null && lastSeen == null) return@mapNotNull null
             val line = v["line"].asMap()
+            val mode = (line?.get("mode") as? String).orEmpty()
             TransitVehicle(
                 provider = TransitProvider.OBEHY,
                 id = id,
                 line = (line?.get("short_name") as? String) ?: (line?.get("long_name") as? String).orEmpty(),
-                mode = (line?.get("mode") as? String).orEmpty(),
+                mode = mode,
+                routeType = line?.get("route_type").int() ?: line?.get("routeType").int() ?: routeType(mode),
                 color = Transitous.hex(line?.get("color")),
                 textColor = Transitous.hex(line?.get("text_color")),
                 headsign = v["headsign"] as? String,
