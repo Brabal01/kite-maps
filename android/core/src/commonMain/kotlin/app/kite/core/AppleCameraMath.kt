@@ -85,6 +85,7 @@ object AppleCameraMath {
         bottomPad: Double,
         widthPt: Double,
         heightPt: Double,
+        shiftScale: Double = 1.0,
     ): CameraTarget {
         val netShiftPt = (topPad - bottomPad) * 0.5
         if (kotlin.math.abs(netShiftPt) < 1.0) return CameraTarget(lat, lng)
@@ -96,9 +97,14 @@ object AppleCameraMath {
         val p = clampedTilt * PI / 180.0
         // Solve the real perspective projection for the ground shift that puts the user exactly at
         // the padded anchor. The old flat "net / cos(pitch)" estimate was too far forward at 3D.
-        val denom = focal * cos(p) + netShiftPt * sin(p)
+        // The empirical scale multiplies the requested offset *before* this solve, so a host whose
+        // real FOV differs from the model stays linear in the scale and one correction is enough.
+        val scale = shiftScale.coerceIn(MIN_SHIFT_SCALE, MAX_SHIFT_SCALE)
+        val effectiveNetShiftPt = netShiftPt * scale
+        val denom = focal * cos(p) + effectiveNetShiftPt * sin(p)
         if (denom <= 1.0) return CameraTarget(lat, lng)
-        val shiftMeters = (netShiftPt * distance / denom).coerceIn(-0.85 * distance, 0.85 * distance)
+        val shiftMeters = (effectiveNetShiftPt * distance / denom)
+            .coerceIn(-0.85 * distance, 0.85 * distance)
         val rad = bearing * PI / 180.0
         val dLat = (shiftMeters * cos(rad)) / 111_320.0
         val dLng = (shiftMeters * sin(rad)) / (111_320.0 * max(cos(lat * PI / 180.0), 0.15))
@@ -108,15 +114,78 @@ object AppleCameraMath {
         )
     }
 
+    /** Empirical correction when MapKit's real vertical projection differs from its 30° model. */
+    const val MIN_SHIFT_SCALE = 0.25
+    const val MAX_SHIFT_SCALE = 2.0
+
+    /**
+     * Learn the camera-shift scale from one actual projection sample. A host with a narrower real
+     * field of view projects the same ground shift farther, so this converges in one or two steps.
+     */
+    fun calibratedShiftScale(
+        currentScale: Double,
+        targetDeltaPt: Double,
+        actualDeltaPt: Double,
+    ): Double {
+        if (!currentScale.isFinite() || !targetDeltaPt.isFinite() || !actualDeltaPt.isFinite()) {
+            return currentScale.coerceIn(MIN_SHIFT_SCALE, MAX_SHIFT_SCALE)
+        }
+        if (kotlin.math.abs(targetDeltaPt) < 0.01 || kotlin.math.abs(actualDeltaPt) < 0.01) {
+            return currentScale.coerceIn(MIN_SHIFT_SCALE, MAX_SHIFT_SCALE)
+        }
+        // A sign flip means the observed point went to the wrong side of the anchor (gesture or a
+        // transient layout), not a field-of-view mismatch. Do not learn from it.
+        if (targetDeltaPt * actualDeltaPt <= 0.0) {
+            return currentScale.coerceIn(MIN_SHIFT_SCALE, MAX_SHIFT_SCALE)
+        }
+        return (currentScale * (targetDeltaPt / actualDeltaPt))
+            .coerceIn(MIN_SHIFT_SCALE, MAX_SHIFT_SCALE)
+    }
+
+    /** Pitch buckets keep a 2D calibration from being reused for a steep pitched camera. */
+    fun shiftScaleBucket(pitch: Double): Int = when {
+        pitch < 5.0 -> 0
+        pitch < 25.0 -> 1
+        pitch < 42.0 -> 2
+        else -> 3
+    }
+
+    /**
+     * The follow anchor before a host-specific projection correction. The hard lower bound keeps
+     * the complete puck plus the panel clearance above the panel even when the padded centre lands
+     * lower than that bound.
+     */
+    /** Swift-friendly form using the shared puck constants; no Kotlin default arguments cross the bridge. */
+    fun followAnchorY(heightPt: Double, topPad: Double, bottomPad: Double): Double =
+        paddedAnchorY(heightPt, topPad, bottomPad)
+
+    fun paddedAnchorY(
+        heightPt: Double,
+        topPad: Double,
+        bottomPad: Double,
+        puckHalfDp: Double = NavHudLayout.PUCK_HALF_DP.toDouble(),
+        clearanceDp: Double = NavHudLayout.PANEL_CLEARANCE_DP.toDouble(),
+    ): Double {
+        val h = height(heightPt)
+        val top = max(0.0, topPad)
+        val bottom = bottomPad.coerceIn(0.0, h)
+        val raw = (h + top - bottom) * 0.5
+        val minY = puckHalfDp + clearanceDp
+        val maxY = h - bottom - puckHalfDp - clearanceDp
+        return if (maxY >= minY) raw.coerceIn(minY, maxY) else maxY.coerceAtLeast(0.0)
+    }
+
     /** Points of screen offset produced by a ground shift, for tests and Debug diagnostics. */
     fun projectedOffsetPoints(
         groundShiftMeters: Double,
         distanceMeters: Double,
         pitch: Double,
         heightPt: Double,
+        verticalFovDegrees: Double = VERTICAL_FOV_DEGREES,
     ): Double {
         val h = height(heightPt)
-        val focal = h / (2.0 * tan(VERTICAL_FOV_DEGREES * PI / 360.0))
+        val fov = verticalFovDegrees.coerceIn(5.0, 80.0)
+        val focal = h / (2.0 * tan(fov * PI / 360.0))
         val p = min(max(pitch, 0.0), 65.0) * PI / 180.0
         val denom = distanceMeters - groundShiftMeters * sin(p)
         if (denom <= 1.0) return Double.MAX_VALUE

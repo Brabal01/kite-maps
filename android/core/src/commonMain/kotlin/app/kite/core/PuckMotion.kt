@@ -74,6 +74,8 @@ class PuckMotion {
     private var shownAlong: Double? = null
     private var shownCoord: LatLng? = null
     private var shownBearing = 0.0
+    /** A confirmed stop is the accepted anchor; repeated 0-speed noise must not move it. */
+    private var stationary = false
 
     val displayedCoord: LatLng? get() = shownCoord
     val displayedAlong: Double? get() = shownAlong
@@ -139,28 +141,52 @@ class PuckMotion {
         hasFix = true
         fixBearing = if (fixCourse >= 0) fixCourse else if (onRoute) fix.routeBearingDeg else shownBearing
         if (jump || changed || shownCoord == null) {
+            stationary = false
             shownAlong = if (onRoute) fixAlong else null
             shownCoord = if (onRoute) Geo.point(line, fixAlong, cum) else fixCoord
             shownBearing = fixBearing
             return advance(nowSeconds, 0.0, mode)
         }
         if (credibleStop) {
-            // Stop exactly on the confirmed sample when it is on-route; an off-route stop still
-            // freezes the previous coast instead of continuing along the route at an old speed.
+            // Stop exactly on the first confirmed sample when it is on-route. Once that anchor is
+            // accepted, repeated 0-speed fixes may move by GPS noise but must not drag the arrow,
+            // camera or route bearing; only a movement outside the confirmed noise radius re-anchors
+            // the stop. An off-route stop still freezes the previous coast instead of continuing
+            // along the route at an old speed.
             fixSpeed = 0.0
+            val holdMeters = NavMotion.standstillHoldMeters(mode, fix.accuracyMeters)
             if (onRoute) {
-                shownAlong = fixAlong
-                shownCoord = Geo.point(line, fixAlong, cum)
+                val anchorAlong = shownAlong
+                val held = stationary && anchorAlong != null &&
+                    abs(fixAlong - anchorAlong) <= holdMeters
+                if (!held) {
+                    shownAlong = fixAlong
+                    shownCoord = Geo.point(line, fixAlong, cum)
+                    shownBearing = fixBearing
+                }
             } else {
-                shownAlong = null
                 val current = shownCoord
-                if (current == null || current.distanceTo(fixCoord) <= max(5.0, fixAccuracy * 2.0)) {
+                val held = stationary && current != null &&
+                    current.distanceTo(fixCoord) <= max(holdMeters, fixAccuracy * 2.0)
+                if (!held) {
+                    shownAlong = null
                     shownCoord = fixCoord
+                    shownBearing = fixBearing
                 }
             }
-            shownBearing = fixBearing
+            stationary = true
             return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
         }
+        // A poorer-accuracy 0-speed fix at an already accepted stop is still noise, not a reason to
+        // start dragging the arrow/camera. Off-route evidence falls through to the honest path.
+        val weakStop = stationary && fix.speedMps in 0.0..stopSpeed && onRoute &&
+            shownAlong != null && abs(fixAlong - shownAlong!!) <=
+            NavMotion.standstillHoldMeters(mode, fix.accuracyMeters)
+        if (weakStop) {
+            fixSpeed = 0.0
+            return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
+        }
+        stationary = false
         // A normal fix only updates the target; the next frame eases onto it, exactly as NavGlide does.
         return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
     }
@@ -172,6 +198,11 @@ class PuckMotion {
         }
         if (stale) {
             // The newest sample is older than the prediction window: keep the last honest point.
+            return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
+        }
+        if (stationary && fixSpeed <= NavMotion.standstillSpeed(mode)) {
+            // The accepted stop anchor owns the screen between fixes: no GPS/heading noise, no
+            // route-bearing easing and no overlay/camera movement until a genuine moving fix.
             return PuckFrame(shownCoord!!, shownBearing, shownAlong, 0.0)
         }
         val fixAge = fixAgeAtPush + max(0.0, nowSeconds - fixAt)
@@ -235,6 +266,7 @@ class PuckMotion {
         shownAlong = null
         shownCoord = null
         shownBearing = 0.0
+        stationary = false
         fixBearing = 0.0
         fixCourse = -1.0
         fixSpeed = 0.0

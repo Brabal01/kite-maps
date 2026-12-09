@@ -6,6 +6,7 @@ import kotlin.test.*
 class NavZoomTests {
     private val mph30 = 13.4
     private val mph70 = 31.3
+    private val base = LatLng(49.5930, 17.2510)
 
     @Test fun normalBetweenTurns() {
         val v = NavZoom.view(mph30, 500.0, ManeuverType.TURN_LEFT, true)
@@ -98,6 +99,120 @@ class NavZoomTests {
         assertTrue(far.across > close.across)
         assertTrue(close.across <= 380.0)
         assertTrue(NavZoom.view(0.0, 40.0, ManeuverType.TURN_LEFT, TravelMode.DRIVE).across >= 330.0)
+    }
+
+    @Test
+    fun theLivePanelAnchorKeepsTheWholePuckAboveThePanelAcrossDragAndLook() {
+        val puckHalf = NavHudLayout.PUCK_HALF_DP
+        val clearance = NavHudLayout.PANEL_CLEARANCE_DP
+        // Representative iPhone heights and collapsed, mid-drag, expanded and maximal sheets.
+        for (height in listOf(667f, 844f, 932f)) {
+            for (bottom in listOf(42f, 84f, 126f, 200f, 300f, 490f, height * 0.72f).distinct()) {
+                for (north in listOf(0f, 1f)) {
+                    val anchor = NavHudLayout.anchor(height, bottom, north)
+                    val panelTop = height - bottom
+                    assertTrue(
+                        anchor.centerY + puckHalf + clearance <= panelTop + 0.01f,
+                        "puck overlaps panel: h=$height bottom=$bottom north=$north center=${anchor.centerY} top=$panelTop",
+                    )
+                    assertTrue(anchor.topPadding >= 0f)
+                    // The camera's padded target centre is exactly the puck centre.
+                    assertEquals(anchor.centerY, (anchor.topPadding + panelTop) / 2f, 0.02f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aVisiblePanelHeightIsTheFollowInsetImmediatelyWithNoSettleCorrection() {
+        // The UI writes this value in the same composition as the animated sheet height. A drag from
+        // collapsed to expanded must therefore change the anchor on the first update and stay there.
+        val collapsed = NavHudLayout.bottomInsetDp(84f, 34f)
+        val expanded = NavHudLayout.bottomInsetDp(300f, 34f)
+        assertEquals(124f, collapsed, 0.01f, "84 dp sheet + 34 dp safe area + 6 dp sheet gap")
+        assertEquals(340f, expanded, 0.01f)
+        val collapsedAnchor = NavHudLayout.anchor(844f, collapsed)
+        val expandedAnchor = NavHudLayout.anchor(844f, expanded)
+        assertTrue(expandedAnchor.centerY < collapsedAnchor.centerY, "a taller panel must lift the puck in the same call")
+        // No second correction: the expanded anchor is already the final anchor.
+        assertEquals(expandedAnchor, NavHudLayout.anchor(844f, expanded))
+    }
+
+    @Test
+    fun theAppleCameraTargetProjectsToTheSameSharedPuckCentre() {
+        val width = 390.0
+        val height = 844.0
+        val zoom = 17.0
+        val distance = AppleCameraMath.distanceForZoom(zoom, base.lat, width, height)
+        for (bottom in listOf(124f, 340f, 490f)) {
+            val anchor = NavHudLayout.anchor(height.toFloat(), bottom)
+            for (pitch in listOf(0.0, 35.0, 50.0, 65.0)) {
+                val target = AppleCameraMath.adjustedCenter(
+                    base.lat, base.lng, zoom, bearing = 24.0, pitch = pitch,
+                    topPad = anchor.topPadding.toDouble(), bottomPad = anchor.bottomPadding.toDouble(),
+                    widthPt = width, heightPt = height,
+                )
+                val shifted = LatLng(target.lat, target.lng)
+                val shift = base.distanceTo(shifted)
+                val forward = abs(Geo.signedGap(24.0, Geo.bearing(base, shifted))) < 1.0
+                val projected = AppleCameraMath.projectedOffsetPoints(
+                    if (forward) shift else -shift, distance, pitch, height,
+                )
+                assertEquals(anchor.centerY - height / 2.0, projected, 3.0,
+                    "Apple camera and Compose puck diverged at bottom=$bottom pitch=$pitch")
+            }
+        }
+    }
+
+    @Test
+    fun aNarrowMapKitFovCalibratesToTheHardPanelAnchorInTwoSteps() {
+        val width = 390.0
+        val height = 844.0
+        val zoom = 17.0
+        val topPad = 590.8
+        val bottomPad = 124.0
+        val desired = AppleCameraMath.followAnchorY(height, topPad, bottomPad)
+        val target = desired - height / 2.0
+        val distance = AppleCameraMath.distanceForZoom(zoom, base.lat, width, height)
+
+        fun actualWithScale(pitch: Double, scale: Double): Double {
+            val targetPoint = AppleCameraMath.adjustedCenter(
+                base.lat, base.lng, zoom, bearing = 0.0, pitch = pitch,
+                topPad = topPad, bottomPad = bottomPad, widthPt = width, heightPt = height,
+                shiftScale = scale,
+            )
+            val shifted = LatLng(targetPoint.lat, targetPoint.lng)
+            val meters = base.distanceTo(shifted)
+            val forward = abs(Geo.signedGap(0.0, Geo.bearing(base, shifted))) < 1.0
+            // Simulate a real host whose effective vertical FOV is 20°, i.e. 1.5× narrower than
+            // MapKit's modelled 30°; this is the Fotka 3 displacement.
+            return AppleCameraMath.projectedOffsetPoints(
+                if (forward) meters else -meters, distance, pitch, height, verticalFovDegrees = 20.0,
+            )
+        }
+
+        for (pitch in listOf(0.0, 50.0)) {
+            var scale = 1.0
+            var actual = actualWithScale(pitch, scale)
+            var steps = 0
+            while (abs(actual - target) > 1.5 && steps < 2) {
+                scale = AppleCameraMath.calibratedShiftScale(scale, target, actual)
+                actual = actualWithScale(pitch, scale)
+                steps++
+            }
+            assertTrue(steps <= 2, "20° host projection did not converge in two steps at pitch $pitch")
+            assertEquals(target, actual, 1.5, "calibrated puck missed the desired anchor at pitch $pitch")
+            assertTrue(scale in AppleCameraMath.MIN_SHIFT_SCALE..AppleCameraMath.MAX_SHIFT_SCALE)
+            // Cached scale: the next frame needs one camera set and no correction.
+            assertEquals(target, actualWithScale(pitch, scale), 1.5)
+        }
+
+        assertEquals(0, AppleCameraMath.shiftScaleBucket(0.0))
+        assertEquals(1, AppleCameraMath.shiftScaleBucket(10.0))
+        assertEquals(2, AppleCameraMath.shiftScaleBucket(30.0))
+        assertEquals(3, AppleCameraMath.shiftScaleBucket(50.0))
+        assertEquals(2.0, AppleCameraMath.calibratedShiftScale(1.0, 100.0, 1.0), 0.0001)
+        assertEquals(0.25, AppleCameraMath.calibratedShiftScale(1.0, 1.0, 100.0), 0.0001)
     }
 
     @Test fun zoomSettingAndLook() {

@@ -176,6 +176,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     /** The one in-flight native map-item lookup; a newer POI tap cancels the older answer. */
     private var mapItemRequest: MKMapItemRequest?
     private var mapItemRequestToken = 0
+    /**
+     * Empirical MapKit projection scale by pitch bucket. MapKit does not expose its real vertical
+     * FOV; the 30° model was 1.5× too shallow on the iPhone 14 frame that put the puck behind the
+     * collapsed panel. Calibration is per device/renderer and reused from the next camera set.
+     */
+    private var cameraShiftScaleByPitch: [Int: Double] = [:]
     private var userAnnotation: AuroraAnnotation?
     private var navPuckAnnotation: AuroraAnnotation?
     /** Overlays by stable id; only changed revisions are replaced, so a GPS tick never wipes the route. */
@@ -850,40 +856,123 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         )
     }
 
-    private func adjustedCenter(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double = 0.0, topPad: Double, bottomPad: Double) -> CLLocationCoordinate2D {
+    private func adjustedCenter(
+        lat: Double, lng: Double, zoom: Double, bearing: Double,
+        tilt: Double = 0.0, topPad: Double, bottomPad: Double, shiftScale: Double = 1.0
+    ) -> CLLocationCoordinate2D {
         let size = viewSize()
         // Padding moves the geographic point to the middle of the free viewport. The exact
         // perspective solve lives in core, shared with the deterministic follow-camera test.
         let target = AppleCameraMath.shared.adjustedCenter(
             lat: lat, lng: lng, zoom: zoom, bearing: bearing, pitch: tilt,
-            topPad: topPad, bottomPad: bottomPad, widthPt: size.width, heightPt: size.height
+            topPad: topPad, bottomPad: bottomPad, widthPt: size.width, heightPt: size.height,
+            shiftScale: shiftScale
         )
         return CLLocationCoordinate2D(latitude: target.lat, longitude: target.lng)
     }
 
-    private func makeCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double) -> MKMapCamera {
-        let target = adjustedCenter(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
-        let cam = MKMapCamera(
+    private func shiftScaleBucket(_ tilt: Double) -> Int {
+        Int(AppleCameraMath.shared.shiftScaleBucket(pitch: tilt))
+    }
+
+    /** The hard-clamped follow anchor that J1 wants on screen, in view points. */
+    private func desiredFollowY(topPad: Double, bottomPad: Double) -> Double {
+        let size = viewSize()
+        return AppleCameraMath.shared.followAnchorY(
+            heightPt: size.height,
+            topPad: max(0.0, topPad),
+            bottomPad: min(max(0.0, bottomPad), size.height)
+        )
+    }
+
+    /**
+     * Build one camera using the cached empirical projection scale. The effective top padding is
+     * derived from the hard-clamped anchor, so even a host whose real FOV differs from the 30°
+     * model still puts the user above the panel.
+     */
+    private func makeCamera(
+        lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double,
+        topPad: Double, bottomPad: Double, shiftScale: Double
+    ) -> MKMapCamera {
+        let size = viewSize()
+        let safeTop = max(0.0, topPad)
+        let safeBottom = min(max(0.0, bottomPad), size.height)
+        let desired = AppleCameraMath.shared.followAnchorY(
+            heightPt: size.height, topPad: safeTop, bottomPad: safeBottom
+        )
+        let effectiveTop = max(0.0, 2.0 * desired - (size.height - safeBottom))
+        let target = adjustedCenter(
+            lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt,
+            topPad: effectiveTop, bottomPad: safeBottom, shiftScale: shiftScale
+        )
+        return MKMapCamera(
             lookingAtCenter: target,
             fromDistance: distanceForZoom(zoom, lat: target.latitude),
             pitch: CGFloat(min(max(tilt, 0.0), 65.0)),
             heading: bearing
         )
-        return cam
+    }
+
+    private func projectedUserY(lat: Double, lng: Double) -> Double {
+        let p = mapView.convert(
+            CLLocationCoordinate2D(latitude: lat, longitude: lng),
+            toPointTo: mapView
+        )
+        return Double(p.y)
     }
 
     func moveCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double) {
         onMain { [weak self] in
             guard let self, !self.isDestroyed else { return }
-            let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
+            let size = self.viewSize()
+            guard size.height > 1 else { return }
+            let safeTop = max(0.0, topPad)
+            let safeBottom = min(max(0.0, bottomPad), size.height)
+            let desired = self.desiredFollowY(topPad: safeTop, bottomPad: safeBottom)
+            let bucket = self.shiftScaleBucket(tilt)
+            var scale = self.cameraShiftScaleByPitch[bucket] ?? 1.0
+            var cam = self.makeCamera(
+                lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt,
+                topPad: safeTop, bottomPad: safeBottom, shiftScale: scale
+            )
             self.mapView.setCamera(cam, animated: false)
+
+            // A real MapKit FOV mismatch is invisible to the 30° model. Measure the one public
+            // projection MapKit exposes and correct the scale before this main-thread call yields.
+            if abs(safeTop - safeBottom) > 1.0 {
+                for _ in 0..<2 {
+                    let actual = self.projectedUserY(lat: lat, lng: lng)
+                    // Also read the projected camera centre: both public projections must be
+                    // coherent before the next correction; a transient layout is never learned.
+                    let centerPoint = self.mapView.convert(cam.centerCoordinate, toPointTo: self.mapView)
+                    if !centerPoint.y.isFinite { break }
+                    if abs(actual - desired) <= 1.5 { break }
+                    let next = AppleCameraMath.shared.calibratedShiftScale(
+                        currentScale: scale,
+                        targetDeltaPt: desired - size.height * 0.5,
+                        actualDeltaPt: actual - size.height * 0.5
+                    )
+                    if abs(next - scale) < 0.000001 { break }
+                    scale = next
+                    cam = self.makeCamera(
+                        lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt,
+                        topPad: safeTop, bottomPad: safeBottom, shiftScale: scale
+                    )
+                    self.mapView.setCamera(cam, animated: false)
+                }
+                self.cameraShiftScaleByPitch[bucket] = scale
+            }
         }
     }
 
     func animateCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, tilt: Double, topPad: Double, bottomPad: Double, durationMs: Int32) {
         onMain { [weak self] in
             guard let self, !self.isDestroyed else { return }
-            let cam = self.makeCamera(lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt, topPad: topPad, bottomPad: bottomPad)
+            let scale = self.cameraShiftScaleByPitch[self.shiftScaleBucket(tilt)] ?? 1.0
+            let cam = self.makeCamera(
+                lat: lat, lng: lng, zoom: zoom, bearing: bearing, tilt: tilt,
+                topPad: topPad, bottomPad: bottomPad, shiftScale: scale
+            )
             // MapKit's own camera animation is interruptible by a pan/pinch; a UIView animation is not.
             self.mapView.setCamera(cam, animated: true)
         }

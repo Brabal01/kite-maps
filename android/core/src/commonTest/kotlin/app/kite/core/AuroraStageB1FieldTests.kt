@@ -23,6 +23,7 @@ class AuroraStageB1FieldTests {
         onRoute: Boolean = true,
         offset: Double = 0.0,
         keepAlongOffRoute: Boolean = false,
+        bearing: Double = 0.0,
     ): PuckFix {
         val p = at(along)
         return PuckFix(
@@ -34,7 +35,7 @@ class AuroraStageB1FieldTests {
             alongMeters = if (onRoute || keepAlongOffRoute) along else null,
             offRoute = !onRoute,
             offsetMeters = offset,
-            routeBearingDeg = 0.0,
+            routeBearingDeg = bearing,
             maneuverAlongMeters = maneuver,
         )
     }
@@ -61,6 +62,53 @@ class AuroraStageB1FieldTests {
             val f = motion.advance(t, 0.05, TravelMode.DRIVE)
             assertTrue((f.alongMeters ?: 0.0) <= 97.01, "no overshoot after the stop sample: ${f.alongMeters}")
         }
+    }
+
+    @Test
+    fun aConfirmedStopHoldsThePuckAndPanelAnchorThroughJitterThenDrivesOff() {
+        val motion = PuckMotion()
+        motion.push(line, fix(80.0, speed = 12.0), TravelMode.DRIVE, 0.0, jump = true)
+        var t = 0.0
+        repeat(8) { t += 0.1; motion.advance(t, 0.1, TravelMode.DRIVE) }
+
+        val stopped = motion.push(
+            line, fix(97.0, speed = 0.0, accuracy = 12.0), TravelMode.DRIVE, t + 0.2, jump = false,
+        )
+        val held = stopped.coord
+        assertEquals(97.0, stopped.alongMeters ?: -1.0, 0.01)
+
+        // Repeated stationary fixes with +/-2.5 m along-route noise must not move the accepted
+        // anchor or rebuild a different camera target. The panel may open and close at the stop.
+        repeat(8) { i ->
+            t += 0.5
+            val jitter = if (i % 2 == 0) 94.5 else 99.5
+            motion.push(
+                line, fix(jitter, speed = 0.0, accuracy = 12.0, bearing = if (i % 2 == 0) 8.0 else -3.0),
+                TravelMode.DRIVE, t, jump = false,
+            )
+            val frame = motion.advance(t + 0.5, 0.5, TravelMode.DRIVE)
+            assertEquals(97.0, frame.alongMeters ?: -1.0, 0.01, "stationary anchor drifted at frame $i")
+            assertEquals(0.0, frame.coord.distanceTo(held), 0.01, "stationary puck moved at frame $i")
+            assertEquals(0.0, frame.bearing, 0.01, "stationary route bearing noise leaked into the puck at frame $i")
+        }
+        // A weaker 0-speed fix remains noise at the accepted stop, not a new camera target.
+        motion.push(line, fix(94.0, speed = 0.0, accuracy = 80.0), TravelMode.DRIVE, t + 0.5, jump = false)
+        val weak = motion.advance(t + 1.0, 0.5, TravelMode.DRIVE)
+        assertEquals(97.0, weak.alongMeters ?: -1.0, 0.01, "a poor-accuracy stop fix must not move the anchor")
+        assertEquals(0.0, weak.coord.distanceTo(held), 0.01)
+
+        val closed = NavHudLayout.anchor(844f, NavHudLayout.bottomInsetDp(84f, 34f))
+        val open = NavHudLayout.anchor(844f, NavHudLayout.bottomInsetDp(300f, 34f))
+        assertTrue(open.centerY < closed.centerY)
+        assertTrue(closed.centerY + NavHudLayout.PUCK_HALF_DP + NavHudLayout.PANEL_CLEARANCE_DP <= 844f - closed.bottomPadding)
+        assertTrue(open.centerY + NavHudLayout.PUCK_HALF_DP + NavHudLayout.PANEL_CLEARANCE_DP <= 844f - open.bottomPadding)
+
+        // A genuine drive-off clears the hold and moves smoothly; a confirmed stop does not stick.
+        motion.push(
+            line, fix(101.0, speed = 5.0, accuracy = 8.0), TravelMode.DRIVE, t + 1.0, jump = false,
+        )
+        val resumed = motion.advance(t + 2.0, 1.0, TravelMode.DRIVE)
+        assertTrue((resumed.alongMeters ?: 0.0) > 97.5, "drive-off must resume after the stationary hold")
     }
 
     @Test

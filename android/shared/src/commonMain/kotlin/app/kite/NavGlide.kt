@@ -27,8 +27,11 @@ class NavGlide {
     var heightDp = 800f
     /** The map's real width in dp: MapLibre zoom is scale-dependent, so 400 is only the fallback. */
     var widthDp = 400f
-    /** Visible bottom cover (trip sheet + safe area) in dp, updated after the sheet settles. */
-    var bottomInsetDp = 170f
+    /**
+     * Visible bottom cover (trip sheet + safe area) in dp. The sheet writes its measured top edge
+     * on every drag/animation frame; the camera and the Compose puck read the same value.
+     */
+    var bottomInsetDp by mutableFloatStateOf(NavHudLayout.DEFAULT_BOTTOM_INSET_DP)
     /**
      * True while the camera follows the car: the car then always sits at the same spot on screen,
      * so the navigation screen draws it there itself (steady, never fading) instead of the map.
@@ -40,16 +43,14 @@ class NavGlide {
     private var puckPushedBearing = 0.0
 
     companion object {
-        /** Where the car sits on screen while following: 70% of the way down. */
-        const val TOP_FRACTION = 0.7f
-        const val BOTTOM_INSET = 170f
+        /** Deprecated compatibility names; the shared layout lives in core [NavHudLayout]. */
+        const val TOP_FRACTION = NavHudLayout.TOP_FRACTION
+        const val BOTTOM_INSET = NavHudLayout.DEFAULT_BOTTOM_INSET_DP
         fun topInset(height: Float, bottom: Float = BOTTOM_INSET): Float =
-            min(height * TOP_FRACTION, max(0f, height - bottom - 60f)).let {
-                if (height < 500) max(0f, min(it, height - bottom - 100)) else it
-            }
+            NavHudLayout.anchor(height, bottom).topPadding
         /** The car's height on a screen [height] dp tall, for things drawn next to it. */
         fun carY(height: Float, north: Float = 0f, bottom: Float = BOTTOM_INSET): Float =
-            (topInset(height, bottom) * (1 - north) + height - bottom) / 2
+            NavHudLayout.anchor(height, bottom, north).centerY
         const val PUCK = "vela-puck"
     }
 
@@ -81,6 +82,19 @@ class NavGlide {
     private var shownAcross = 600.0
     private var shownPitch = 50.0
     private var cameraSeeded = false
+    private var wasFollowing = false
+    private var lastPuckCoord: LatLng? = null
+    private var lastPuckBearing = 0.0
+    private var lastCamera: CameraSig? = null
+
+    private data class CameraSig(
+        val coord: LatLng,
+        val zoom: Double,
+        val bearing: Double,
+        val tilt: Double,
+        val topPadding: Float,
+        val bottomPadding: Float,
+    )
 
     /** Called on every GPS fix while navigating. */
     fun fix(n: Navigator, loc: Fix, across: Double, pitch: Double = 50.0, jump: Boolean) {
@@ -111,6 +125,8 @@ class NavGlide {
             shownPitch = pitch
             northBlend = if (look == MapLook.NORTH) 1.0 else 0.0
             cameraSeeded = true
+            lastCamera = null
+            lastPuckCoord = null
         }
         start()
         if (jump) step(0.0)
@@ -127,12 +143,17 @@ class NavGlide {
         clearPuck()
         puckOnMap = false
         puckPushed = null
+        wasFollowing = false
+        lastPuckCoord = null
+        lastCamera = null
     }
 
     /** A new renderer/scope took over mid-drive: the old frame loop died with its Compose screen. */
     fun restart() {
         loop?.cancel(); loop = null
         running = false
+        lastPuckCoord = null
+        lastCamera = null
         if (nav != null) start()
     }
 
@@ -163,6 +184,13 @@ class NavGlide {
     private fun step(dt: Double) {
         val n = nav; val m = map
         if (n == null || m == null) { stop(); return }
+        if (n.following != wasFollowing) {
+            // A manual pan/re-centre changes camera ownership; the next follow frame must move even
+            // if its target happens to equal the last programmatic one.
+            wasFollowing = n.following
+            lastCamera = null
+            lastPuckCoord = null
+        }
         // The tracker owns prediction, stale-fix freeze and standstill hold. Both renderers consume
         // this one frame instead of repeating their own guess.
         val frame = puck.advance(elapsedRealtime() / 1000.0, dt, n.route.mode)
@@ -193,10 +221,17 @@ class NavGlide {
             if (ownPuck && carOnScreen) carOnScreen = false
             if (!ownPuck && puckOnMap) { clearPuck(); puckOnMap = false }
             if (ownPuck) {
-                m.setNavPuck(coordNow, bearing)
+                // A stationary hold must not rebuild the same annotation every display frame.
+                val moved = lastPuckCoord?.let { it.distanceTo(coordNow) > 0.05 } ?: true
+                val turned = abs(((bearing - lastPuckBearing + 540) % 360) - 180) > 0.1
+                if (!puckOnMap || moved || turned) {
+                    m.setNavPuck(coordNow, bearing)
+                    lastPuckCoord = coordNow
+                    lastPuckBearing = bearing
+                    puckOnMap = true
+                }
                 puckPushed = coordNow
                 puckPushedBearing = bearing
-                puckOnMap = true
             }
         } else {
             if (carOnScreen) carOnScreen = false
@@ -226,9 +261,28 @@ class NavGlide {
             carSquash = (1 - 0.36 * (shownPitch / 50.0).coerceIn(0.0, 1.0)).toFloat()
             // A pitched camera sees farther than the same zoom flat: zoom in a little to match the iPhone's distance.
             val zoom = MapCam.zoomFor(shownAcross, coordNow.lat, widthDp) + 0.35
-            m.moveCamera(CameraUpdateFactory.newCameraPosition(
-                CameraPosition.Builder().target(coordNow).zoom(zoom).tilt(shownPitch).bearing(heading)
-                    .padding(0.0, topInset(heightDp, bottomInsetDp) * (1 - northBlend), 0.0, bottomInsetDp.toDouble()).build()))
+            // The puck and the camera consume one shared, panel-aware anchor. A live panel height
+            // is in this signature, so a drag changes both in the same frame; an unchanged camera
+            // at a stop is not submitted again.
+            val anchor = NavHudLayout.anchor(heightDp, bottomInsetDp, northBlend.toFloat())
+            val camera = CameraSig(
+                coord = coordNow, zoom = zoom, bearing = heading,
+                tilt = shownPitch, topPadding = anchor.topPadding, bottomPadding = anchor.bottomPadding,
+            )
+            val previous = lastCamera
+            val unchanged = previous != null &&
+                previous.coord.distanceTo(camera.coord) < 0.02 &&
+                abs(previous.zoom - camera.zoom) < 0.0005 &&
+                abs(((previous.bearing - camera.bearing + 540) % 360) - 180) < 0.05 &&
+                abs(previous.tilt - camera.tilt) < 0.01 &&
+                abs(previous.topPadding - camera.topPadding) < 0.05 &&
+                abs(previous.bottomPadding - camera.bottomPadding) < 0.05
+            if (!unchanged) {
+                m.moveCamera(CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder().target(coordNow).zoom(zoom).tilt(shownPitch).bearing(heading)
+                        .padding(0.0, anchor.topPadding.toDouble(), 0.0, anchor.bottomPadding.toDouble()).build()))
+                lastCamera = camera
+            }
         }
     }
 }

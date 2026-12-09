@@ -360,6 +360,44 @@ class AuroraB2GpsRerouteTests {
     }
 
     @Test
+    fun aStationaryStopHoldsItsAcceptedAnchorThroughPanelMotionAndJitterThenDrivesOff() {
+        fun puck(along: Double, speed: Double, accuracy: Double = 8.0) = PuckFix(
+            lat = at(along).lat, lng = at(along).lng, accuracyMeters = accuracy,
+            speedMps = speed, courseDeg = 0.0, ageSeconds = 0.2, alongMeters = along,
+            offRoute = false, offsetMeters = 0.0, routeBearingDeg = 0.0,
+        )
+        val motion = PuckMotion()
+        motion.push(line, puck(500.0, 0.0), TravelMode.DRIVE, 0.0, jump = true)
+        val stopped = motion.push(line, puck(500.0, 0.0), TravelMode.DRIVE, 0.2, jump = false)
+        val anchor = stopped.coord
+        val anchorAlong = stopped.alongMeters ?: -1.0
+        assertEquals(500.0, anchorAlong, 0.01)
+
+        repeat(10) { i ->
+            val t = 0.2 + (i + 1) * 0.5
+            motion.push(
+                line, puck(500.0 + if (i % 2 == 0) -4.0 else 4.0, 0.0, accuracy = 14.0),
+                TravelMode.DRIVE, t, jump = false,
+            )
+            val held = motion.advance(t + 0.25, 0.25, TravelMode.DRIVE)
+            assertEquals(anchorAlong, held.alongMeters ?: -1.0, 0.01, "stop anchor drifted at sample $i")
+            assertEquals(0.0, held.coord.distanceTo(anchor), 0.01, "puck moved at sample $i")
+        }
+
+        // The panel may open/close at the stop; only the screen anchor moves, never the map target.
+        val closed = NavHudLayout.anchor(844f, NavHudLayout.bottomInsetDp(84f, 34f))
+        val open = NavHudLayout.anchor(844f, NavHudLayout.bottomInsetDp(300f, 34f))
+        assertTrue(open.centerY < closed.centerY)
+        assertTrue(open.centerY + NavHudLayout.PUCK_HALF_DP + NavHudLayout.PANEL_CLEARANCE_DP <= 844f - open.bottomPadding)
+
+        // Genuine movement clears the hold and resumes; the existing outlier gate stays independent.
+        motion.push(line, puck(508.0, 6.0), TravelMode.DRIVE, 6.0, jump = false)
+        val resumed = motion.advance(7.0, 1.0, TravelMode.DRIVE)
+        assertTrue((resumed.alongMeters ?: 0.0) > anchorAlong + 1.0, "a real drive-off must release the stop hold")
+        assertFalse(NavFixPolicy.accepts(outlier = true), "an outlier is still never accepted")
+    }
+
+    @Test
     fun explicitAlternativeSelectionUsesOnlyTheCurrentValidatedCandidate() {
         val origin = AlternativeOrigin.snapshot(at(100.0), heading = 88.0, accuracyMeters = 5.0, ageMs = 500)!!
         val a = place("a")

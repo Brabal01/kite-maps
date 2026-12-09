@@ -65,6 +65,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -175,6 +176,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         var expanded by rememberSaveable(nav.route.id) { mutableStateOf(false) }
         var dragging by remember { mutableStateOf(false) }
         var dragPx by remember { mutableFloatStateOf(0f) }
+        var measuredBottomCoverDp by remember { mutableFloatStateOf(0f) }
         // A faster offer or a confirmation card can arrive during a drag. Freeze the expanded
         // height for that gesture and let the settled layout adopt it afterwards.
         var layoutExpandedMax by remember { mutableStateOf(expandedMax) }
@@ -202,9 +204,18 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         // Live panel height, not the target: rows appear as the finger lifts the sheet and stay
         // visible through the closing animation instead of vanishing on a detent flip.
         val showExpanded = SheetReveal.showsBody(sheet.value, collapsed.value)
+        val livePanelInset = max(
+            NavHudLayout.bottomInsetDp(sheet.value, navInset.value),
+            measuredBottomCoverDp,
+        )
         SideEffect {
             // The camera fit and the Waze card above the bar read the real panel edge, not a guess.
-            model.navPanelHeightDp = (sheet + navInset + 8.dp).value
+            model.navPanelHeightDp = max((sheet + navInset + 8.dp).value, measuredBottomCoverDp)
+            // The follow anchor is written in the same composition as the visible panel height, so
+            // a drag/detent frame cannot leave the puck or camera on the previous panel edge.
+            if (model.glide.bottomInsetDp != livePanelInset) {
+                model.glide.bottomInsetDp = livePanelInset
+            }
         }
         LaunchedEffect(confirmEnd, offer?.untilMillis, dragging) {
             // Content may load mid-gesture; the panel adopts its new target only after the finger
@@ -217,12 +228,6 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         LaunchedEffect(nav.route.id) {
             // A reroute or an accepted alternative ends the old end-trip question.
             confirmEnd = false
-        }
-        // One camera-anchor update after the sheet settles, never one per drag frame.
-        LaunchedEffect(expanded, sheet) {
-            if (dragging) return@LaunchedEffect
-            delay(250)
-            if (!dragging) model.glide.bottomInsetDp = (sheet + navInset + 8.dp).value
         }
         // After the sheet settles, keep the previewed junction inside the remaining map. A manual
         // preview pan is the user's intent and is never pulled back.
@@ -258,7 +263,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             val puck = remember(dark) { MapIcons.puck(dark) }
             val density = LocalDensity.current
             Box(Modifier.fillMaxWidth().offset {
-                IntOffset(0, with(density) { (NavGlide.carY(h.value, model.glide.carNorth, model.glide.bottomInsetDp).dp - 38.dp).roundToPx() })
+                IntOffset(0, with(density) {
+                    (NavGlide.carY(h.value, model.glide.carNorth, model.glide.bottomInsetDp).dp -
+                        NavHudLayout.PUCK_HALF_DP.dp).roundToPx()
+                })
             }, contentAlignment = Alignment.TopCenter) {
                 Image(puck, null, Modifier.size(76.dp).graphicsLayer {
                     scaleY = model.glide.carSquash
@@ -412,7 +420,13 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         // ending the trip is inside the expanded sheet, never the result of a downward swipe.
         Box(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
-                .padding(horizontal = 12.dp).padding(bottom = 6.dp),
+                .padding(horizontal = 12.dp).padding(bottom = 6.dp)
+                .onGloballyPositioned { coords ->
+                    // Actual rendered panel cover, not just the detent target: Large Dynamic Type
+                    // or a taller collapsed row can only raise the follow anchor, never lower it.
+                    val measured = coords.size.height / density.density
+                    if (abs(measured - measuredBottomCoverDp) > 0.5f) measuredBottomCoverDp = measured
+                },
         ) {
             val shape = RoundedCornerShape(28.dp)
             Column(
