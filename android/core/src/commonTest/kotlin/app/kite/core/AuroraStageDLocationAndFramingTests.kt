@@ -58,6 +58,19 @@ class AuroraStageDLocationAndFramingTests {
     }
 
     @Test
+    fun aRendererSwitchKeepsWaitingForAFreshFixAndThenAppliesOnce() {
+        val intent = RecenterIntent()
+        // The old renderer goes away while a stale fix is on screen.
+        assertFalse(intent.request(recenter(60_000L), mapReady = false))
+        assertTrue(intent.waiting)
+        // The new renderer becomes ready, but the same cached fix must not satisfy "here now".
+        assertFalse(intent.onMapReady(recenter(60_000L)))
+        assertTrue(intent.waiting)
+        assertTrue(intent.onMapReady(recenter(1_000L)))
+        assertFalse(intent.waiting)
+    }
+
+    @Test
     fun aManualPanDropsTheWaitingCentreRequest() {
         val intent = RecenterIntent()
         assertFalse(intent.request(recenter(60_000L), mapReady = true))
@@ -78,6 +91,36 @@ class AuroraStageDLocationAndFramingTests {
         val fresh = TestFix(b.lat, b.lng, 6.0, now)
         assertEquals(fresh, phone.offer(fresh, fromGps = true))
         assertEquals(fresh, phone.last)
+    }
+
+    @Test
+    fun backgroundStopThenCachedSeedIsLastKnownAndALiveMeasurementRecovers() {
+        var now = 1_000_000L
+        val phone = intake { now }
+        // Foreground re-entry seeds the session from Core Location's cached fix.
+        val cached = TestFix(a.lat, a.lng, 8.0, now - 20_000L)
+        val seeded = assertNotNull(phone.seedKnown(cached))
+        val lastKnown = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = now - seeded.elapsed, accuracyMeters = seeded.accuracy,
+            liveFix = false, browsing = true,
+        )
+        assertEquals(GpsStatusKind.LAST_KNOWN, lastKnown.kind)
+
+        // A background stop discards the old position; the next live measurement is here-now.
+        phone.clear()
+        assertNull(phone.last)
+        now += 1_000L
+        val live = TestFix(b.lat, b.lng, 6.0, now)
+        assertEquals(live, phone.offer(live, fromGps = true))
+        val here = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = now - phone.last!!.elapsed, accuracyMeters = live.accuracy,
+            liveFix = GpsStatusRules.liveProvenance(fromLiveCallback = true, measurementAgeMs = 0),
+            browsing = true,
+        )
+        assertEquals(GpsStatusKind.OK, here.kind)
+        assertFalse(here.visible)
     }
 
     // 2. Long press: first valid gesture accepted, three duplicate callbacks rejected, release tap ignored.

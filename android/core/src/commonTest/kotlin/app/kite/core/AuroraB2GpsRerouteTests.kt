@@ -54,6 +54,28 @@ class AuroraB2GpsRerouteTests {
 
     private fun place(id: String) = Place(id, id, at(100.0), "test")
 
+    private data class IntakeFix(val lat: Double, val lng: Double, val accuracy: Double, val elapsed: Long)
+
+    @Test
+    fun anIntakeRejectedJumpNeverBecomesTheFixArrivalOrRerouteUse() {
+        var now = 1_000_000L
+        val intake = LocationIntake<IntakeFix>(
+            sampleOf = { GpsSample(it.lat, it.lng, it.accuracy, it.elapsed) },
+            nowElapsedMs = { now },
+        )
+        val start = IntakeFix(base.lat, base.lng, 6.0, now)
+        assertEquals(start, intake.offer(start, fromGps = true))
+        val jumpPoint = Geo.destination(base, 0.0, 600.0)
+        val jump = IntakeFix(jumpPoint.lat, jumpPoint.lng, 6.0, now + 1_000L)
+        assertNull(intake.offer(jump, fromGps = true))
+        assertEquals(GpsRejectReason.IMPLAUSIBLE_JUMP, intake.lastRejection)
+        assertEquals(start, intake.last, "a rejected fix is never the input arrival or reroute can see")
+        now += 2_000L
+        val walkPoint = Geo.destination(base, 0.0, 10.0)
+        val next = IntakeFix(walkPoint.lat, walkPoint.lng, 6.0, now)
+        assertEquals(next, intake.offer(next, fromGps = true))
+    }
+
     // B.2.1: the raw outlier at the pin must not confirm arrival on any travel mode.
     private fun assertOutlierCannotArrive(mode: TravelMode, source: String) {
         val (tracker, confirmed) = trackerProgress(mode, source)

@@ -426,16 +426,22 @@ fun NoticeBanner(text: String, dismiss: () -> Unit) {
 fun StatusCards(model: AppModel, offlineShown: Boolean = false, onLocate: () -> Unit = {}) {
     val loc = LocationService
     val fix = loc.last
-    var now by remember { mutableLongStateOf(elapsedRealtime()) }
-    LaunchedEffect(fix?.elapsedMs) {
-        if (fix == null) return@LaunchedEffect
+    // A stable age pulse, independent of fix arrivals. Keying this effect on the fix timestamp
+    // restarted the five-second delay on every fix, so the clock never advanced and a fresh fix
+    // computed a negative age (which the old resolver treated as stale while the live dot stayed
+    // blue). Read the pulse, but always compute from the current monotonic clock.
+    var agePulse by remember { mutableLongStateOf(elapsedRealtime()) }
+    LaunchedEffect(Unit) {
         while (true) {
             delay(5_000)
-            now = elapsedRealtime()
+            agePulse = elapsedRealtime()
         }
     }
-    val age = fix?.let { now - it.elapsedMs }
-    // One decisive state: permission/precision first, then stale, then coarse, then an armed wait.
+    val age = fix?.let {
+        GpsStatusRules.displayAgeMs(maxOf(agePulse, elapsedRealtime()), it.elapsedMs)
+    }
+    // One decisive state: permission/precision first, then cached/stale, then coarse, then an
+    // armed wait. A live browsing fix is not last-known just because a stationary phone is quiet.
     val gps = GpsStatusRules.resolve(
         authorized = loc.authorized,
         denied = loc.denied || DemoScript.step == "locationoff",
@@ -445,6 +451,8 @@ fun StatusCards(model: AppModel, offlineShown: Boolean = false, onLocate: () -> 
         ageMs = age,
         accuracyMeters = fix?.accuracy,
         waitingForFreshFix = model.recenterPending,
+        liveFix = fix?.fromGps ?: true,
+        browsing = true,
     )
     when {
         gps.kind == GpsStatusKind.OFF -> StatusCard(Icons.Filled.LocationOff, Vela.closed, NavText.offTitle,

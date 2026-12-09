@@ -139,6 +139,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         accuracyMeters = LocationService.last?.accuracy,
         waitingForFreshFix = model.recenterPending,
         coarseMeters = if (nav.route.mode == TravelMode.WALK) NavMotion.WALK_COARSE_METERS else GpsStatusRules.COARSE_METERS,
+        liveFix = LocationService.last?.fromGps ?: true,
     )
 
     fun etaText(): String {
@@ -581,6 +582,7 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
         accuracyMeters = LocationService.last?.accuracy,
         waitingForFreshFix = model.recenterPending,
         coarseMeters = NavMotion.WALK_COARSE_METERS,
+        liveFix = LocationService.last?.fromGps ?: true,
     ) else null
     val nextPhase = journey.plan.phases.getOrNull(journey.phaseIndex + 1)
     val canBoardFromWalk = phase.kind == TransitPhaseKind.WALK && nextPhase?.kind == TransitPhaseKind.WAIT

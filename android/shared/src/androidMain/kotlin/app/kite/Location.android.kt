@@ -46,7 +46,7 @@ actual object GpsHardware {
         // used, like the iPhone app: it can look like driving the wrong way.
         if (loc.hasBearing() && loc.hasSpeed() && loc.speed > 0.5 &&
             (!loc.hasBearingAccuracy() || loc.bearingAccuracyDegrees < 45)) loc.bearing.toDouble() else -1.0,
-        loc.altitude, loc.time, takenAt(loc),
+        loc.altitude, loc.time, takenAt(loc), fromGps = true,
     )
 
     /** When [loc] was taken, by the phone's running timer; from its clock time only if the timer's is missing. */

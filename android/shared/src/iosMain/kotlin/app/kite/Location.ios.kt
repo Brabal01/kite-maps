@@ -54,7 +54,8 @@ actual object GpsHardware {
         // A heading the phone itself rates as rough (45° or worse) isn't used: it can look like driving the wrong way.
         val course = if (loc.course >= 0 && loc.speed > 0.5 && (loc.courseAccuracy < 0 || loc.courseAccuracy < 45)) loc.course else -1.0
         return Fix(loc.coordinate.useContents { latitude }, loc.coordinate.useContents { longitude }, loc.horizontalAccuracy,
-            speed, course, loc.altitude, (loc.timestamp.timeIntervalSince1970 * 1000).toLong(), elapsedRealtime() - ageMs)
+            speed, course, loc.altitude, (loc.timestamp.timeIntervalSince1970 * 1000).toLong(), elapsedRealtime() - ageMs,
+            fromGps = true)
     }
 
     actual fun access(onChange: () -> Unit): LocationAccess {
@@ -76,7 +77,11 @@ actual object GpsHardware {
         // Browsing is walking/other navigation, not a car: automotive filtering can suppress a
         // usable city fix or over-smooth a pedestrian. Navigation switches it back to driving.
         manager.activityType = if (navigating) CLActivityTypeAutomotiveNavigation else CLActivityTypeOtherNavigation
-        manager.distanceFilter = if (navigating) kCLDistanceFilterNone else 1.0
+        // Browsing used to filter at 1 m. A phone standing still then produced no callback for
+        // minutes, so the last live fix aged past the staleness rule and the UI called a current
+        // stationary position "last known". Android already uses minDistance 0; report every
+        // solution here too so age means "the stream stopped", not "the user stopped walking".
+        manager.distanceFilter = kCLDistanceFilterNone
         // A drive keeps going with the screen off, like on Android with its drive notification.
         manager.allowsBackgroundLocationUpdates = navigating
         manager.showsBackgroundLocationIndicator = navigating
@@ -100,7 +105,8 @@ actual object GpsHardware {
         manager.stopUpdatingHeading()
     }
 
-    actual fun lastKnown(): Fix? = manager.location?.let { fix(it) }
+    // The phone's cached position is not a fresh live call; the acceptance/status layer must see it as cached.
+    actual fun lastKnown(): Fix? = manager.location?.let { fix(it).copy(fromGps = false) }
 
     actual fun openSettings() {
         NSURL.URLWithString(UIApplicationOpenSettingsURLString)?.let { UIApplication.sharedApplication.openURL(it, emptyMap<Any?, Any>(), null) }

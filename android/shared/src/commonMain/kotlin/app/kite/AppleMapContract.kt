@@ -756,7 +756,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     val validFix = fix?.takeIf { it.lat.isFinite() && it.lng.isFinite() && !(abs(it.lat) < 1e-7 && abs(it.lng) < 1e-7) }
     val showUser = !navigating && LocationService.authorized && validFix != null
-    val userStale = showUser && (validFix?.ageMs ?: 0L) > 30_000L
+    val userStale = showUser && GpsStatusRules.fixStale(
+        validFix?.ageMs, validFix?.fromGps ?: true, browsing = nav == null && model.cruise == null,
+    )
     val cone = LocationService.heading?.takeIf { it.usable && it.opacity > 0f }
     if (isDebugBuild) {
         // Counts and stable ids only: no user coordinates, addresses or keys.

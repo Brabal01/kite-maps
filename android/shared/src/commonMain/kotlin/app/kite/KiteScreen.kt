@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import app.kite.core.GpsStatusRules
 import app.kite.core.KeyValue
 import app.kite.core.LatLng
 import app.kite.core.RoadCache
@@ -133,13 +134,15 @@ fun KiteScreen(model: AppModel = Kite.model) {
     val screenOn = model.transitJourney != null || model.nav?.let { !it.arrived } ?: (model.cruise != null)
     LaunchedEffect(screenOn) { keepScreenOn(screenOn) }
     // A GPS stream that stops must not leave a fresh-looking blue dot: repaint once the last fix
-    // crosses the stale threshold. Every accepted fix restarts this, so live updates stay cheap.
-    LaunchedEffect(LocationService.last?.elapsedMs) {
+    // crosses the shared staleness threshold (longer while browsing, strict while driving).
+    // Every accepted fix restarts this, so live updates stay cheap.
+    val browsing = model.nav == null && model.cruise == null
+    LaunchedEffect(LocationService.last?.elapsedMs, browsing) {
         if (LocationService.last == null) return@LaunchedEffect
         while (true) {
             delay(5_000)
             val f = LocationService.last ?: break
-            if (f.ageMs > 30_000L) {
+            if (GpsStatusRules.fixStale(f.ageMs, f.fromGps, browsing)) {
                 model.mapTick++
                 break
             }

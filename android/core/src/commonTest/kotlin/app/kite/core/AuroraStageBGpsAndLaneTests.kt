@@ -118,6 +118,140 @@ class AuroraStageBGpsAndLaneTests {
     }
 
     @Test
+    fun aCachedFirstFixIsLastKnownUntilALiveMeasurementArrives() {
+        val cached = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = 2_000L, accuracyMeters = 8.0, liveFix = false, browsing = true,
+        )
+        assertEquals(GpsStatusKind.LAST_KNOWN, cached.kind)
+        assertTrue(cached.lastKnown, "a seeded cache is genuinely last-known, not here-now")
+        assertTrue(cached.visible)
+
+        val live = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = 2_000L, accuracyMeters = 8.0, liveFix = true, browsing = true,
+        )
+        assertEquals(GpsStatusKind.OK, live.kind)
+        assertFalse(live.visible, "the first fresh accepted measurement clears the banner")
+        assertTrue(live.freshAndPrecise)
+    }
+
+    @Test
+    fun aStationaryLiveBrowseFixStaysCurrentPastThirtySecondsAndAgesOutAtTwoMinutes() {
+        for (age in listOf(30_001L, 60_000L, GpsStatusRules.BROWSE_STALE_MS - 1)) {
+            val status = GpsStatusRules.resolve(
+                authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+                hasFix = true, ageMs = age, accuracyMeters = 6.0, liveFix = true, browsing = true,
+            )
+            assertEquals(GpsStatusKind.OK, status.kind, "a quiet stationary phone at ${age}ms is not stale")
+            assertFalse(status.visible)
+        }
+        val agedOut = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = GpsStatusRules.BROWSE_STALE_MS + 1, accuracyMeters = 6.0,
+            liveFix = true, browsing = true,
+        )
+        assertEquals(GpsStatusKind.LAST_KNOWN, agedOut.kind)
+        val recovered = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = 500L, accuracyMeters = 6.0, liveFix = true, browsing = true,
+        )
+        assertEquals(GpsStatusKind.OK, recovered.kind)
+    }
+
+    @Test
+    fun activeNavigationKeepsTheStrictThirtySecondAgeOut() {
+        val atLimit = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = GpsStatusRules.STALE_MS, accuracyMeters = 6.0,
+        )
+        assertEquals(GpsStatusKind.OK, atLimit.kind)
+        val over = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = GpsStatusRules.STALE_MS + 1, accuracyMeters = 6.0,
+        )
+        assertEquals(GpsStatusKind.LAST_KNOWN, over.kind)
+    }
+
+    @Test
+    fun theDisplayAgeIsNeverNegativeWhenAFixBeatsTheUiClockPulse() {
+        assertEquals(0L, GpsStatusRules.displayAgeMs(nowElapsedMs = 1_000L, fixElapsedMs = 1_500L),
+            "a fix newer than the last pulse is now, not minus one second")
+        assertEquals(500L, GpsStatusRules.displayAgeMs(nowElapsedMs = 2_000L, fixElapsedMs = 1_500L))
+    }
+
+    @Test
+    fun aNegativeAgeFromAJustArrivedFixIsFreshNotLastKnown() {
+        val status = GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = -2_000L, accuracyMeters = 6.0, liveFix = true, browsing = true,
+        )
+        assertEquals(GpsStatusKind.OK, status.kind, "a fix newer than the last UI pulse must not look stale")
+        assertFalse(status.lastKnown)
+    }
+
+    @Test
+    fun theDotAndTheBannerUseTheSameStalenessRule() {
+        assertFalse(GpsStatusRules.fixStale(30_001L, liveFix = true, browsing = true))
+        assertFalse(GpsStatusRules.fixStale(GpsStatusRules.BROWSE_STALE_MS - 1, liveFix = true, browsing = true))
+        assertTrue(GpsStatusRules.fixStale(GpsStatusRules.BROWSE_STALE_MS + 1, liveFix = true, browsing = true))
+        assertFalse(GpsStatusRules.fixStale(GpsStatusRules.STALE_MS, liveFix = true, browsing = false))
+        assertTrue(GpsStatusRules.fixStale(GpsStatusRules.STALE_MS + 1, liveFix = true, browsing = false))
+        assertTrue(GpsStatusRules.fixStale(1_000L, liveFix = false, browsing = true), "a cached dot is never live")
+        assertFalse(GpsStatusRules.fixStale(-2_000L, liveFix = true, browsing = true))
+    }
+
+    @Test
+    fun provenanceNeedsBothACallbackAndAFreshMeasurement() {
+        assertTrue(GpsStatusRules.liveProvenance(fromLiveCallback = true, measurementAgeMs = 2_000L))
+        assertTrue(GpsStatusRules.liveProvenance(fromLiveCallback = true, measurementAgeMs = 10_000L))
+        assertFalse(GpsStatusRules.liveProvenance(fromLiveCallback = true, measurementAgeMs = 10_001L),
+            "a delegate replay of an older cached measurement is not live")
+        assertFalse(GpsStatusRules.liveProvenance(fromLiveCallback = false, measurementAgeMs = 2_000L))
+    }
+
+    @Test
+    fun permissionAndPrecisionStillWinOverCachedOrLiveFixText() {
+        for (live in listOf(true, false)) {
+            assertEquals(GpsStatusKind.OFF, GpsStatusRules.resolve(
+                authorized = false, denied = true, systemOff = false, reducedAccuracy = false,
+                hasFix = true, ageMs = 1_000L, accuracyMeters = 5.0, liveFix = live, browsing = true,
+            ).kind)
+            assertEquals(GpsStatusKind.SYSTEM_OFF, GpsStatusRules.resolve(
+                authorized = false, denied = false, systemOff = true, reducedAccuracy = false,
+                hasFix = true, ageMs = 1_000L, accuracyMeters = 5.0, liveFix = live, browsing = true,
+            ).kind)
+            assertEquals(GpsStatusKind.PRECISE_OFF, GpsStatusRules.resolve(
+                authorized = true, denied = false, systemOff = false, reducedAccuracy = true,
+                hasFix = true, ageMs = 1_000L, accuracyMeters = 1_414.0, liveFix = live, browsing = true,
+            ).kind)
+        }
+    }
+
+    @Test
+    fun stationaryBrowsingFixesKeepArrivingWithoutMovement() {
+        var now = 500_000L
+        val intake = LocationIntake<TestFix>(
+            sampleOf = { GpsSample(it.lat, it.lng, it.accuracy, it.elapsed) },
+            nowElapsedMs = { now },
+        )
+        val first = TestFix(base.lat, base.lng, 6.0, now)
+        assertEquals(first, intake.offer(first, fromGps = true))
+        repeat(2) {
+            now += 1_000L
+            val sameSpot = TestFix(base.lat, base.lng, 6.0, now)
+            assertEquals(sameSpot, intake.offer(sameSpot, fromGps = true), "zero movement is still a valid fix")
+        }
+        assertEquals(now, intake.last?.elapsed)
+        assertNull(intake.lastRejection)
+        assertEquals(GpsStatusKind.OK, GpsStatusRules.resolve(
+            authorized = true, denied = false, systemOff = false, reducedAccuracy = false,
+            hasFix = true, ageMs = now - intake.last!!.elapsed, accuracyMeters = 6.0,
+            liveFix = true, browsing = true,
+        ).kind)
+    }
+
+    @Test
     fun rejectionReasonsAreConcreteAndDoNotNeedCoordinatesInTheUi() {
         val prev = GpsSample(base.lat, base.lng, 8.0, 20_000L)
         assertEquals(GpsRejectReason.NON_FINITE, GpsFilter.rejection(

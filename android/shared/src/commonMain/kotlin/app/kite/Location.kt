@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import app.kite.core.DeviceHeading
 import app.kite.core.GpsRejectReason
 import app.kite.core.GpsSample
+import app.kite.core.GpsStatusRules
 import app.kite.core.HeadingSmoother
 import app.kite.core.LatLng
 import app.kite.core.LocationIntake
@@ -20,6 +21,12 @@ data class Fix(
      * a clock a few seconds out showed "GPS lost" with GPS working.
      */
     val elapsedMs: Long = elapsedRealtime(),
+    /**
+     * True only when a live provider callback delivered a measurement taken just now. A cold-start
+     * cache, or Core Location replaying its cached `CLLocation` through the delegate, stays false:
+     * the UI must not call that a live position merely because the stream is running.
+     */
+    val fromGps: Boolean = false,
 ) {
     /** How old the fix is, in milliseconds. */
     val ageMs get() = elapsedRealtime() - elapsedMs
@@ -107,11 +114,13 @@ object LocationService {
     var simulating = false
 
     fun inject(f: Fix) {
-        intake.adopt(f)
-        coreLocationLast = f
+        // A test drive is a live, current observation, not a cached seed.
+        val live = f.copy(fromGps = true)
+        intake.adopt(live)
+        coreLocationLast = live
         lastRejection = null
-        last = f
-        onUpdate?.invoke(f)
+        last = live
+        onUpdate?.invoke(live)
     }
 
     /** A platform GPS failure: remember it for the next concrete status, never pretend it is a position. */
@@ -121,17 +130,20 @@ object LocationService {
 
     private fun handle(f: Fix, fromGps: Boolean) {
         if (simulating) return
+        val age = elapsedRealtime() - f.elapsedMs
+        // The delegate can replay Core Location's cached measurement after startUpdatingLocation().
+        // Fresh provenance needs a measurement taken just now, not merely a callback arriving.
+        val candidate = f.copy(fromGps = GpsStatusRules.liveProvenance(f.fromGps, age))
         // Keep the newest raw platform fix for diagnosis, even when the acceptance rule rejects it.
         val previousCore = coreLocationLast
-        if (previousCore == null || f.elapsedMs >= previousCore.elapsedMs) coreLocationLast = f
-        val age = elapsedRealtime() - f.elapsedMs
+        if (previousCore == null || candidate.elapsedMs >= previousCore.elapsedMs) coreLocationLast = candidate
         if (age > 120_000) {
             intake.rejected(GpsRejectReason.TOO_OLD)
             lastRejection = GpsRejectReason.TOO_OLD
             debugRejection(GpsRejectReason.TOO_OLD, age, f.accuracy)
             return
         }
-        val accepted = intake.offer(f, fromGps)
+        val accepted = intake.offer(candidate, fromGps)
         lastRejection = intake.lastRejection
         if (accepted == null) {
             intake.lastRejection?.let { debugRejection(it, age, f.accuracy) }

@@ -261,7 +261,11 @@ class KiteMap(private val model: AppModel) {
         val st = style ?: return
         moveToUserOnce(f)
         val show = model.nav == null && LocationService.authorized
-        val stale = f.ageMs > 30_000L
+        // The dot and the status card must agree: cached at once, a stationary live browse fix
+        // only after the browse age-out, and the strict limit while driving without a route.
+        val stale = GpsStatusRules.fixStale(
+            f.ageMs, f.fromGps, browsing = model.nav == null && model.cruise == null,
+        )
         val heading = LocationService.heading?.takeIf { it.usable && !stale }
         val key = if (show) fmt("%.6f,%.6f,%.0f,%.0f,%s,%.0f,%.2f", f.lat, f.lng, f.accuracy,
             if (f.courseKnown) f.course else -1.0, if (stale) "last" else "now",
