@@ -3,6 +3,21 @@
 Every version of Kite Maps, newest first. The small number goes up for fixes and polish, and
 the middle number for big milestones.
 
+## Aurora field QA — Stages A–G (unreleased)
+
+Field-test fixes from the Aurora transit/GPS/navigation review, verified locally at **50 suites / 509 JVM tests**:
+
+- **Live transit:** rejected 422 cells no longer discard working live-vehicle coverage; stale/empty/error states stay distinct; Oběhy and Transitous boards pair only on exact trip/stop identity.
+- **GPS and guidance:** freshness/provenance labels are honest; route progress, reroute recovery, arrival and camera intent stay protected from late/stale answers.
+- **Transit detail:** explicit line opt-in, earlier stops, provider colours, clean trip sheets and exact-trip stop markers.
+- **Route rendering:** native MapKit/MapLibre route casings, walking-leg geometry and consistent journey timing.
+- **Road context:** directional STOP signs, mapped pedestrian/railway crossings, and speed-limit previews for both increases and decreases.
+- **Alternatives:** an explicit **Alternative routes** action snapshots the tap position, requests via all pending stops, shows distinct overlays and ETA deltas, and adopts only on selection.
+- **Layout and language:** Photo 6 preview labels no longer collide, instructions wrap, bottom controls clear the sheet, dense map renders coalesce, and **English is the default UI language even on a Czech phone**; Czech remains available in Settings.
+- **Ops:** device-only single-slice `ios-arm64` Fast IPA workflow retained (`macos-26-intel`, 360-minute timeout, XcodeGen Release, ad-hoc verification, artifact upload).
+
+**Verified locally:** JVM tests (509), iOS simulator Kotlin compile, Swift parse, Bash/YAML syntax, `git diff --check`, dense unchanged-overlay proof (2,000 lines × 200 frames → 0 mutations, 566 ms). **Pending:** Xcode/MapKit runtime, physical iPhone 14 frame times, install and photographed device scenarios.
+
 ## 0.8.2 (iPhone and Android)
 
 A tidier Settings page. Every switch still works the same; only where things sit has changed.

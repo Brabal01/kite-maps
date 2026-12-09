@@ -1,14 +1,39 @@
 # Aurora Kite iOS — navigation and transit report
 
 Branch: `feature/aurora-ios`
-Final code tree before the Stage H docs commit: **`df2376e`**
-Stage H: final local verification, documentation and push to trigger the single Fast IPA workflow for the exact final SHA.
+Final code tree before the Stage H docs commit: **`aad6e91`** (`Stage G: Photo 6 clearances, coalesced map renders and English default`)
+Stage H: final local verification, documentation and pre-push audit for the single Fast IPA workflow.
 
 Post-Stage-H MHD follow-up: **`b771e10`**, **`6fb9643`**. Device-only Fast IPA prep: **`6d053ea`** plus the local Stage B commit (pre-push).
 
 This report separates **implemented**, **verified locally or against a live source**, and **pending on Swift/Xcode / physical iPhone 14**. It does not claim a device result that was not run.
 
-## Stage ledger
+## Current field-QA cycle (Stages A–G)
+
+Origin baseline: **`f0097098811ce59637732ca927681db08c9128a4`**. All cycle commits are on `feature/aurora-ios` and remain un-pushed at Checkpoint H.
+
+| Stage | Commit | Navigation / transit outcome |
+|---|---|---|
+| **A** | `9326f97` | Live-vehicle grids isolate rejected 422 cells; one bad cell cannot erase working coverage. |
+| **B** | `57a7057` | GPS freshness/provenance is honest in browse and guidance; cached fixes are not “live”. |
+| **C** | `c7bdc5f` | Explicit MHD lines, earlier stops, clean trip detail, provider colours and Auto board merge. |
+| **D** | `76504a0` | Native route casings, walking-leg geometry, timing and route-fidelity audit. |
+| **E** | `fe4de00` | Directional STOP signs, walking/level crossings and increase/decrease speed-limit previews. |
+| **F** | `b74a85b` | Explicit in-navigation alternatives: tap-time origin, all pending stops, provider/preferences, stale gating and `Navigator.adopt`. |
+| **G** | `aad6e91` | Photo 6 preview/label/clearance fixes, coalesced MapLibre/Apple map renders, English default with explicit Czech choice. |
+| **H** | this docs/CI commit | Final docs and verification; push remains pending mentor audit. |
+
+Pre-stage device work in the range: `b771e10`, `6fb9643` (MHD polling/Czech board pairing), `6d053ea` (device-only shared framework), `d319ac2` (Fast IPA device verification).
+
+### Current verification evidence
+
+- Core JVM: **50 suites, 509 tests, 0 failures, 0 errors, 0 skipped**.
+- iOS simulator Kotlin compile and Swift syntax parse: **passed** (Xcode runtime not available on this Windows host).
+- Dense overlay proof: **2,000 lines × 200 unchanged frames → 0 mutations, 566 ms**.
+- Last recorded live Oběhy probe: **2026-12-08 22:49:22 Europe/Prague**, Prague **473 raw / 283 fresh**, Olomouc **29 raw / 26 fresh**; provider evidence only, not device rendering.
+- Fast workflow remains device-only: `macos-26-intel`, `timeout-minutes: 360`, `.github/ios/shared-app.sh device`, single `ios-arm64` Release XCFramework, XcodeGen Release arm64, ad-hoc deep strict signing and IPA integrity checks.
+
+## Earlier stage ledger (pre-field-QA)
 
 | Stage | Commit(s) | Navigation / transit outcome |
 |---|---|---|
@@ -23,14 +48,15 @@ This report separates **implemented**, **verified locally or against a live sour
 | **B.2** | `b96c65a` | B.2.1 outlier cannot arrive/move watchdog/speed; B.2.2 `RerouteToken` protects `addStop`/`stops`; B.2.3 `ReturnToRoutePolicy` ends WALK 20–39 m cooldown spam. JVM timing: 0 ms dispatch and 1 ms handoff around a 140 ms fake provider. Apple step polylines and Czech maneuvers; `enforceOverlayOrder` fast path. |
 | **G** | `df2376e` | Oběhy live vehicle pipeline audit and live Prague/Olomouc probe; Automatic Oběhy/Transitous capability split; exact pairing; scheduled FlixBus can never become a live marker. |
 | **H** | this docs commit | Final docs, local suite and push for the one Fast IPA build. Workflow unchanged: `macos-26-intel`, `timeout-minutes: 360`. |
-| **MHD follow-up** | `b771e10`, `6fb9643` | Stationary live-vehicle polling now fetches expired aligned cells; layer-off and slow responses cannot repopulate or overlap. Oběhy↔Transitous map-stop boards pair by exact identity or tight Czech-normalized name/distance/mode matching, and `/journeys/enrich` resolves MOTIS trips to exact `jdf:trip` ids before merge. **50 suites / 448 JVM tests.** |
+| **MHD follow-up** | `b771e10`, `6fb9643` | Stationary live-vehicle polling now fetches expired aligned cells; layer-off and slow responses cannot repopulate or overlap. Oběhy↔Transitous map-stop boards pair by exact identity or tight Czech-normalized name/distance/mode matching, and `/journeys/enrich` resolves MOTIS trips to exact `jdf:trip` ids before merge. **Historical checkpoint: 50 suites / 448 JVM tests; final Stage G/H count: 509.** |
 | **Device-only Fast IPA** | `6d053ea`, this Stage B commit | `shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` into a single-slice `KiteShared.xcframework`; Fast IPA verifies the `ios-arm64` slice and widget `.appex` before packaging. |
 
 ## Final local verification
 
 | Check | Result |
 |---|---|
-| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **50 suites, 448 tests, 0 failures, 0 errors, 0 skipped** |
+| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **50 suites, 509 tests, 0 failures, 0 errors, 0 skipped** |
+| Dense unchanged-overlay proof (core JVM) | **2,000 lines × 200 frames → 0 mutations, 566 ms** |
 | `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64` | **BUILD SUCCESSFUL** |
 | `swiftc -parse App/Sources/AppleMapHost.swift App/Sources/AppleDirectionsHost.swift App/Sources/KiteApp.swift` | **swift parse OK** (syntax only) |
 | `bash -n .github/ios/shared-app.sh` | **OK** (Git Bash 5.3.15) |
@@ -114,7 +140,7 @@ Modes seen: Prague tram, bus, trolleybus, metro, rail; Olomouc bus, tram, rail. 
 
 ## Verified locally vs. pending
 
-**Verified locally:** all Kotlin core tests (50 suites / 448 tests), shared iOS Kotlin compile, Swift syntax parse, `bash -n .github/ios/shared-app.sh`, workflow YAML parse, `git diff --check`, device-only Gradle dry-runs, live Oběhy HTTP responses, workflow timeout/runner inspection, B.2 JVM timing seam.
+**Verified locally:** all Kotlin core tests (50 suites / 509 tests), dense overlay proof (2,000 lines × 200 unchanged frames → 0 mutations, 566 ms), shared iOS Kotlin compile, Swift syntax parse, `bash -n .github/ios/shared-app.sh`, workflow YAML parse, `git diff --check`, device-only Gradle dry-runs, live Oběhy HTTP responses, workflow timeout/runner inspection, B.2 JVM timing seam.
 
 **Pending Xcode / physical iPhone 14:**
 
@@ -126,6 +152,10 @@ Modes seen: Prague tram, bus, trolleybus, metro, rail; Olomouc bus, tram, rail. 
 - Light/dark Settings screenshots for main, Map and Public transport.
 - Live Oběhy vehicle pins, stale/empty/error/out-of-coverage states, tap detail.
 - Apple step geometry/Czech maneuvers and dense-MHD `enforceOverlayOrder` performance.
+- Directional STOP/pedestrian/level crossings and speed-limit change previews on both renderers.
+- Manual alternatives panel, distinct overlays and explicit adoption.
+- Photo 6 wrap/clearance, English-default-on-Czech-system and explicit Czech selection.
+- Physical frame-time/dropped-frame and request-count capture over a dense viewport.
 - Final Fast IPA artifact SHA and installation.
 
 ## Fast IPA workflow

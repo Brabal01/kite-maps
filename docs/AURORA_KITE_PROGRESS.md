@@ -1,15 +1,43 @@
 # Aurora Kite iOS — final working state (Stages A–H)
 
 Branch: `feature/aurora-ios`
-Final code tree before the Stage H docs commit: **`df2376e`** (`Stage G: automatic transit and live vehicle pipeline`)
-Stage H updates this document, runs the final local suite and pushes the branch so the single **Fast IPA** workflow builds the exact final SHA.
+Final code tree before the Stage H docs commit: **`aad6e91`** (`Stage G: Photo 6 clearances, coalesced map renders and English default`)
+Stage H updates this document, runs the final local suite and prepares the single **Fast IPA** workflow for the exact final SHA.
 
 Post-Stage-H MHD follow-up: **`b771e10`**, **`6fb9643`**.
 Device-only Fast IPA prep: **`6d053ea`** plus the local Stage B commit (pre-push).
 
 This file separates **implemented**, **verified locally/live**, and **pending on Xcode / physical iPhone 14**. No device result is claimed without a device run.
 
-## Stage ledger
+## Current field-QA cycle (Stages A–G)
+
+Origin baseline: **`f0097098811ce59637732ca927681db08c9128a4`**. All commits below are on `feature/aurora-ios` and are un-pushed at Checkpoint H.
+
+| Stage | Commit | Verified outcome |
+|---|---|---|
+| **A** | `9326f97` | Live vehicle bbox/422 isolation; one rejected cell cannot discard working cells. |
+| **B** | `57a7057` | GPS freshness/provenance/status kept honest; stale cache never presented as live. |
+| **C** | `c7bdc5f` | Explicit transit lines, earlier stops, clean trip details, provider colours and Auto board merge. |
+| **D** | `76504a0` | Native route casings, walking geometry, timing and route-fidelity audit. |
+| **E** | `fe4de00` | Directional STOP signs, pedestrian/level crossings, bidirectional limit previews. |
+| **F** | `b74a85b` | Explicit in-navigation alternatives with snapshotted origin, all pending stops, stale-request gating and atomic `Navigator.adopt`. |
+| **G** | `aad6e91` | Photo 6 label suppression/wrapping/bottom-cluster clearance; coalesced MapLibre/Apple render inputs; English default on a Czech phone with explicit Czech choice; 509 JVM tests. |
+| **H** | this docs/CI commit | Final documentation, local verification and pre-push audit; no push yet. |
+
+Pre-stage device work in the same range: `b771e10`, `6fb9643` (MHD polling/Czech pairing), `6d053ea` (device-only shared framework), `d319ac2` (Fast IPA verification).
+
+### Field-QA verification evidence
+
+- Core JVM suite: **50 suites, 509 tests, 0 failures, 0 errors, 0 skipped**.
+- iOS simulator Kotlin compile: **BUILD SUCCESSFUL**.
+- Swift syntax: **`swiftc -parse` OK** (syntax only; Xcode not available on this Windows host).
+- Dense MapLibre/Apple overlay proof: **2,000 owned lines × 200 unchanged frames → 0 overlay mutations**, 566 ms total (~2.8 ms per unchanged diff pass) in the local core benchmark.
+- Workflow still uses `macos-26-intel`, `timeout-minutes: 360`, `.github/ios/shared-app.sh device`, a single-slice `ios-arm64` Release XCFramework, XcodeGen + Release arm64 build, ad-hoc deep strict signing, IPA integrity checks and `Aurora-Kite-iOS-Fast` upload.
+- Last recorded live Oběhy probe: **2026-12-08 22:49:22 Europe/Prague (21:49:22 UTC)**, Prague cell `14.25,50,14.5,50.25` = **473 raw / 283 fresh** and Olomouc cell `17.25,49.5,17.5,49.75` = **29 raw / 26 fresh**. This is provider evidence, not an iPhone rendering claim; the Stage H run did not repeat the live probe.
+
+**Verified locally/live vs pending:** the JVM counts, Kotlin compile, Swift syntax, Bash syntax, YAML parse, `git diff --check`, dense-overlay benchmark and recorded provider responses are verified. Xcode Release/MapKit runtime, physical iPhone 14 frame times, install/SideStore run, screenshots and live-device Layer/alternative/STOP/crossing/speed-preview interactions remain pending.
+
+## Earlier stage ledger (pre-field-QA)
 
 | Stage | Commit(s) | Completed work |
 |---|---|---|
@@ -24,14 +52,15 @@ This file separates **implemented**, **verified locally/live**, and **pending on
 | **B.2** | `b96c65a` | B.2.1 outlier rejection before arrival/watchdog/speed state; B.2.2 `RerouteToken` protects `addStop`/`stops`; B.2.3 `ReturnToRoutePolicy` stops WALK 20–39 m cooldown spam. Measured JVM callback timing: 0 ms confirmation→dispatch, 1 ms response→handoff. Apple `MKDirections` step polylines + Czech maneuvers; `enforceOverlayOrder` fast path. |
 | **G** | `df2376e` | Oběhy live vehicle pipeline audit and live Prague/Olomouc probe with Europe/Prague timestamps and counts; Automatic Oběhy/Transitous capability combination; exact pairing; zero fake live markers for scheduled FlixBus. |
 | **H** | this docs commit | Final documentation, local suite, branch push and single Fast IPA trigger. Workflow left untouched: `timeout-minutes: 360`, runner `macos-26-intel`. |
-| **MHD follow-up** | `b771e10`, `6fb9643` | Stationary-map live-vehicle TTL refresh (the 30 s tick runs the real load path) with layer-off/in-flight stale-answer protection; reliably paired Oběhy↔Transitous map-stop boards using exact identity or tight Czech-normalized name/distance/mode matching plus `/journeys/enrich` MOTIS→`jdf:trip` dedupe. **50 suites / 448 JVM tests.** |
+| **MHD follow-up** | `b771e10`, `6fb9643` | Stationary-map live-vehicle TTL refresh (the 30 s tick runs the real load path) with layer-off/in-flight stale-answer protection; reliably paired Oběhy↔Transitous map-stop boards using exact identity or tight Czech-normalized name/distance/mode matching plus `/journeys/enrich` MOTIS→`jdf:trip` dedupe. **Historical checkpoint: 50 suites / 448 JVM tests; final Stage G/H count: 509.** |
 | **Device-only Fast IPA** | `6d053ea`, this Stage B commit | `.github/ios/shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` into a single-slice `KiteShared.xcframework`; Fast IPA verifies the `ios-arm64` slice, checks the widget `.appex`, and records the device-only build in `DEVICE-TEST-BUILD.txt`. |
 
 ## Final local verification
 
 | Check | Result |
 |---|---|
-| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **50 suites, 448 tests, 0 failures, 0 errors, 0 skipped** |
+| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **50 suites, 509 tests, 0 failures, 0 errors, 0 skipped** |
+| Dense unchanged-overlay proof (core JVM) | **2,000 lines × 200 frames → 0 mutations, 566 ms** |
 | `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64` | **BUILD SUCCESSFUL** |
 | `swiftc -parse App/Sources/AppleMapHost.swift App/Sources/AppleDirectionsHost.swift App/Sources/KiteApp.swift` | **swift parse OK** (syntax only) |
 | `bash -n .github/ios/shared-app.sh` | **OK** (Git Bash 5.3.15) |
@@ -93,7 +122,8 @@ Stage G live pipeline fixes:
 
 **Verified locally on this Windows host:**
 
-- 50 suites / 448 core tests, zero failures.
+- 50 suites / 509 core tests, zero failures.
+- Dense unchanged-overlay proof: 2,000 lines × 200 frames → 0 mutations, 566 ms.
 - Shared Kotlin iOS simulator compilation.
 - Swift syntax parse.
 - `bash -n .github/ios/shared-app.sh`, YAML parse of `.github/workflows/fast-ipa.yml`, and `git diff --check`.
@@ -110,8 +140,12 @@ Stage G live pipeline fixes:
 - Photo 1/2/7 visual checks (rail saltire, transit spiderweb, dual GPS banners).
 - Progressive sheet drags (Stage D), large text, rotation, safe areas.
 - Light/dark Settings screenshots for main, Map and Public transport subpages (Stage F).
-- Live Oběhy vehicle pins, stale/empty/error states and tap detail on Apple MapKit (Stage G).
+- Live Oběhy vehicle pins, stale/empty/error states and tap detail on Apple MapKit (Stage G historical fix).
 - Apple `MKDirections` step geometry, Czech left/roundabout instructions and dense-MHD `enforceOverlayOrder` performance.
+- Directional STOP signs, pedestrian/level crossings and bidirectional speed-limit previews on both renderers (Stage E).
+- Manual alternative-routes panel, overlays, stale-answer gating and atomic adoption (Stage F).
+- Photo 6 preview/arrival wrapping, bottom-cluster clearances, English-on-Czech-system and explicit Czech choice (Stage G).
+- Physical iPhone 14 render-frame/dropped-frame capture and live request counts for Layers, mode taps and dense viewports.
 - Final Fast IPA install and `DEVICE-TEST-BUILD.txt` SHA check.
 
 ## Fast IPA workflow
