@@ -1073,7 +1073,9 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
 
     // A closer provider straight-through intersection owns the banner while it is ahead. The next
     // spoken turn stays visible in "Then"; once the lane point is passed this disappears by itself.
-    val laneAhead = if (!preview && isDriving) nav.laneAhead else null
+    // Only a strip that genuinely distinguishes a recommendation creates the straight-lane card.
+    val laneAhead = if (!preview && isDriving) nav.laneAhead
+        ?.takeIf { LaneGuidance.advice(it.lanes) != null } else null
     if (laneAhead != null) {
         StraightLaneBanner(model, nav, laneAhead, previewIndex, swipeThreshold)
         return
@@ -1113,8 +1115,10 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
         return
     }
 
-    // Driving lane guidance only — never shown in walking mode (R09 / spec 3.4).
-    val lanes = if (isDriving && m != null && distance != null && distance < 1_500) LaneGuide.lanes(m, leftTraffic) else null
+    // Driving lane guidance only — never shown in walking mode (R09 / spec 3.4). Provider lanes
+    // that do not distinguish a recommendation produce no strip and no "Use lane" copy.
+    val lanes = if (isDriving && m != null && distance != null && distance < 1_500) LaneGuide.lanes(m) else null
+    val laneAdvice = lanes?.first?.let { LaneGuidance.advice(it) }
 
     Column(
         Modifier
@@ -1194,7 +1198,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
 
         // Driving-only lane bar matching R03/R08. A hint without actual lane data leaves the
         // ordinary instruction and traffic-light row; no empty lane strip is drawn.
-        if (lanes != null && m != null && lanes.first.isNotEmpty()) {
+        if (lanes != null && m != null && laneAdvice != null) {
             Row(
                 Modifier
                     .align(Alignment.CenterHorizontally)
@@ -1206,6 +1210,10 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 LaneStrip(lanes.first, m.type, m.roundabout?.let { it.exits.getOrNull(it.taken) })
+                NavText.useLaneAdvice(laneAdvice)?.let {
+                    Text(it, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
 
@@ -1239,10 +1247,16 @@ private fun StraightLaneBanner(
 ) {
     val dark = LocalDark.current
     val then = ahead.thenManeuver
+    val adviceText = NavText.useLaneAdvice(LaneGuidance.advice(ahead.lanes))
     Column(
         Modifier.fillMaxWidth()
             .maneuverSwipe(model, nav, previewIndex, swipeThreshold)
-            .semantics { contentDescription = "In ${Fmt.distance(ahead.distanceMeters)}, ${NavText.continueStraight}" },
+            .semantics {
+                contentDescription = buildString {
+                    append("In ${Fmt.distance(ahead.distanceMeters)}, ${NavText.continueStraight}")
+                    adviceText?.let { append(", $it") }
+                }
+            },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
@@ -1279,6 +1293,10 @@ private fun StraightLaneBanner(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 LaneStrip(ahead.lanes, ManeuverType.STRAIGHT, null)
+                adviceText?.let {
+                    Text(it, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
         if (then != null) {
@@ -2276,9 +2294,17 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
     }
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         val anyActive = lanes.any { it.active }
-        lanes.take(6).forEach { lane ->
+        // Every provider lane is drawn in its physical left-to-right order: trimming the strip
+        // would make a right-lane recommendation point at a lane that is not on screen.
+        val laneW = when {
+            lanes.size <= 6 -> 44.dp
+            lanes.size <= 8 -> 36.dp
+            else -> 30.dp
+        }
+        val laneH = if (lanes.size <= 6) 38.dp else 32.dp
+        lanes.forEach { lane ->
             if (lane.indications.isEmpty()) {
-                Box(Modifier.size(44.dp, 38.dp).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.08f)))
+                Box(Modifier.size(laneW, laneH).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.08f)))
                 return@forEach
             }
             val usable = lane.valid || lane.active
@@ -2286,7 +2312,7 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
             val recommended = lane.active || (!anyActive && lane.valid)
             Box(
                 Modifier
-                    .size(44.dp, 38.dp)
+                    .size(laneW, laneH)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
                         when {

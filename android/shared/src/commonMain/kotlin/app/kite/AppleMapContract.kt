@@ -769,12 +769,15 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     }
 
     // 8. Typed road/rail signals from one shared set: route signals plus the viewport store.
-    // Both renderers call Signals.selection with the same inputs, so the same context shows the
-    // same points. The viewport filter runs inside selection before the cap.
+    // Both renderers call Signals.guidance with the same inputs, so the same active context shows
+    // the same points and every non-guidance surface stays empty. The viewport filter runs inside
+    // selection before the cap.
     val signalBounds = viewport?.let {
         SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
     }
-    val signalSelection = Signals.selection(
+    val signalSelection = Signals.guidance(
+        // A route editor opened over a running drive is still a planning surface: no overlay.
+        active = Signals.guidanceActive(nav?.signalsActive == true, dir != null),
         route = nav?.routeSignals.orEmpty(),
         viewport = model.kiteMap?.knownSignals().orEmpty(),
         bounds = signalBounds,
@@ -793,7 +796,12 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     val shownSignals = if (model.searchActive) emptyList() else Signals.forMode(
         Signals.withoutNavigationOverlap(signalSelection.signals, puck, nextTurn),
         nav?.route?.mode,
-    ).filter { s -> occupied.none { LatLng(it.lat, it.lng).distanceTo(s.location) < 16.0 } }
+    ).filter { s ->
+        // A camera/Waze/preview pin may share a junction with the light or STOP that controls it;
+        // the guidance object must not disappear behind an unrelated annotation.
+        s.kind == RoadSignalKind.TRAFFIC_SIGNALS || s.kind == RoadSignalKind.STOP_SIGN ||
+            occupied.none { LatLng(it.lat, it.lng).distanceTo(s.location) < 16.0 }
+    }
     signalsRevision = Signals.revision(shownSignals)
     shownSignals.forEach { s ->
         signalItems += MapSignalItem(

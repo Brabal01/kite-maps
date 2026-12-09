@@ -86,10 +86,9 @@ class KiteMap(private val model: AppModel) {
     private var cameraRequest = 0
     /** Bumped whenever the shared camera store changes, so the Apple snapshot redraws. */
     var cameraVersion by mutableIntStateOf(0); private set
-    /** Viewport signals and the same one-in-flight route fetch as cameras; route signals live in Navigator. */
+    /** Legacy viewport store kept empty: signals are active-guidance route evidence in Navigator. */
     private val viewportSignals = SignalViewportStore()
-    private val signalCells = mutableSetOf<String>()
-    /** Bumped when the viewport signal store changes; read by both renderer snapshot flows. */
+    /** Read by both renderer snapshot flows when guidance signal evidence changes. */
     var signalVersion by mutableIntStateOf(0); private set
     /** Bumped whenever viewport Waze alerts change, so the Apple snapshot redraws. */
     var wazeVersion by mutableIntStateOf(0); private set
@@ -1040,7 +1039,9 @@ class KiteMap(private val model: AppModel) {
         val m = map
         val zoom = m?.cameraPosition?.zoom ?: 0.0
         val bounds = m?.visibleBounds?.let { SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest) }
-        val selection = Signals.selection(
+        val selection = Signals.guidance(
+            // A route editor opened over a running drive is still a planning surface: no overlay.
+            active = Signals.guidanceActive(model.nav?.signalsActive == true, model.directions != null),
             route = model.nav?.routeSignals.orEmpty(),
             viewport = viewportSignals.all(),
             bounds = bounds,
@@ -1710,46 +1711,27 @@ class KiteMap(private val model: AppModel) {
     }
 
     /**
-     * Cameras and mapped signals for what is on screen, a few 0.1° cells at a time, each cell once.
-     * One in-flight request is shared by MapLibre and Apple; signals start at their display zoom, so
-     * a zoomed-out camera view never pays for city-wide signal data.
+     * Cameras for what is on screen, a few 0.1° cells at a time, each cell once. One in-flight
+     * request is shared by MapLibre and Apple. Signal objects are not fetched here at all: only
+     * Navigator's exact-route evidence may draw them, so browse/search/route preview stays empty.
      */
     fun loadCameras(m: MapHandle) {
         val s = model.settings
         val zoom = m.cameraPosition.zoom
         val wantCameras = s.speedCameras || s.plateCameras
-        val wantSignals = zoom >= Signals.MIN_ZOOM
-        if ((!wantCameras && !wantSignals) || zoom < 12 || cameraFetch != null || now() < cameraRetryAt) return
+        if (!wantCameras || zoom < 12 || cameraFetch != null || now() < cameraRetryAt) return
 
-        val cameraMissing = if (wantCameras) cells(m, cameraCells) else null
-        val signalMissing = if (wantSignals) cells(m, signalCells) else null
-        val missing = ((cameraMissing ?: emptyList()) + (signalMissing ?: emptyList())).distinct()
-        if (missing.isEmpty()) return
+        val missing = cells(m, cameraCells) ?: return
 
         val ys = missing.map { it.first }; val xs = missing.map { it.second }; val cell = 0.1
         val south = ys.min() * cell; val west = xs.min() * cell
         val north = (ys.max() + 1) * cell; val east = (xs.max() + 1) * cell
         val request = ++cameraRequest
-        val cellsToSeed = signalMissing.orEmpty()
         cameraFetch = scope.launch {
-            // Show remembered signals for every new cell before the network answers and before
-            // this request can reconcile/remove anything. The same global OSM set serves
-            // Olomouc, Brno, Vienna or anywhere else; no city-specific source.
-            if (wantSignals && cellsToSeed.isNotEmpty()) {
-                val cached = withContext(Dispatchers.Default) {
-                    cellsToSeed.flatMap { (y, x) ->
-                        RoadCache.shared.signalsIn(y * cell, x * cell, (y + 1) * cell, (x + 1) * cell)
-                    }
-                }
-                if (request == cameraRequest && cached.isNotEmpty() && viewportSignals.merge(cached)) {
-                    signalVersion++
-                    render()
-                }
-            }
             val found = runCatching {
                 Overpass.roadside(
                     south, west, north, east,
-                    speed = wantCameras, plate = wantCameras, signals = wantSignals,
+                    speed = wantCameras, plate = wantCameras, signals = false,
                 )
             }.getOrNull()
             // A late answer for an older request must not touch the store the new one owns.
@@ -1761,27 +1743,8 @@ class KiteMap(private val model: AppModel) {
                 if (map != null || model.map === m) loadCameras(m)
                 return@launch
             }
-            missing.forEach {
-                if (wantCameras) cameraCells.add("${it.first},${it.second}")
-                if (wantSignals) signalCells.add("${it.first},${it.second}")
-            }
+            missing.forEach { cameraCells.add("${it.first},${it.second}") }
             found.cameras.forEach { cameras[it.id] = it }
-            if (wantSignals) {
-                val typed = found.signals.map(Signals::fromNode)
-                var changed = false
-                // The request covers the bounding box of several missing cells, but only the
-                // cells actually asked for are authoritative. Reconcile them one by one so a
-                // hole inside that rectangle cannot erase another cell's signals.
-                for ((y, x) in missing) {
-                    val s = y * cell; val w = x * cell
-                    val n = s + cell; val e = w + cell
-                    val inCell = typed.filter { it.location.lat in s..n && it.location.lng in w..e }
-                    if (viewportSignals.reconcile(SignalBounds(n, e, s, w), inCell)) changed = true
-                    RoadCache.shared.forgetSignals(s, w, n, e, inCell.mapTo(HashSet()) { it.osmNodeId })
-                }
-                RoadCache.shared.add(emptyList(), emptyList(), found.signals)
-                if (changed) signalVersion++
-            }
             cameraVersion++
             render()
             if (map != null || model.map === m) loadCameras(m)

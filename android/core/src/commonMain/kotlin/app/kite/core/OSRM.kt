@@ -300,8 +300,10 @@ object OSRM {
             if (dropped && m.silent) { out.add(m); continue }
             if (dropped && m.lanes.isEmpty()) {
                 val left = m.type in leftSide
-                val exit = Lane(listOf(if (left) "slight left" else "slight right"), true)
-                val main = Lane(listOf("straight"), false)
+                // Geometry can say which side the exit leaves on, but it is not provider lane data:
+                // keep it for internal merge handling, never for a "use this lane" recommendation.
+                val exit = Lane(listOf(if (left) "slight left" else "slight right"), true, synthetic = true)
+                val main = Lane(listOf("straight"), false, synthetic = true)
                 m.lanes = if (left) listOf(exit, main) else listOf(main, exit)
                 m.lanesAt = m.alongMeters
             }

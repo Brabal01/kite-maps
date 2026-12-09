@@ -54,30 +54,10 @@ private class Line(val line: List<LatLng>) {
     }
 }
 
-/** The banner's lane logic (LaneGuide in the app), mirrored so the probe sees the same lanes. */
+/** The same provider-only lane logic the active banner uses, so the probe cannot invent advice. */
 private object LaneWords {
-    fun lanes(m: Maneuver): Pair<List<Lane>, String>? {
-        if (m.lanes.size > 1) return named(m.lanes)
-        val hint = m.laneHint
-        if (hint != null && !hint.contains("any lane", ignoreCase = true) && m.type != ManeuverType.ROUNDABOUT) return emptyList<Lane>() to hint
-        if (m.type != ManeuverType.ROUNDABOUT || m.leavesRoundabout) return null
-        val lanes = m.roundabout?.ruleLanes(Geo.drivesOnLeft(m.location), m.laneHint) ?: return null
-        return named(lanes)
-    }
-    fun named(lanes: List<Lane>): Pair<List<Lane>, String>? {
-        val valid = lanes.indices.filter { lanes[it].valid }
-        val first = valid.firstOrNull() ?: return null
-        val last = valid.last()
-        if (valid.size >= lanes.size) return null
-        val n = lanes.size; val count = valid.size
-        val many = if (count > 1) "$count lanes" else "lane"
-        return lanes to when {
-            first == 0 -> "Left $many"
-            last == n - 1 -> "Right $many"
-            count == 1 && n > 3 -> "Lane ${first + 1} from left"
-            else -> if (count > 1) "Middle lanes" else "Middle lane"
-        }
-    }
+    fun lanes(m: Maneuver): Pair<List<Lane>, String>? = LaneGuide.lanes(m)
+    fun named(lanes: List<Lane>): Pair<List<Lane>, String>? = LaneGuide.named(lanes)
 }
 
 private fun row(m: Maneuver): String {

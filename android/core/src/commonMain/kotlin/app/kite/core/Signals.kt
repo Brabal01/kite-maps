@@ -109,7 +109,7 @@ data class SignalDiff(
  * for the same route, viewport and zoom.
  */
 object Signals {
-    /** Symbols appear from this zoom in both renderers. Fetching is gated by the same value. */
+    /** Guidance symbols appear from this zoom in both renderers. */
     const val MIN_ZOOM = 14.0
     const val MAX_MARKERS = 120
     const val ROUTE_JUNCTION_METERS = 60.0
@@ -131,8 +131,29 @@ object Signals {
         else -> true
     }
 
-    fun forMode(signals: List<RoadSignal>, mode: TravelMode?): List<RoadSignal> =
-        signals.filter { allowedForMode(it.kind, mode) }
+    fun forMode(signals: List<RoadSignal>, mode: TravelMode?): List<RoadSignal> {
+        // A railway mast is supplemental context only when an actual crossing relevant to this
+        // mode is present on the same route stretch. An unrelated train-facing signal beside a
+        // parallel track, or a pedestrian rail crossing during a drive, never summons one.
+        val crossings = signals.filter {
+            (it.kind == RoadSignalKind.LEVEL_CROSSING || it.kind == RoadSignalKind.RAILWAY_CROSSING) &&
+                allowedForMode(it.kind, mode)
+        }
+        return signals.filter { s ->
+            if (s.kind == RoadSignalKind.RAILWAY_SIGNAL) {
+                crossings.any { c -> sameCrossingArea(s, c) }
+            } else {
+                allowedForMode(s.kind, mode)
+            }
+        }
+    }
+
+    private fun sameCrossingArea(a: RoadSignal, b: RoadSignal): Boolean {
+        val alongA = a.alongMeters
+        val alongB = b.alongMeters
+        if (alongA != null && alongB != null && abs(alongA - alongB) <= 100.0) return true
+        return a.location.distanceTo(b.location) <= 100.0
+    }
 
     /**
      * A controlled density by zoom: a city-wide view shows fewer context symbols than a junction
@@ -219,6 +240,28 @@ object Signals {
     ): List<RoadSignal> = selection(route, viewport, bounds, zoom, center, traveledMeters, limit).signals
 
     /**
+     * Signal symbols are active-guidance-only. Browse, search, route editor and preview must not
+     * warm their own signal layer from viewport objects; only a running Navigator route may show
+     * route-validated objects.
+     */
+    /** One shared gate for both renderers: a route editor/preview always wins over a live route. */
+    fun guidanceActive(navigatorActive: Boolean, routeEditor: Boolean): Boolean =
+        navigatorActive && !routeEditor
+
+    fun guidance(
+        active: Boolean,
+        route: List<RoadSignal>,
+        viewport: List<RoadSignal>,
+        bounds: SignalBounds?,
+        zoom: Double,
+        center: LatLng? = null,
+        traveledMeters: Double? = null,
+        limit: Int = MAX_MARKERS,
+    ): SignalSelection =
+        if (!active) SignalSelection(emptyList(), 0, 0, 0, 0L)
+        else selection(route, viewport, bounds, zoom, center, traveledMeters, limit)
+
+    /**
      * The puck and the next maneuver win over a mapped signal. Both renderers apply this same
      * filter, so a signal that would sit on the navigation point is hidden in both.
      */
@@ -230,7 +273,12 @@ object Signals {
         turnMeters: Double = 20.0,
     ): List<RoadSignal> = signals.filter { s ->
         (puck == null || s.location.distanceTo(puck) >= puckMeters) &&
-            (nextTurn == null || s.location.distanceTo(nextTurn) >= turnMeters)
+            (
+                nextTurn == null ||
+                    s.kind == RoadSignalKind.TRAFFIC_SIGNALS ||
+                    s.kind == RoadSignalKind.STOP_SIGN ||
+                    s.location.distanceTo(nextTurn) >= turnMeters
+                )
     }
 
     fun diff(before: List<RoadSignal>, after: List<RoadSignal>): SignalDiff {

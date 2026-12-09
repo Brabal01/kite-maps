@@ -92,6 +92,8 @@ data class Lane(
     val valid: Boolean,
     /** Valhalla's "active": the best lane for the maneuver. OSRM has no such field, so it stays false. */
     val active: Boolean = false,
+    /** Drawn from route/merge geometry rather than provider lane data; never used for lane advice. */
+    val synthetic: Boolean = false,
 )
 
 data class Maneuver(

@@ -853,6 +853,7 @@ class AppModel {
         if (directions?.transit == true) detent = SheetDetent.PEEK
         cancelRouteFrameIntent()
         edit { it.copy(transit = false, mode = m, selected = 0) }
+        directions?.route?.let { RouteSignalPrefetch.warm(scope, it) }
         plannerFitAllowed = true
         frameRoute()
     }
@@ -903,6 +904,7 @@ class AppModel {
     fun selectRoute(i: Int) {
         cancelRouteFrameIntent()
         edit { it.copy(selected = i) }
+        directions?.route?.let { RouteSignalPrefetch.warm(scope, it) }
         plannerFitAllowed = true
         frameRoute()
     }
@@ -1080,6 +1082,7 @@ class AppModel {
             if (directions?.mode != TravelMode.DRIVE) return@launch
             edit { it.copy(beforeAvoid = it.beforeAvoid ?: it.routes[TravelMode.DRIVE], avoid = points, avoidNames = it.avoidNames + name,
                 routes = it.routes + (TravelMode.DRIVE to listOf(found)), selected = 0) }
+            directions?.route?.let { RouteSignalPrefetch.warm(scope, it) }
             plannerFitAllowed = true
             frameRoute()
         }
@@ -1089,6 +1092,7 @@ class AppModel {
     fun undoAvoid() {
         val before = directions?.beforeAvoid ?: return
         edit { it.copy(routes = it.routes + (TravelMode.DRIVE to before), avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null, selected = 0) }
+        directions?.route?.let { RouteSignalPrefetch.warm(scope, it) }
         plannerFitAllowed = true
         frameRoute()
     }
@@ -1181,6 +1185,9 @@ class AppModel {
                     it.copy(loading = it.loading - m, routes = it.routes + (m to r.routes.sortedBy { x -> x.durationSeconds }), errors = e)
                 }
                 if (m == directions?.mode) {
+                    // Warm exact-route signals while the route is only being previewed; they stay
+                    // hidden here but Start can publish them without a cold overlay.
+                    directions?.route?.let { RouteSignalPrefetch.warm(scope, it) }
                     frameRoute()
                     if (autoStart && r.routes.isNotEmpty()) {
                         autoStart = false
@@ -1825,6 +1832,7 @@ class AppModel {
                 mapTick++
                 return@launch
             }
+            RouteSignalPrefetch.warm(scope, route)
             startTransitNavigator(state, phase, route, quiet = false)
         }
     }

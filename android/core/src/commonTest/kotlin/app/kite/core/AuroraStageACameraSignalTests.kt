@@ -154,6 +154,68 @@ class AuroraStageACameraSignalTests {
     }
 
     @Test
+    fun aSameDirectionLightOffsetFromTheLaneCentrelineStillNeedsItsOwnRoadTopology() {
+        val line = listOf(ll(49.5900, 17.2400), ll(49.5900, 17.2500))
+        val ourWay = listOf(ll(49.5900, 17.2390), ll(49.5900, 17.2510))
+        val sideWay = listOf(ll(49.5890, 17.2450), ll(49.5910, 17.2450))
+        val parallelWay = listOf(ll(49.5902, 17.2390), ll(49.5902, 17.2510))
+        // ~22 m north of the route centreline: a stop line mapped at the kerb, not a side road.
+        val wide = ll(49.59020, 17.2450)
+        val near = ll(49.59010, 17.2450)
+        val bearing = mapOf(1L to listOf(90.0), 2L to listOf(90.0), 3L to listOf(90.0), 4L to listOf(90.0))
+        assertEquals(
+            listOf("osm:node:1"),
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(1, wide, directionTag = "forward")),
+                line, bearing, mapOf(1L to listOf(ourWay)),
+            ).map { it.id },
+            "the wider band is allowed only when the signal's own parent way runs along this route",
+        )
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(2, wide, directionTag = "forward")),
+                line, bearing,
+            ).isEmpty(),
+            "without topology the strict 16 m corridor remains",
+        )
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(3, wide, directionTag = "forward")),
+                line, bearing, mapOf(3L to listOf(sideWay)),
+            ).isEmpty(),
+            "a parent side street cannot buy the wider band",
+        )
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(4, wide, directionTag = "backward")),
+                line, bearing, mapOf(4L to listOf(ourWay)),
+            ).isEmpty(),
+            "an opposite-approach light stays out even with the right parent way",
+        )
+        assertEquals(
+            listOf("osm:node:5"),
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(5, near)), line,
+            ).map { it.id },
+            "an undirected light inside the strict corridor is still accepted",
+        )
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(6, ll(49.59025, 17.2450))),
+                line, bearing, mapOf(6L to listOf(ourWay)),
+            ).isEmpty(),
+            "the wider band ends before 24 m",
+        )
+        assertTrue(
+            Overpass.signalsOnRoute(
+                listOf(Overpass.SignalNode(7, wide)),
+                line, emptyMap(), mapOf(7L to listOf(parallelWay)),
+            ).isEmpty(),
+            "a parallel carriageway at the same offset is not our road",
+        )
+    }
+
+    @Test
     fun stopSignsRequirePositiveDirectionEvidenceAndHonourAnExplicitAllWayStop() {
         val line = listOf(ll(49.5900, 17.2400), ll(49.5900, 17.2500))
         val nodes = listOf(

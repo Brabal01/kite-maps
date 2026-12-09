@@ -37,24 +37,29 @@ class AuroraStageDRailwaySheetTests {
     }
 
     @Test
-    fun browseAndPlanningHideBothCrossingKindsButKeepTrafficLightsAndRailSignals() {
+    fun browsePlanningAndPreviewShowNoSignalOverlayUntilGuidanceStarts() {
         val all = listOf(
             signal(1, RoadSignalKind.TRAFFIC_SIGNALS, onRoute),
-            signal(2, RoadSignalKind.LEVEL_CROSSING, onRoute),
-            signal(3, RoadSignalKind.RAILWAY_CROSSING, onRoute),
-            signal(4, RoadSignalKind.RAILWAY_SIGNAL, onRoute),
+            signal(2, RoadSignalKind.STOP_SIGN, onRoute),
+            signal(3, RoadSignalKind.LEVEL_CROSSING, onRoute),
+            signal(4, RoadSignalKind.PEDESTRIAN_CROSSING, onRoute),
+            signal(5, RoadSignalKind.RAILWAY_CROSSING, onRoute),
+            signal(6, RoadSignalKind.RAILWAY_SIGNAL, onRoute),
         )
+        // Mode policy alone keeps only a driving road light outside a route; the renderer gate
+        // is stricter: browse, search, route editor and preview show no signal symbols at all.
         assertEquals(
-            listOf(RoadSignalKind.TRAFFIC_SIGNALS, RoadSignalKind.RAILWAY_SIGNAL),
+            listOf(RoadSignalKind.TRAFFIC_SIGNALS, RoadSignalKind.STOP_SIGN),
             Signals.forMode(all, null).map { it.kind },
         )
-        // The same API covers route preview: a crossing in a planned line still waits for Start.
         val preview = Signals.selection(all, emptyList(), null, 16.0)
-        assertEquals(4, preview.signals.size)
-        assertEquals(
-            listOf(RoadSignalKind.TRAFFIC_SIGNALS, RoadSignalKind.RAILWAY_SIGNAL),
-            Signals.forMode(preview.signals, null).map { it.kind },
-        )
+        assertEquals(6, preview.signals.size, "the generic selection API still describes the planned line")
+        val apple = Signals.guidance(false, preview.signals, emptyList(), null, 16.0)
+        val maplibre = Signals.guidance(false, preview.signals, emptyList(), null, 16.0)
+        assertTrue(apple.signals.isEmpty())
+        assertTrue(maplibre.signals.isEmpty())
+        assertEquals(0, apple.total)
+        assertEquals(0L, apple.revision)
     }
 
     @Test
@@ -91,6 +96,58 @@ class AuroraStageDRailwaySheetTests {
         assertTrue(RoadSignalKind.PEDESTRIAN_CROSSING !in driving)
         assertTrue(RoadSignalKind.STOP_SIGN in driving)
         assertTrue(RoadSignalKind.LEVEL_CROSSING in driving)
+    }
+
+    @Test
+    fun railwaySignalIsSupplementalOnlyAtACrossingRelevantToTheMode() {
+        val level = signal(1, RoadSignalKind.LEVEL_CROSSING, onRoute)
+        val pedestrianRail = signal(2, RoadSignalKind.RAILWAY_CROSSING, onRoute)
+        val mast = signal(3, RoadSignalKind.RAILWAY_SIGNAL, onRoute)
+        // A drive shows the level crossing and its mast, never a pedestrian rail crossing or a
+        // bare train-facing mast beside a parallel track.
+        assertEquals(
+            listOf(RoadSignalKind.LEVEL_CROSSING, RoadSignalKind.RAILWAY_SIGNAL),
+            Signals.forMode(listOf(level, mast), TravelMode.DRIVE).map { it.kind },
+        )
+        assertTrue(
+            Signals.forMode(listOf(pedestrianRail, mast), TravelMode.DRIVE).isEmpty(),
+            "a pedestrian rail crossing is not driving context, so it must not summon its mast",
+        )
+        // Walking keeps both crossing kinds and the mast that belongs to each.
+        assertEquals(
+            listOf(RoadSignalKind.LEVEL_CROSSING, RoadSignalKind.RAILWAY_CROSSING, RoadSignalKind.RAILWAY_SIGNAL),
+            Signals.forMode(listOf(level, pedestrianRail, mast), TravelMode.WALK).map { it.kind },
+        )
+        // Browse/planning has no active crossing, so it has no supplemental railway mast either.
+        assertTrue(Signals.forMode(listOf(mast), null).isEmpty())
+    }
+
+    @Test
+    fun guidedWalkUsesOnlyAheadRouteCrossingsAndIgnoresViewportCopies() {
+        val passed = signal(10, RoadSignalKind.PEDESTRIAN_CROSSING, onRoute, along = 100.0)
+        val aheadLevel = signal(11, RoadSignalKind.LEVEL_CROSSING, onRoute, along = 600.0)
+        val aheadRail = signal(12, RoadSignalKind.RAILWAY_CROSSING, onRoute, along = 700.0)
+        val aheadMast = signal(13, RoadSignalKind.RAILWAY_SIGNAL, onRoute, along = 710.0)
+        val viewportCopy = signal(99, RoadSignalKind.PEDESTRIAN_CROSSING, onRoute)
+        val bounds = SignalBounds(49.600, 17.260, 49.580, 17.240)
+        val active = Signals.guidance(
+            active = true,
+            route = listOf(passed, aheadLevel, aheadRail, aheadMast),
+            viewport = listOf(viewportCopy),
+            bounds = bounds,
+            zoom = 16.0,
+            traveledMeters = 300.0,
+        )
+        assertEquals(
+            listOf("osm:node:11", "osm:node:12", "osm:node:13"),
+            active.signals.map { it.id },
+            "a passed crossing and an unwrapped viewport copy never return in guided walking",
+        )
+        assertEquals(
+            listOf(RoadSignalKind.LEVEL_CROSSING, RoadSignalKind.RAILWAY_CROSSING, RoadSignalKind.RAILWAY_SIGNAL),
+            Signals.forMode(active.signals, TravelMode.WALK).map { it.kind },
+        )
+        assertTrue(Signals.guidance(false, active.signals, listOf(viewportCopy), bounds, 16.0).signals.isEmpty())
     }
 
     @Test

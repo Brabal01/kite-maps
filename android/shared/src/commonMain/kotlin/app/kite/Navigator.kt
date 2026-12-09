@@ -149,6 +149,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var averageCheck by mutableStateOf<AverageCheck?>(null); private set
     /** Traffic lights on the route, one per junction, drawn on the map like Waze. */
     var routeSignals by mutableStateOf<List<RoadSignal>>(emptyList()); private set
+    /** A quiet transit ride keeps the tunnel estimator but shows no road-object guidance. */
+    val signalsActive: Boolean get() = !quiet
     /** Stops still ahead, in trip order; each is dropped once reached. */
     var stops by mutableStateOf(stops0); private set
     /** Drivers' reports from Waze's app servers, asked every 90 seconds. */
@@ -673,6 +675,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         camerasTick++
         val line = route.polyline
         val id = route.id
+        // A quiet transit ride is not road guidance: no lights, STOP signs, crossings or cameras.
+        if (quiet) return
         if (route.mode != TravelMode.DRIVE) {
             loadWalkingCrossings(line, id)
             return
@@ -719,18 +723,30 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             if (known.second.isNotEmpty() && !matchedLimits) setLimits(known.second)
             routeCameras = onOurSide(known.first)
             zones = CameraAlerts.averageZones(known.first)
-            // The cache has no parent-way topology. Traffic lights may be shown immediately,
-            // but crossings wait for the route answer that checked their own road, branch and
-            // direction instead of being guessed from proximity alone.
-            routeSignals = known.third.filter {
-                it.kind != RoadSignalKind.LEVEL_CROSSING &&
-                    it.kind != RoadSignalKind.RAILWAY_CROSSING &&
-                    it.kind != RoadSignalKind.PEDESTRIAN_CROSSING &&
-                    it.kind != RoadSignalKind.STOP_SIGN
-            }
+            // The viewport cache has no parent-way topology or direction. Showing its traffic
+            // lights here could leak an opposite/side-street approach into active guidance; the
+            // exact route signal query below owns this set instead.
             camerasTick++
         }
         scope.launch { useKnown() }
+        // Signals/STOP/crossings must not wait for the Valhalla speed-limit matcher. Reuse the
+        // exact-route evidence warmed by the route preview (or join its in-flight request); only
+        // with no such evidence start the bounded signals-only route query. The full route answer
+        // below then refreshes the same set. A replaced route id invalidates the prefetch.
+        val prefetched = RouteSignalPrefetch.take(id)
+        if (prefetched != null) {
+            routeSignals = prefetched
+            camerasTick++
+        }
+        scope.launch {
+            val signals = prefetched
+                ?: RouteSignalPrefetch.await(id)
+                ?: Overpass.alongRoute(line, speed = false, plate = false, limits = false)?.signals
+                ?: return@launch
+            if (route.id != id || fullRoadData) return@launch
+            routeSignals = signals
+            camerasTick++
+        }
         val cum = Geo.cumulative(line)
         if (cum.last() > 8000) {
             val start = Geo.slice(line, 0.0, 6000.0, cum)
@@ -767,17 +783,24 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
      * road-light query is run.
      */
     private fun loadWalkingCrossings(line: List<LatLng>, id: String) {
+        fun crossings(signals: List<RoadSignal>) = signals.filter {
+            it.kind == RoadSignalKind.LEVEL_CROSSING ||
+                it.kind == RoadSignalKind.RAILWAY_CROSSING ||
+                it.kind == RoadSignalKind.PEDESTRIAN_CROSSING
+        }
+        val prefetched = RouteSignalPrefetch.take(id)
+        if (prefetched != null) {
+            routeSignals = crossings(prefetched)
+            camerasTick++
+        }
         scope.launch {
-            val found = Overpass.alongRoute(line, speed = false, plate = false, limits = false)?.signals
+            val found = prefetched
+                ?: RouteSignalPrefetch.await(id)
+                ?: Overpass.alongRoute(line, speed = false, plate = false, limits = false)?.signals
+                ?: return@launch
             if (route.id != id) return@launch
-            if (found != null) {
-                routeSignals = found.filter {
-                    it.kind == RoadSignalKind.LEVEL_CROSSING ||
-                        it.kind == RoadSignalKind.RAILWAY_CROSSING ||
-                        it.kind == RoadSignalKind.PEDESTRIAN_CROSSING
-                }
-                camerasTick++
-            }
+            routeSignals = crossings(found)
+            camerasTick++
         }
     }
 
@@ -1066,7 +1089,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             return
         } else if (d <= near && d > nowD + 30 && stage < 2) {
             spokenStage[i] = 2
-            val lane = LaneGuide.lanes(m, Geo.drivesOnLeft(m.location))?.let { g ->
+            val lane = LaneGuide.lanes(m)?.let { g ->
                 if (g.second.startsWith("Lane")) ". Use " + g.second.lowercase().replace("from left", "from the left")
                 else ". Use the ${g.second.lowercase()}"
             } ?: ""
@@ -1492,42 +1515,6 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         if (stopped || !(voiceMode == VoiceMode.ALL || (voiceMode == VoiceMode.ALERTS && alert))) return
         speakingAlert = alert
         Voice.say(text, urgent)
-    }
-}
-
-/** Which lanes to use for a step, and the words for them. */
-object LaneGuide {
-    fun lanes(m: Maneuver, leftTraffic: Boolean): Pair<List<Lane>, String>? {
-        // Routing lanes are bound to the approach that produced them; a strip from another
-        // junction is not used for this one.
-        if (m.usableLanes.size > 1) return named(m.usableLanes)
-        val hint = m.laneHint
-        if (hint != null && !hint.contains("any lane", ignoreCase = true) && m.type != ManeuverType.ROUNDABOUT) {
-            val words = hint.replace("use the ", "", ignoreCase = true)
-            return emptyList<Lane>() to words.capitalizedFirst()
-        }
-        if (m.type != ManeuverType.ROUNDABOUT || m.leavesRoundabout) return null
-        val lanes = m.roundabout?.ruleLanes(leftTraffic, m.laneHint) ?: return null
-        return named(lanes)
-    }
-
-    /** The lanes with words for the good ones, by the edge they touch. */
-    fun named(lanes: List<Lane>): Pair<List<Lane>, String>? {
-        val active = lanes.any { it.active }
-        val valid = lanes.indices.filter { if (active) lanes[it].active else lanes[it].valid }
-        val first = valid.firstOrNull() ?: return null
-        val last = valid.last()
-        // All lanes valid and none marked active: nothing useful to distinguish.
-        if (!active && valid.size >= lanes.size) return null
-        val n = lanes.size; val count = valid.size
-        val many = if (count > 1) "$count lanes" else "lane"
-        val words = when {
-            first == 0 -> "Left $many"
-            last == n - 1 -> "Right $many"
-            count == 1 && n > 3 -> "Lane ${first + 1} from left"
-            else -> if (count > 1) "Middle lanes" else "Middle lane"
-        }
-        return lanes to words
     }
 }
 

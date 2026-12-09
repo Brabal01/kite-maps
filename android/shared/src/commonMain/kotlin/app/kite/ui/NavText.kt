@@ -2,6 +2,8 @@ package app.kite.ui
 
 import app.kite.AppSettings
 import app.kite.core.AppLanguage
+import app.kite.core.LaneAdvice
+import app.kite.core.LaneGuidance
 
 /**
  * The Stage B strings that must exist in Czech and English. The rest of Kite's older UI is still
@@ -25,6 +27,9 @@ object NavText {
     val continueStraight: String get() = pick("Pokračujte rovně", "Continue straight")
     val then: String get() = pick("Poté", "Then")
     fun after(distance: String): String = pick("za $distance", "after $distance")
+
+    /** Localized "Use left/right/middle lane(s)" only when [advice] is genuinely distinguishing. */
+    fun useLaneAdvice(advice: LaneAdvice?): String? = LaneGuidance.useLaneText(advice, czech)
 
     val lastKnownTitle: String get() = pick("Poslední známá poloha", "Last known location")
     fun lastKnownDetail(waiting: Boolean): String {

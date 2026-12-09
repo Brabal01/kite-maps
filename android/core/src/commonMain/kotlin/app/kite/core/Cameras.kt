@@ -359,9 +359,18 @@ object Overpass {
         val cum = Geo.cumulative(line)
         data class Hit(val along: Double, val offset: Double, val node: SignalNode)
         val hits = signals.mapNotNull { s ->
-            val branches = Geo.projectBranches(s.at, line, cum, Signals.ROUTE_OFFSET_METERS)
+            val parents = wayLines[s.id].orEmpty()
+            // A traffic light is often mapped on the stop line several metres from the route's
+            // lane centreline. Allow that wider band only when the signal's own parent way proves
+            // it belongs to this road; without topology the strict corridor remains.
+            val maxOffset = if (s.kind == RoadSignalKind.TRAFFIC_SIGNALS && parents.isNotEmpty()) {
+                24.0
+            } else {
+                Signals.ROUTE_OFFSET_METERS
+            }
+            val branches = Geo.projectBranches(s.at, line, cum, maxOffset)
             val nearest = branches.minByOrNull { it.offset } ?: return@mapNotNull null
-            if (nearest.offset >= Signals.ROUTE_OFFSET_METERS) return@mapNotNull null
+            if (nearest.offset >= maxOffset) return@mapNotNull null
             // What matters is the approach into the stop line, not a bearing averaged across the
             // turn itself: a signal at a sharp corner still belongs to the road coming in.
             val heading = approachHeading(line, nearest.along, cum)
@@ -376,7 +385,6 @@ object Overpass {
                 s.kind == RoadSignalKind.PEDESTRIAN_CROSSING ||
                 s.kind == RoadSignalKind.RAILWAY_CROSSING
             ) {
-                val parents = wayLines[s.id].orEmpty()
                 if (parents.isNotEmpty() && parents.none { roadAlongRoute(it, line, cum, nearest.along, s.at, heading) }) {
                     return@mapNotNull null
                 }

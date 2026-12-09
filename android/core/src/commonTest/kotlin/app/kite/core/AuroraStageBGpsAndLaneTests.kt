@@ -418,4 +418,127 @@ class AuroraStageBGpsAndLaneTests {
         )
         assertNull(LaneGuidance.resolve(turnFirst, 20.0, 2, TravelMode.DRIVE))
     }
+
+    @Test
+    fun providerLaneAdviceNeedsAProviderFlagNotJustACount() {
+        val allValid = listOf(lane("left"), lane("straight"), lane("right"))
+        assertNull(LaneGuidance.advice(allValid),
+            "three valid lanes with no provider recommendation do not mean 'use the middle lane'")
+        assertNull(LaneGuidance.useLaneText(LaneGuidance.advice(allValid), false))
+        assertNull(LaneGuidance.advice(listOf(lane("straight"), lane("right", valid = false), lane("left", valid = false))
+            .map { it.copy(valid = false) }), "no usable lane means no advice")
+
+        val oneUsable = listOf(lane("left"), lane("straight", valid = false), lane("right", valid = false))
+        val left = LaneGuidance.advice(oneUsable)
+        assertNotNull(left)
+        assertEquals(0, left.first)
+        assertEquals(0, left.last)
+        assertEquals(3, left.total)
+        assertEquals(1, left.count)
+        assertEquals("Use left lane", LaneGuidance.useLaneText(left, false))
+        assertEquals("Použijte levý pruh", LaneGuidance.useLaneText(left, true))
+
+        val active = listOf(lane("left"), lane("straight", active = true), lane("right"))
+        val activeAdvice = LaneGuidance.advice(active)
+        assertNotNull(activeAdvice)
+        assertEquals(1, activeAdvice.first)
+        assertEquals(1, activeAdvice.last)
+        assertEquals(1, activeAdvice.count, "provider-active lanes beat merely valid neighbours")
+        assertEquals("Use middle lane", LaneGuidance.useLaneText(activeAdvice, false))
+        assertEquals("Použijte střední pruh", LaneGuidance.useLaneText(activeAdvice, true))
+    }
+
+    @Test
+    fun laneTextIsLocalizedOnlyFromStructuredAdvice() {
+        assertNull(LaneGuidance.useLaneText(null, false))
+        assertNull(LaneGuidance.useLaneText(null, true))
+        assertEquals(
+            "Use 2 left lanes",
+            LaneGuidance.useLaneText(LaneAdvice(first = 0, last = 1, total = 4, count = 2), false),
+        )
+        assertEquals(
+            "Použijte 2 levé pruhy",
+            LaneGuidance.useLaneText(LaneAdvice(first = 0, last = 1, total = 4, count = 2), true),
+        )
+        assertEquals(
+            "Use right lane",
+            LaneGuidance.useLaneText(LaneAdvice(first = 3, last = 3, total = 4, count = 1), false),
+        )
+        assertEquals(
+            "Použijte pravý pruh",
+            LaneGuidance.useLaneText(LaneAdvice(first = 3, last = 3, total = 4, count = 1), true),
+        )
+        assertEquals(
+            "Use lane 2 from left",
+            LaneGuidance.useLaneText(LaneAdvice(first = 1, last = 1, total = 4, count = 1), false),
+        )
+        assertEquals(
+            "Použijte 2. pruh zleva",
+            LaneGuidance.useLaneText(LaneAdvice(first = 1, last = 1, total = 4, count = 1), true),
+        )
+        assertEquals(
+            "Use 2 middle lanes",
+            LaneGuidance.useLaneText(LaneAdvice(first = 1, last = 2, total = 5, count = 2), false),
+        )
+        assertEquals(
+            "Použijte 2 střední pruhy",
+            LaneGuidance.useLaneText(LaneAdvice(first = 1, last = 2, total = 5, count = 2), true),
+        )
+        assertEquals(
+            "Použijte 5 středních pruhů",
+            LaneGuidance.useLaneText(LaneAdvice(first = 1, last = 5, total = 7, count = 5), true),
+        )
+    }
+
+    @Test
+    fun laneStripUsesOnlyTheManeuversOwnProviderLanes() {
+        val provider = listOf(
+            lane("left", valid = false),
+            lane("straight", active = true),
+            lane("right", valid = false),
+        )
+        val approach = step(ManeuverType.STRAIGHT, 120.0, provider)
+        val guide = LaneGuide.lanes(approach)
+        assertNotNull(guide)
+        assertEquals(provider, guide.first, "provider left-to-right order is preserved exactly")
+        assertEquals("Middle lane", guide.second)
+
+        val hintOnly = step(ManeuverType.TURN_LEFT, 120.0).apply { laneHint = "Use the left lane" }
+        assertNull(LaneGuide.lanes(hintOnly), "a textual or Apple-style hint is not structured lane data")
+
+        val synthetic = step(ManeuverType.STRAIGHT, 120.0, listOf(
+            lane("slight right").copy(synthetic = true),
+            lane("straight", valid = false).copy(synthetic = true),
+        ))
+        assertNull(LaneGuide.lanes(synthetic), "merge geometry is not provider lane evidence")
+
+        val roundabout = step(ManeuverType.ROUNDABOUT, 120.0).apply {
+            this.roundabout = RoundaboutShape(
+                exits = listOf(180.0, 270.0), taken = 1, clockwise = false, complete = true, entryLanes = 2,
+            )
+        }
+        assertNotNull(roundabout.roundabout?.ruleLanes(false), "the icon's own synthetic lanes still exist")
+        assertNull(LaneGuide.lanes(roundabout), "but a roundabout icon/count never becomes a lane strip")
+
+        val allValid = step(ManeuverType.STRAIGHT, 120.0, listOf(lane("left"), lane("straight"), lane("right")))
+        assertNull(LaneGuide.lanes(allValid))
+        val copied = step(ManeuverType.TURN_RIGHT, 380.0, provider, lanesAt = 120.0)
+        assertNull(LaneGuide.lanes(copied), "a strip from another approach is not inherited")
+    }
+
+    @Test
+    fun aRealLaneRecommendationClearsOnceItsPointIsPassed() {
+        val provider = listOf(lane("left", valid = false), lane("straight", active = true))
+        val maneuvers = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 120.0, provider),
+            step(ManeuverType.TURN_RIGHT, 600.0),
+        )
+        val ahead = LaneGuidance.resolve(maneuvers, 20.0, 2, TravelMode.DRIVE)
+        assertNotNull(ahead)
+        assertNotNull(LaneGuidance.advice(ahead.lanes))
+        assertEquals("Use right lane", LaneGuidance.useLaneText(LaneGuidance.advice(ahead.lanes), false))
+        assertNull(LaneGuidance.resolve(maneuvers, 125.0, 2, TravelMode.DRIVE),
+            "after the lane point the ordinary instruction owns the banner again")
+    }
 }

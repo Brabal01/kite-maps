@@ -63,6 +63,57 @@ class SignalTests {
     }
 
     @Test
+    fun aRouteEditorOrPreviewWinsOverARunningRouteGate() {
+        assertTrue(Signals.guidanceActive(navigatorActive = true, routeEditor = false))
+        assertTrue(!Signals.guidanceActive(navigatorActive = false, routeEditor = false))
+        assertTrue(!Signals.guidanceActive(navigatorActive = false, routeEditor = true))
+        assertTrue(!Signals.guidanceActive(navigatorActive = true, routeEditor = true),
+            "Photo 3 planning over a live drive still shows no signal overlay")
+    }
+
+    @Test
+    fun signalOverlayIsGuidanceOnlyAndUsesOnlyTheRouteAhead() {
+        val passed = traffic(1, 49.5930, 17.2500, along = 100.0)
+        val ahead = traffic(2, 49.5934, 17.2515, along = 600.0)
+        val stop = RoadSignal(
+            "osm:node:3", RoadSignalKind.STOP_SIGN, ll(49.5936, 17.2520), osmNodeId = 3, alongMeters = 700.0,
+        )
+        val viewportCopy = traffic(99, 49.5935, 17.2518)
+        val route = listOf(passed, ahead, stop)
+        // Both renderers call the same gate. Photo 3 / browse / search / route preview has no
+        // active Navigator, so even a complete route line contributes no symbols.
+        val applePreview = Signals.guidance(false, route, listOf(viewportCopy), bounds(), 16.0)
+        val maplibrePreview = Signals.guidance(false, route, listOf(viewportCopy), bounds(), 16.0)
+        assertTrue(applePreview.signals.isEmpty())
+        assertEquals(applePreview, maplibrePreview)
+        assertEquals(0, applePreview.total)
+        assertEquals(0L, applePreview.revision)
+        // Active guidance uses the route feed only: passed objects and viewport copies are out.
+        val appleActive = Signals.guidance(true, route, listOf(viewportCopy), bounds(), 16.0, traveledMeters = 300.0)
+        val maplibreActive = Signals.guidance(true, route, listOf(viewportCopy), bounds(), 16.0, traveledMeters = 300.0)
+        assertEquals(listOf("osm:node:2", "osm:node:3"), appleActive.signals.map { it.id })
+        assertEquals(appleActive, maplibreActive)
+        assertTrue(appleActive.signals.none { it.id == "osm:node:99" })
+    }
+
+    @Test
+    fun theNextTurnNeverHidesTheLightOrStopSignThatControlsIt() {
+        val nextTurn = ll(49.5930, 17.2510)
+        val light = traffic(1, 49.5930, 17.2510, along = 600.0)
+        val stop = RoadSignal("osm:node:2", RoadSignalKind.STOP_SIGN, nextTurn, osmNodeId = 2, alongMeters = 600.0)
+        val crossing = crossing(3, RoadSignalKind.LEVEL_CROSSING, 49.5930, 17.2510)
+        val shown = Signals.withoutNavigationOverlap(
+            listOf(light, stop, crossing),
+            puck = ll(49.5900, 17.2500),
+            nextTurn = nextTurn,
+        )
+        assertEquals(setOf("osm:node:1", "osm:node:2"), shown.map { it.id }.toSet(),
+            "a traffic light and STOP sign at the stop line are the instruction, not an overlap to cull")
+        assertTrue(Signals.withoutNavigationOverlap(listOf(light), puck = nextTurn, nextTurn = null).isEmpty(),
+            "a symbol under the puck itself still gives way")
+    }
+
+    @Test
     fun viewportFilterRunsBeforeTheLimit() {
         val outside = traffic(1, 49.9000, 17.9000)
         val inside = listOf(traffic(2, 49.5930, 17.2510), traffic(3, 49.5932, 17.2512))

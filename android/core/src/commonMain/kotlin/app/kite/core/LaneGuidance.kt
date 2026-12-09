@@ -9,6 +9,13 @@ import kotlin.math.max
  * lanes are kept in provider left-to-right order. [thenManeuver] is the next spoken instruction, so
  * the banner can show "Continue straight" now and the real turn in its "Then" row.
  */
+data class LaneAdvice(
+    val first: Int,
+    val last: Int,
+    val total: Int,
+    val count: Int,
+)
+
 data class LaneAhead(
     val laneIndex: Int,
     val lanePointMeters: Double,
@@ -82,6 +89,58 @@ object LaneGuidance {
         )
     }
 
+    /**
+     * The provider lanes only when they genuinely distinguish a recommendation. All-valid lanes
+     * with no provider-active lane are not a recommendation and return null; lane count alone can
+     * never manufacture advice.
+     */
+    fun advice(lanes: List<Lane>): LaneAdvice? {
+        if (lanes.isEmpty() || lanes.any { it.synthetic }) return null
+        val active = lanes.any { it.active }
+        val valid = lanes.indices.filter { if (active) lanes[it].active else lanes[it].valid }
+        val first = valid.firstOrNull() ?: return null
+        if (!active && valid.size >= lanes.size) return null
+        return LaneAdvice(first = first, last = valid.last(), total = lanes.size, count = valid.size)
+    }
+
+    /** The short English lane phrase used by the existing voice guidance. */
+    fun adviceEnglish(advice: LaneAdvice): String {
+        val many = if (advice.count > 1) "${advice.count} lanes" else "lane"
+        return when {
+            advice.first == 0 -> "Left $many"
+            advice.last == advice.total - 1 -> "Right $many"
+            advice.count == 1 && advice.total > 3 -> "Lane ${advice.first + 1} from left"
+            else -> if (advice.count > 1) "Middle lanes" else "Middle lane"
+        }
+    }
+
+    /**
+     * Localized "Use left/right/middle lane(s)". The caller supplies only a [LaneAdvice] derived
+     * from provider lanes, so lane counts or a roundabout icon alone can never create this copy.
+     */
+    fun useLaneText(advice: LaneAdvice?, czech: Boolean): String? {
+        if (advice == null) return null
+        fun czechPlural(count: Int, one: String, few: String, many: String): String = when {
+            count == 1 -> "Použijte $one pruh"
+            count in 2..4 -> "Použijte $count $few pruhy"
+            else -> "Použijte $count $many pruhů"
+        }
+        if (advice.first == 0) {
+            return if (czech) czechPlural(advice.count, "levý", "levé", "levých")
+            else if (advice.count == 1) "Use left lane" else "Use ${advice.count} left lanes"
+        }
+        if (advice.last == advice.total - 1) {
+            return if (czech) czechPlural(advice.count, "pravý", "pravé", "pravých")
+            else if (advice.count == 1) "Use right lane" else "Use ${advice.count} right lanes"
+        }
+        if (advice.count == 1 && advice.total > 3) {
+            return if (czech) "Použijte ${advice.first + 1}. pruh zleva"
+            else "Use lane ${advice.first + 1} from left"
+        }
+        return if (czech) czechPlural(advice.count, "střední", "střední", "středních")
+        else if (advice.count == 1) "Use middle lane" else "Use ${advice.count} middle lanes"
+    }
+
     /** The next actual turn after the lane point; another straight is not a "Then" instruction. */
     private fun nextDirectionalTurn(maneuvers: List<Maneuver>, laneIndex: Int): Maneuver? {
         for (j in laneIndex + 1 until maneuvers.size) {
@@ -93,5 +152,23 @@ object LaneGuidance {
             return m
         }
         return null
+    }
+}
+
+/**
+ * Which lanes to use for a step, and the words for them. Only the maneuver's own provider lanes
+ * are used: a textual hint, a roundabout lane count or a renderer's synthesized step cannot
+ * produce a lane recommendation on its own.
+ */
+object LaneGuide {
+    fun lanes(m: Maneuver): Pair<List<Lane>, String>? {
+        if (m.usableLanes.size <= 1) return null
+        return named(m.usableLanes)
+    }
+
+    /** The lanes with the short English phrase for the good ones, by the edge they touch. */
+    fun named(lanes: List<Lane>): Pair<List<Lane>, String>? {
+        val advice = LaneGuidance.advice(lanes) ?: return null
+        return lanes to LaneGuidance.adviceEnglish(advice)
     }
 }
