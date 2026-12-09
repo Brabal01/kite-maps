@@ -324,4 +324,20 @@ class RoutingTests {
         assertTrue(steps.any { it.instruction == "At the roundabout, take the 1st exit onto M27" })
         assertTrue(steps.any { it.instruction == "Exit the roundabout onto M27" })
     }
+
+    @Test fun explicitAlternativeOriginIsTheTapSnapshotNotALaterFix() {
+        val atTap = ll(49.5900, 17.2500)
+        val later = ll(49.6000, 17.2600)
+        val snapshot = AlternativeOrigin.snapshot(atTap, heading = 272.0, accuracyMeters = 8.0, ageMs = 1_500)
+        assertNotNull(snapshot)
+        assertEquals(atTap, snapshot.location)
+        assertEquals(272.0, snapshot.heading)
+        assertEquals(8.0, snapshot.accuracyMeters)
+        assertTrue(snapshot.usable)
+        assertFalse(snapshot.location == later)
+
+        assertNull(AlternativeOrigin.snapshot(atTap, null, accuracyMeters = 80.0, ageMs = 1_000))
+        assertNull(AlternativeOrigin.snapshot(atTap, null, accuracyMeters = 8.0, ageMs = 10_001))
+        assertNull(AlternativeOrigin.snapshot(LatLng(Double.NaN, 17.25), null, 8.0, 1_000))
+    }
 }

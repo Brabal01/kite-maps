@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.TimeMark
@@ -335,5 +336,48 @@ class AuroraB2GpsRerouteTests {
         assertEquals(120.0, anchored ?: -1.0, 2.0)
         assertNull(AppleStepInstruction.anchorAlong(listOf(beside(120.0, 100.0)), line))
         assertNull(AppleStepInstruction.anchorAlong(emptyList(), line))
+    }
+
+    // Stage F: a late alternatives answer is never accepted for a changed route, stops or trip.
+
+    @Test
+    fun explicitAlternativesAreGatedByRequestRouteWaypointsAndNavigationEnd() {
+        val origin = AlternativeOrigin.snapshot(at(100.0), heading = 90.0, accuracyMeters = 6.0, ageMs = 1_000)!!
+        val a = place("a")
+        val b = place("b")
+        val request = AlternativeRequest(7, 3, listOf(a), origin, 300.0, 500.0, line)
+        assertTrue(request.isCurrent(7, 3, listOf(a), stopped = false, arrived = false))
+        assertFalse(request.isCurrent(8, 3, listOf(a), stopped = false, arrived = false),
+            "a newer request owns the answer")
+        assertFalse(request.isCurrent(7, 4, listOf(a), stopped = false, arrived = false),
+            "an adopted route makes the old answer stale")
+        assertFalse(request.isCurrent(7, 3, listOf(a, b), stopped = false, arrived = false),
+            "a pending waypoint was added or removed")
+        assertFalse(request.isCurrent(7, 3, listOf(a), stopped = true, arrived = false),
+            "navigation ended")
+        assertFalse(request.isCurrent(7, 3, listOf(a), stopped = false, arrived = true),
+            "the trip arrived")
+    }
+
+    @Test
+    fun explicitAlternativeSelectionUsesOnlyTheCurrentValidatedCandidate() {
+        val origin = AlternativeOrigin.snapshot(at(100.0), heading = 88.0, accuracyMeters = 5.0, ageMs = 500)!!
+        val a = place("a")
+        val request = AlternativeRequest(3, 2, listOf(a), origin, 400.0, 700.0, line)
+        val fresh = route(TravelMode.DRIVE, "alternative")
+        val candidates = listOf(AlternativeRoute(fresh, deltaSeconds = -90.0, extraMeters = -120.0))
+        var active = "old"
+        val picked = NavAlternatives.select(request, 3, 2, listOf(a), false, false, candidates, 0)
+        assertNotNull(picked)
+        if (picked != null) active = "new"
+        assertEquals("new", active, "explicit selection is the only way the candidate is adopted")
+        assertNull(NavAlternatives.select(request, 4, 2, listOf(a), false, false, candidates, 0),
+            "a late tap cannot adopt after a newer request")
+        assertNull(NavAlternatives.select(request, 3, 2, listOf(a), false, false, candidates, 1))
+
+        // All pending waypoints are part of the request identity, not just the destination.
+        val withAnotherStop = request.copy(stops = listOf(a, place("b")))
+        assertNotNull(NavAlternatives.select(withAnotherStop, 3, 2, listOf(a, place("b")), false, false, candidates, 0))
+        assertNull(NavAlternatives.select(withAnotherStop, 3, 2, listOf(a), false, false, candidates, 0))
     }
 }

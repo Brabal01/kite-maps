@@ -2,6 +2,7 @@ package app.kite.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -92,5 +93,52 @@ class FasterRoutesTests {
             listOf(FasterCandidate(150.0, Geo.length(walkBranch), walkBranch)))
         assertNotNull(c)
         assertEquals(FasterKind.FASTER, c.kind)
+    }
+
+    // Stage F: the explicit list may include slower choices, but never the route already driven.
+
+    private fun route(seconds: Double, line: List<LatLng>) =
+        Route(TravelMode.DRIVE, line, Geo.length(line), seconds, null, "test", mutableListOf(), source = "test")
+
+    @Test fun explicitAlternativesAreDistinctSortedAndComparedToTheTapRoute() {
+        val current = route(420.0, straight)
+        val faster = route(300.0, branch)
+        val same = route(435.0, listOf(start, LatLng(49.5860, 17.2550),
+            LatLng(49.5860, 17.2660), end))
+        val duplicate = route(380.0, straight)
+        val found = NavAlternatives.candidates(
+            listOf(duplicate, same, faster), straight,
+            referenceSeconds = current.durationSeconds,
+            referenceMeters = current.distanceMeters,
+        )
+        assertEquals(listOf(faster, same), found.map { it.route })
+        assertTrue(found[0].faster)
+        assertFalse(found[0].sameTime)
+        assertEquals(-120.0, found[0].deltaSeconds, 0.001)
+        assertTrue(found[1].sameTime)
+        assertEquals(15.0, found[1].deltaSeconds, 0.001)
+    }
+
+    @Test fun emptyOrFailedAlternativeAnswersAreNotChoices() {
+        val current = route(420.0, straight)
+        assertTrue(NavAlternatives.candidates(emptyList(), straight, current.durationSeconds, current.distanceMeters).isEmpty())
+        assertEquals(
+            AlternativeOutcome.NoAlternatives,
+            NavAlternatives.outcome(emptyList(), straight, current.durationSeconds, current.distanceMeters),
+        )
+        assertEquals(
+            AlternativeOutcome.Failed("No internet connection."),
+            NavAlternatives.outcome(emptyList(), straight, current.durationSeconds, current.distanceMeters,
+                error = "No internet connection."),
+        )
+    }
+
+    @Test fun dismissalRemovesTheSameCandidateGeometryFromBothRendererContracts() {
+        val candidates = listOf(
+            AlternativeRoute(route(300.0, branch), deltaSeconds = -120.0, extraMeters = -50.0),
+        )
+        assertEquals(candidates.map { it.route }, NavAlternatives.visibleRoutes(open = true, candidates))
+        assertTrue(NavAlternatives.visibleRoutes(open = false, candidates).isEmpty(),
+            "closing the panel leaves no overlay for Apple Maps or MapLibre, and never changes the route")
     }
 }

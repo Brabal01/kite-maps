@@ -123,6 +123,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 s.welcomed, s.noGoogle, s.surveillanceCameras,
                 s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports, model.measure,
                 model.measureFirst, model.previewIndex, model.nav?.route?.id, model.nav?.progress?.alongMeters, model.nav?.fasterOffer,
+                model.nav?.alternativesOpen, model.nav?.alternativeCandidates,
                 model.nav?.routeSignals, model.transitLine, model.transitLine?.selectedStopId,
                 model.transitJourney, model.transitRideStatus, model.transitLiveVehicle, model.kiteMap?.signalVersion,
                 LocationService.heading, model.searchActive, model.searchFocused, model.searching,

@@ -1993,6 +1993,18 @@ class AppModel {
         location.last?.let { n.handle(it); followCamera(n, it, animated = false) }
     }
 
+    fun requestAlternativeRoutes() {
+        nav?.requestAlternatives()
+    }
+
+    fun selectAlternativeRoute(index: Int) {
+        nav?.selectAlternative(index)
+    }
+
+    fun dismissAlternativeRoutes() {
+        nav?.dismissAlternatives()
+    }
+
     fun endNavigation() {
         if (transitJourney != null) {
             endTransitJourney()

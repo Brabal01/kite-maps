@@ -164,8 +164,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         val collapsed = 84.dp
         val expandedBase = minOf(h * 0.58f, 440.dp)
         val offer = nav.fasterOffer?.takeIf { !nav.arrived }
+        val alternativesOpen = nav.alternativesOpen && !nav.arrived
         val expandedMax = when {
             confirmEnd -> minOf(h * 0.50f, 310.dp)
+            alternativesOpen -> minOf(h * 0.72f, 560.dp)
             offer != null -> minOf(h * 0.64f, 480.dp)
             nav.arrived -> minOf(h * 0.62f, 380.dp)
             else -> expandedBase
@@ -208,6 +210,9 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             // Content may load mid-gesture; the panel adopts its new target only after the finger
             // is up, so an arriving faster offer cannot move the sheet under the hand.
             if (!dragging && (confirmEnd || offer != null)) expanded = true
+        }
+        LaunchedEffect(alternativesOpen) {
+            expanded = alternativesOpen
         }
         LaunchedEffect(nav.route.id) {
             // A reroute or an accepted alternative ends the old end-trip question.
@@ -472,6 +477,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                             confirmEnd && !nav.arrived -> EndTripCard(nav.destination.name,
                                 onKeep = { confirmEnd = false; expanded = false },
                                 onEnd = { model.endNavigation() })
+                            alternativesOpen -> AlternativeRoutesCard(nav,
+                                onRetry = { model.requestAlternativeRoutes() },
+                                onPick = { index -> model.selectAlternativeRoute(index); expanded = false },
+                                onClose = { model.dismissAlternativeRoutes(); expanded = false })
                             offer != null -> FasterRouteCard(offer,
                                 onKeep = { nav.keepRoute(); expanded = false },
                                 onTake = { nav.takeFaster(); expanded = false })
@@ -493,6 +502,12 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                         if (previewing) "Follow" else "Preview") {
                                         if (previewing) model.endManeuverPreview(true) else { expanded = false; model.previewManeuver(1) }
                                     }
+                                }
+                                if (nav.route.mode == TravelMode.DRIVE && model.transitJourney == null && !nav.arrived) {
+                                    AlternativeRoutesAction(onClick = {
+                                        expanded = true
+                                        model.requestAlternativeRoutes()
+                                    })
                                 }
                                 if (tight) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -525,7 +540,14 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             }
         }
     }
-    androidx.compose.ui.backhandler.BackHandler { if (confirmEnd) confirmEnd = false else if (!nav.arrived) confirmEnd = true else model.endNavigation() }
+    androidx.compose.ui.backhandler.BackHandler {
+        when {
+            nav.alternativesOpen -> { model.dismissAlternativeRoutes() }
+            confirmEnd -> confirmEnd = false
+            !nav.arrived -> confirmEnd = true
+            else -> model.endNavigation()
+        }
+    }
 
     if (showAlong) AlongRouteSheet(nav) { showAlong = false }
     if (showSteps) {
@@ -1418,6 +1440,152 @@ fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) 
             }
             Box(Modifier.weight(1f).height(60.dp).clip(CircleShape).background(Vela.accent(dark)).tap(onTake), contentAlignment = Alignment.Center) {
                 Text("Use it", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark), maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
+
+/** The explicit way into Stage F's comparison list; hidden for transit and non-drive trips. */
+@Composable
+private fun AlternativeRoutesAction(onClick: () -> Unit) {
+    val dark = LocalDark.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(18.dp))
+            .background(Vela.chip(dark)).tap(onClick)
+            .semantics { contentDescription = "Alternative routes. Compare ETAs without leaving guidance" }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(24.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text("Alternative routes", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+            Text("Compare ETAs without leaving guidance", fontSize = 12.sp, color = secondaryText, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(22.dp))
+    }
+}
+
+/**
+ * Stage F's comparison sheet inside the driving panel. The accepted route keeps running behind
+ * it; only tapping a candidate adopts that route, and closing leaves everything unchanged.
+ */
+@Composable
+fun AlternativeRoutesCard(
+    nav: Navigator,
+    onRetry: () -> Unit,
+    onPick: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    val dark = LocalDark.current
+    val currentSeconds = nav.alternativeReferenceSeconds ?: nav.progress?.remainingSeconds ?: nav.route.durationSeconds
+    val currentMeters = nav.alternativeReferenceMeters ?: nav.progress?.remainingMeters ?: nav.route.distanceMeters
+    Column(
+        Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth()
+            .glass(RoundedCornerShape(28.dp)).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Vela.tonal(dark)),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(22.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("Alternative routes", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold,
+                    color = primaryText, maxLines = 1)
+                Text(
+                    if (nav.stops.isEmpty()) "to ${nav.destination.name}"
+                    else "to ${nav.destination.name} · ${nav.stops.size} stop${if (nav.stops.size == 1) "" else "s"}",
+                    fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Your accepted route is always the reference, never a tappable candidate.
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Vela.chip(dark))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(hex(MapLineStyle.activeColor(dark))))
+            Column(Modifier.weight(1f)) {
+                Text("Your route", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text("Keeps running while alternatives load", fontSize = 12.sp, color = secondaryText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(Fmt.duration(currentSeconds), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text(Fmt.distance(currentMeters), fontSize = 12.sp, color = secondaryText)
+            }
+        }
+
+        when {
+            nav.alternativeLoading -> Row(
+                Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = Aurora.accent(dark))
+                Column {
+                    Text("Finding other routes…", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                    Text("Guidance, ETA and recovery continue.", fontSize = 13.sp, color = secondaryText)
+                }
+            }
+            nav.alternativeError != null -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(nav.alternativeError!!, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = primaryText)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Try again", Icons.Filled.Refresh, filled = true, onClick = onRetry)
+                    PillButton("Back to guidance", Icons.Filled.Close, onClick = onClose)
+                }
+            }
+            nav.alternativeCandidates.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("No other route is different enough to offer right now.", fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium, color = primaryText)
+                Text("Your current route is unchanged.", fontSize = 13.sp, color = secondaryText)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Try again", Icons.Filled.Refresh, filled = true, onClick = onRetry)
+                    PillButton("Back to guidance", Icons.Filled.Close, onClick = onClose)
+                }
+            }
+            else -> {
+                nav.alternativeCandidates.forEachIndexed { index, alt ->
+                    val delta = alt.deltaSeconds
+                    val deltaLabel = when {
+                        alt.sameTime -> "Same time"
+                        delta < 0 -> "${Fmt.duration(-delta)} faster"
+                        else -> "+${Fmt.duration(delta)} slower"
+                    }
+                    val detail = alt.route.summary?.let { "via $it" } ?: "Alternative ${index + 1}"
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(16.dp))
+                            .tap { onPick(index) }
+                            .semantics {
+                                contentDescription = "Use alternative ${index + 1}, " +
+                                    "${Fmt.duration(alt.route.durationSeconds)}, $deltaLabel, $detail"
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(Modifier.size(10.dp).clip(CircleShape)
+                            .background(hex(MapLineStyle.alternativeColor(index, dark))))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(Fmt.duration(alt.route.durationSeconds), fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold, color = primaryText)
+                            Text("$detail · ${Fmt.distance(alt.route.distanceMeters)}", fontSize = 12.sp,
+                                color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(deltaLabel, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                color = if (alt.faster) Aurora.mint(dark) else primaryText, maxLines = 1)
+                            Text("arrive ${Fmt.arrivalTime(alt.route.durationSeconds)}", fontSize = 12.sp,
+                                color = secondaryText, maxLines = 1)
+                        }
+                    }
+                }
+                PillButton("Back to guidance", Icons.Filled.Close, onClick = onClose)
             }
         }
     }

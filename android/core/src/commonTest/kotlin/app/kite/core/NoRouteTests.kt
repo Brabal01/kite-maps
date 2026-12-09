@@ -17,4 +17,20 @@ class NoRouteTests {
         assertNull(Directions.noRouteReason(soton, LatLng(51.5, -0.12), TravelMode.DRIVE, null))
         assertNull(Directions.noRouteReason(soton, LatLng(51.5, -0.12), TravelMode.DRIVE, emptyList()))
     }
+
+    @Test fun emptyAndFailedExplicitAlternativesStayDistinctFromAChoice() {
+        val line = listOf(soton, LatLng(50.9200, -1.3900))
+        val reference = Route(TravelMode.DRIVE, line, Geo.length(line), 300.0, null, null,
+            mutableListOf(), source = "test")
+        assertTrue(NavAlternatives.candidates(emptyList(), line, 300.0, reference.distanceMeters).isEmpty())
+        assertEquals(
+            AlternativeOutcome.NoAlternatives,
+            NavAlternatives.outcome(emptyList(), line, 300.0, reference.distanceMeters),
+        )
+        assertEquals(
+            AlternativeOutcome.Failed("No internet connection. Check your signal and try again."),
+            NavAlternatives.outcome(emptyList(), line, 300.0, reference.distanceMeters,
+                error = "No internet connection. Check your signal and try again."),
+        )
+    }
 }

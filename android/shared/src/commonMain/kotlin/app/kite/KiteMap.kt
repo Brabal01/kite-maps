@@ -439,7 +439,7 @@ class KiteMap(private val model: AppModel) {
         val altEdge = line("vela-route-alt-edge", "vela-route-alt", c(0x334155), 9f)
             .withProperties(lineOpacity(0.9f), lineWidth(routeWidth(9f)))
         val altFill = line("vela-route-alt", "vela-route-alt", c(0x8391A5), 6f)
-            .withProperties(lineWidth(routeWidth(6f)))
+            .withProperties(lineWidth(routeWidth(6f)), lineColor(toColor(get("color"))))
         // Apple Maps-like solid blue route line for driving and walking, day and night. The dark
         // appearance uses UIColor.systemBlue's dark value; #009FF5 stays reserved for the highlight.
         val edge = line("vela-route-edge", "vela-route", c(0x002B88), 12f)
@@ -1859,6 +1859,7 @@ class KiteMap(private val model: AppModel) {
         val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
             (n?.nextManeuver?.alongMeters ?: "") + (main?.trafficSpans?.size ?: 0) +
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
+            (if (n?.alternativesOpen == true) n.alternativeCandidates.joinToString("|") { it.signature } else "") +
             "c${main?.colorHex ?: 0L}"
         if (key == lastRouteKey) return
         lastRouteKey = key
@@ -1876,8 +1877,17 @@ class KiteMap(private val model: AppModel) {
             lineWidth(routeWidth(12f)),
         )
         val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null
-        setShape(style, "vela-route-alt", alts.map { polyline(it.polyline) } +
-            if (optional != null && optional.size >= 2) listOf(polyline(optional)) else emptyList())
+        val previewAlts = alts.map { polyline(it.polyline, mapOf("color" to hex(if (dark) 0x64748BL else 0x8B97ADL))) }
+        val explicitAlts = NavAlternatives.visibleRoutes(
+            open = n?.alternativesOpen == true,
+            candidates = n?.alternativeCandidates.orEmpty(),
+        ).mapIndexed { i, route ->
+            polyline(route.polyline, mapOf("color" to hex(MapLineStyle.alternativeColor(i, dark))))
+        }
+        setShape(style, "vela-route-alt", previewAlts + explicitAlts +
+            if (optional != null && optional.size >= 2)
+                listOf(polyline(optional, mapOf("color" to hex(if (dark) 0x94A3B8L else 0x64748BL))))
+            else emptyList())
         setShape(style, "vela-transit", trip?.legs?.mapNotNull { leg ->
             val path = TransitGeometry.mapPath(leg) ?: return@mapNotNull null
             polyline(path, mapOf(

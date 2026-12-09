@@ -24,6 +24,13 @@ object MapLineStyle {
     const val DONE_ALPHA = 0.45
     const val ALT_WIDTH = 4.8
     const val ALT_ALPHA = 0.72
+    /** Distinct explicit alternatives: readable against the blue accepted route in both themes. */
+    private val ALTERNATIVE_LIGHT = longArrayOf(0x0EA5E9L, 0xF59E0BL, 0x8B5CF6L, 0x14B8A6L)
+    private val ALTERNATIVE_DARK = longArrayOf(0x38BDF8L, 0xFBBF24L, 0xA78BFAL, 0x2DD4BFL)
+    fun alternativeColor(index: Int, dark: Boolean): Long {
+        val palette = if (dark) ALTERNATIVE_DARK else ALTERNATIVE_LIGHT
+        return palette[((index % palette.size) + palette.size) % palette.size]
+    }
     const val TRAFFIC_WIDTH = 5.2
     const val TRAFFIC_ALPHA = 0.95
     const val HIGHLIGHT_COLOR = 0x009FF5L
@@ -317,21 +324,32 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         addTransitTrip(lineTrip, "line", context = true)
     } else {
         val mainRoute = nav?.route ?: dir?.route
+        data class PreviewAlternative(val index: Int, val route: Route, val color: Long, val explicit: Boolean)
         val alternatives = if (nav == null && dir != null) {
-            dir.current.mapIndexedNotNull { idx, r -> if (r.id == mainRoute?.id) null else idx to r }
-        } else emptyList()
+            dir.current.mapIndexedNotNull { idx, r ->
+                if (r.id == mainRoute?.id) null else PreviewAlternative(idx, r, altColor, explicit = false)
+            }
+        } else {
+            NavAlternatives.visibleRoutes(
+                open = nav?.alternativesOpen == true,
+                candidates = nav?.alternativeCandidates.orEmpty(),
+            ).mapIndexed { idx, route ->
+                PreviewAlternative(idx, route, MapLineStyle.alternativeColor(idx, dark), explicit = true)
+            }
+        }
 
-        alternatives.forEach { (idx, alt) ->
-            if (alt.polyline.size >= 2) {
+        alternatives.forEach { alt ->
+            val route = alt.route
+            if (route.polyline.size >= 2) {
                 polylines += MapPolylineItem(
-                    id = "alt-${alt.id}",
-                    coords = alt.polyline,
-                    colorHex = altColor,
-                    width = MapLineStyle.ALT_WIDTH,
+                    id = if (alt.explicit) "alt-nav-${route.id}" else "alt-${route.id}",
+                    coords = route.polyline,
+                    colorHex = alt.color,
+                    width = if (alt.explicit) MapLineStyle.ALT_WIDTH + 1.2 else MapLineStyle.ALT_WIDTH,
                     dashed = false,
                     isAlternative = true,
-                    routeIndex = idx,
-                    revision = Geo.revision(alt.polyline),
+                    routeIndex = if (alt.explicit) -1 else alt.index,
+                    revision = Geo.revision(route.polyline),
                     alpha = MapLineStyle.ALT_ALPHA,
                 )
             }

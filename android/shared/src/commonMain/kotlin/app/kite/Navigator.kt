@@ -128,6 +128,17 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private var fasterRoute: Route? = null
     /** Less prominent geometry of the optional route, for both renderers while the card is up. */
     val fasterGeometry: List<LatLng>? get() = fasterRoute?.polyline
+
+    /** Stage F: the explicit alternatives panel, opened only by the driver. */
+    var alternativesOpen by mutableStateOf(false); private set
+    var alternativeLoading by mutableStateOf(false); private set
+    var alternativeCandidates by mutableStateOf<List<AlternativeRoute>>(emptyList()); private set
+    var alternativeError by mutableStateOf<String?>(null); private set
+    /** The accepted route's remaining values at the tap, the same reference used by each delta. */
+    var alternativeReferenceSeconds by mutableStateOf<Double?>(null); private set
+    var alternativeReferenceMeters by mutableStateOf<Double?>(null); private set
+    private var alternativeRequest = 0
+    private var activeAlternative: AlternativeRequest? = null
     var cameraAhead by mutableStateOf<CameraAlert?>(null); private set
     /** How far along the route the card's camera is. */
     private var cameraAheadAt = 0.0
@@ -306,6 +317,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 
     fun stop() {
         stopped = true
+        clearAlternatives()
         gpsWatch.cancel()
         Voice.stop()
     }
@@ -469,6 +481,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             arrived = true
             fasterOffer = null
             fasterRoute = null
+            clearAlternatives()
             estimating = false
             if (!quiet) speak("You have arrived at ${destination.name}" + (destinationSide?.let { ", on the $it." } ?: "."))
             onArrived?.invoke()
@@ -1079,7 +1092,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             TravelMode.BIKE -> 360.0
             TravelMode.WALK -> 600.0
         }
-        if (rerouting || trafficLoading || fasterOffer != null || p.offRoute || p.distanceToNext < 60.0 ||
+        if (rerouting || trafficLoading || fasterOffer != null || alternativesOpen || p.offRoute || p.distanceToNext < 60.0 ||
             p.remainingMeters <= 150.0 || since(trafficAt) <= cooldown) return
         if (loc.ageMs > 10_000 || loc.accuracy > 50.0) return
         trafficLoading = true
@@ -1101,7 +1114,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 )
             }.getOrNull()
             trafficLoading = false
-            if (request != trafficRequest || stopped || arrived || route.id != routeId || rerouting) return@launch
+            if (request != trafficRequest || stopped || arrived || route.id != routeId || rerouting || alternativesOpen) return@launch
             val nowP = progress ?: return@launch
             val routes = result?.routes.orEmpty()
             // Only compare durations from the same traffic model; Valhalla has no live Google spans.
@@ -1137,6 +1150,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
      * timer only dismisses the card, so an ignored same-speed offer can never change the route.
      */
     private fun offerFaster(fresh: Route, choice: FasterChoice, p: RouteTracker.Progress) {
+        if (alternativesOpen) return
         val minutes = max(1, (choice.savingSeconds / 60).roundToInt())
         val clean = AppSettings.cleanCar
         val had = (RoadCharges.on(remainingLineFor(p)) + CleanAirZones.on(remainingLineFor(p), clean)).map { it.name }.toSet()
@@ -1186,6 +1200,137 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         fasterOffer = null
         fasterRoute = null
         trafficAt = now() + 600_000
+    }
+
+    /**
+     * Stage F: the driver's explicit alternatives request. The origin is snapshotted now, the
+     * present route keeps running, and no candidate is adopted until [selectAlternative].
+     */
+    fun requestAlternatives() {
+        if (quiet || route.mode != TravelMode.DRIVE || stopped || arrived) return
+        // The automatic card and the explicit panel must never compete for the same decision.
+        fasterOffer = null
+        fasterRoute = null
+        trafficAt = now() + 600_000
+        alternativeCandidates = emptyList()
+        alternativeError = null
+        alternativesOpen = true
+        val p = progress
+        val loc = lastFix
+        val origin = loc?.let { AlternativeOrigin.snapshot(it.coord, heading(it), it.accuracy, it.ageMs) }
+        alternativeRequest++
+        val req = alternativeRequest
+        if (origin == null || p == null) {
+            alternativeLoading = false
+            activeAlternative = null
+            alternativeReferenceSeconds = null
+            alternativeReferenceMeters = null
+            alternativeError = "Waiting for a current GPS fix. Try again in a moment."
+            return
+        }
+        val startGeneration = routeGeneration
+        val stopsSnapshot = stops.toList()
+        val total = Geo.length(route.polyline)
+        alternativeReferenceSeconds = p.remainingSeconds
+        alternativeReferenceMeters = p.remainingMeters
+        val request = AlternativeRequest(
+            id = req,
+            routeGeneration = startGeneration,
+            stops = stopsSnapshot,
+            origin = origin,
+            referenceSeconds = p.remainingSeconds,
+            referenceMeters = p.remainingMeters,
+            currentPolyline = Geo.slice(route.polyline, p.alongMeters, total),
+        )
+        activeAlternative = request
+        alternativeLoading = true
+        val mode = route.mode
+        val avoidRoads = avoid
+        scope.launch {
+            val result = runCatching {
+                Directions.routes(
+                    origin.location, destination.location, mode, avoidHighways, avoidTolls,
+                    !AppSettings.noGoogle, via = stopsSnapshot.map { it.location },
+                    heading = origin.heading, alternatives = true, router = AppSettings.routeProvider,
+                )
+            }.getOrNull()
+            // A newer request owns the panel; an older answer must not clear or fill it.
+            if (req != alternativeRequest) return@launch
+            if (!request.isCurrent(req, routeGeneration, stops, stopped, arrived)) {
+                // The accepted route, waypoints or navigation session changed while waiting.
+                alternativeLoading = false
+                activeAlternative = null
+                alternativesOpen = false
+                alternativeCandidates = emptyList()
+                alternativeReferenceSeconds = null
+                alternativeReferenceMeters = null
+                return@launch
+            }
+            alternativeLoading = false
+            if (result == null) {
+                alternativeError = Connectivity.explain(
+                    "Couldn't get alternative routes. Check your connection and try again.",
+                )
+                return@launch
+            }
+            val routes = result.routes.filter { r ->
+                mode != TravelMode.DRIVE || avoidRoads.isEmpty() || !Directions.touches(r.polyline, avoidRoads)
+            }
+            val providerError = if (routes.isEmpty()) {
+                result.reason ?: result.error?.takeIf { it.isNotBlank() && !it.startsWith("No route found") }
+            } else null
+            val outcome = NavAlternatives.outcome(
+                routes = routes,
+                currentPolyline = request.currentPolyline,
+                referenceSeconds = request.referenceSeconds,
+                referenceMeters = request.referenceMeters,
+                error = providerError?.let(Connectivity::explain),
+            )
+            when (outcome) {
+                is AlternativeOutcome.Ready -> alternativeCandidates = outcome.candidates
+                AlternativeOutcome.NoAlternatives -> alternativeError = null
+                is AlternativeOutcome.Failed -> alternativeError = outcome.message
+            }
+        }
+    }
+
+    /** Close the explicit panel and invalidate any answer still in flight; the route is untouched. */
+    fun dismissAlternatives() {
+        clearAlternatives()
+    }
+
+    /**
+     * Explicit choice from the comparison list. [NavAlternatives.select] re-checks the same
+     * request/route/waypoint generation before the validated [adopt] path replaces the route.
+     */
+    fun selectAlternative(index: Int) {
+        val request = activeAlternative ?: return
+        val picked = NavAlternatives.select(
+            request = request,
+            currentId = alternativeRequest,
+            currentGeneration = routeGeneration,
+            currentStops = stops,
+            stopped = stopped,
+            arrived = arrived,
+            candidates = alternativeCandidates,
+            index = index,
+        )
+        if (picked == null) {
+            clearAlternatives()
+            return
+        }
+        adopt(picked)
+    }
+
+    private fun clearAlternatives() {
+        alternativeRequest++
+        activeAlternative = null
+        alternativesOpen = false
+        alternativeLoading = false
+        alternativeCandidates = emptyList()
+        alternativeError = null
+        alternativeReferenceSeconds = null
+        alternativeReferenceMeters = null
     }
 
     /** For the build's screenshots: the faster route card. */
@@ -1240,6 +1385,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 
     private fun reroute(loc: Fix, quiet: Boolean = false) {
         if (this.quiet) return
+        clearAlternatives()
         klog("KiteTrace", "reroute from ${loc.lat},${loc.lng}")
         rerouting = true
         // The decision and dispatch happen in this same fix callback; no artificial local delay.
@@ -1305,6 +1451,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         // A reroute while the faster route card was up: that offer started from somewhere else.
         fasterOffer = null
         fasterRoute = null
+        clearAlternatives()
         estimateFrom = null
         // Inside an average speed check: keep the rest of its road from the route being left.
         val e = zoneEntry; val p = progress
