@@ -337,6 +337,9 @@ class KiteMap(private val model: AppModel) {
         if (dark == d) return
         dark = d
         repaint()
+        // Provider colours stay exact, but the casing and any missing-colour fallback are
+        // theme-aware; redraw the transit lines once after the style swap.
+        render()
     }
 
     private fun repaint(force: Boolean = false) {
@@ -347,7 +350,9 @@ class KiteMap(private val model: AppModel) {
         }
         MapStyler.apply(style, dark)
         MapIcons.swapPuck(style, dark)
-        style.getLayer("vela-rail-case")?.setProperties(lineColor(if (dark) c(0x000000, 0.9f) else c(0xFFFFFF, 0.9f)))
+        style.getLayer("vela-rail-case")?.setProperties(
+            lineColor(if (dark) c(0xE2E8F0, 0.78f) else c(0x0F172A, 0.55f)),
+        )
         val text = if (dark) c(0xE8EAED) else c(0x202124)
         val halo = if (dark) c(0x0B1526) else Color.WHITE
         for (id in listOf("vela-mine", "vela-results", "vela-selected")) {
@@ -355,6 +360,7 @@ class KiteMap(private val model: AppModel) {
         }
         lastResultsKey = ""
         lastRouteKey = ""
+        lastTransitLineKey = ""
     }
 
     private fun firstSymbolLayer(style: Style): String? = style.layers.firstOrNull { it.isSymbol }?.id
@@ -470,7 +476,12 @@ class KiteMap(private val model: AppModel) {
             val before = style.layers.firstOrNull { it.id == "vela-route-alt-edge" }?.id
             if (before != null) style.addLayerBelow(l, before) else insert(l)
         }
-        val railCase = line("vela-rail-case", "vela-rail", if (dark) c(0x000000, 0.9f) else c(0xFFFFFF, 0.9f), 5.5f)
+        // A light casing on the dark basemap and a dark one in daylight keep a provider colour
+        // readable without replacing it.
+        val railCase = line(
+            "vela-rail-case", "vela-rail",
+            if (dark) c(0xE2E8F0, 0.78f) else c(0x0F172A, 0.55f), 5.5f,
+        )
         val rail = line("vela-rail", "vela-rail", Color.GRAY, 3.2f).withProperties(lineColor(toColor(get("color"))))
         for (l in listOf(railCase, rail)) { l.minZoom = 10f; l.setProperties(visibility(Property.NONE)); insertBelowRoute(l) }
         val railLabels = SymbolLayer("vela-rail-labels", "vela-rail").withProperties(
@@ -479,23 +490,24 @@ class KiteMap(private val model: AppModel) {
             textColor(c(0xFFFFFF)), textHaloColor(c(0x0F172A)), textHaloWidth(1.5f),
             textOptional(true), textAllowOverlap(true), textIgnorePlacement(true),
         ).apply {
-            minZoom = 13.5f
+            minZoom = 13f
             setProperties(visibility(Property.NONE))
         }
         insertBelowRoute(railLabels)
 
         src("vela-transit-stops")
         style.addLayer(SymbolLayer("vela-transit-stops", "vela-transit-stops").withProperties(
-            iconImage("transit-stop"), iconAllowOverlap(true), iconSize(interpolate(linear(), zoom(), stop(14, 0.7f), stop(17, 1.0f))),
+            iconImage(get("icon")), iconAllowOverlap(true),
+            iconSize(interpolate(linear(), zoom(), stop(12.5, 0.62f), stop(15, 0.82f), stop(17, 1.0f))),
             textField(get("label")), textFont(arrayOf("Noto Sans Bold")), textSize(11f),
             textAnchor(Property.TEXT_ANCHOR_TOP), textOffset(arrayOf(0f, 0.8f)), textOptional(true),
             textColor(c(0xFFFFFF)), textHaloColor(c(0x0F172A)), textHaloWidth(1.5f),
             textAllowOverlap(true), textIgnorePlacement(true),
-        ).apply { minZoom = 14f })
+        ).apply { minZoom = TransitLayers.STOP_MIN_ZOOM.toFloat() })
         src("vela-transit-vehicles")
         style.addLayer(CircleLayer("vela-transit-vehicles", "vela-transit-vehicles").withProperties(
             circleRadius(interpolate(linear(), zoom(), stop(10, 3.5f), stop(14, 5f), stop(17, 7f))),
-            circleColor(c(0x0284C7)),
+            circleColor(toColor(get("color"))),
             circleOpacity(0.92f),
             circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(1.5f),
         ).apply {
@@ -939,7 +951,7 @@ class KiteMap(private val model: AppModel) {
                 val label = if (index == 0 && name != null && labelled.size < 80 && labelled.add(name)) name else ""
                 features += polyline(part, mapOf(
                     "id" to TransitLayers.partKey(line, index, part),
-                    "color" to hex(TransitStyle.baseColor(line.color, line.vehicle)),
+                    "color" to hex(TransitStyle.mapColor(line.color, line.vehicle, dark)),
                     "label" to label,
                 ))
             }
@@ -950,31 +962,53 @@ class KiteMap(private val model: AppModel) {
     private fun renderTransitStops(style: Style) {
         val s = model.settings
         val zoom = map?.cameraPosition?.zoom ?: 0.0
-        // Standalone stops follow the mode filter. With the switch off, only stops fetched for the
-        // selected Lines are added; the switch itself is never changed.
-        val standalone = if (s.transitStops) visibleTransitStops() else emptyList()
-        val owned = if (s.transitStops) emptyList() else lineOwnedStopItems()
+        // Inspecting a run shows exactly that run's stops in the selected shape; no other layer
+        // stop may compete with it, even with Lines and Stops both enabled.
+        val standalone = if (s.transitStops && model.transitLine == null) {
+            visibleTransitStops(TransitLayers.stopLimitForZoom(zoom))
+        } else emptyList()
+        val owned = if (s.transitStops || model.transitLine != null) emptyList() else lineOwnedStopItems()
         val shown = TransitLayers.dedupeStops(standalone + owned, map?.cameraPosition?.target)
         val filter = s.transitFilterModes.map { it.key }.sorted().joinToString(",")
-        val shownIds = shown.joinToString(",") { it.pinId }
-        val key = "${s.transitStops}:$filter:${transitStopsVersion}:${transitLineStopsVersion}:$shownIds:${if (zoom >= 15.5) 1 else 0}"
+        val labels = TransitLayers.stopLabelLimitForZoom(zoom)
+        val shownIds = shown.joinToString(",") { stop -> stop.pinId + ":" + TransitLayers.stopGlyph(stop.modes).key }
+        val key = "${s.transitStops}:$filter:${transitStopsVersion}:${transitLineStopsVersion}:$shownIds:$labels"
         if (key == lastTransitStopKey) return
         lastTransitStopKey = key
-        setShape(style, "vela-transit-stops", shown.map { stop ->
+        setShape(style, "vela-transit-stops", shown.mapIndexed { index, stop ->
+            val glyph = TransitLayers.stopGlyph(stop.modes)
+            val modes = TransitLayers.stopModesLabel(stop.modes)
+            // A multi-mode parent explicitly names its modes on the capped label; single-mode
+            // stops keep the compact name, with the glyph carrying the mode.
+            val label = when {
+                index >= labels -> ""
+                glyph == TransitStopGlyph.MIXED -> "${stop.name} · $modes"
+                else -> stop.name
+            }
             point(stop.location, mapOf(
                 "id" to stop.pinId,
-                "label" to if (zoom >= 15.5) stop.name else "",
+                "label" to label,
+                "icon" to glyph.key,
+                "modes" to modes,
             ))
         })
     }
 
     private fun renderTransitVehicles(style: Style) {
         val s = model.settings
-        // With the layer off, an active ride still draws its one matching fresh provider vehicle.
-        val shown = if (s.transitVehicles) transitVehicleItems()
-        else listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })
+        // Inspecting a run keeps only that run's own fresh vehicle; an active ride still draws its
+        // one matching vehicle with the layer off.
+        val inspected = model.transitLine
+        val shown = when {
+            inspected != null -> listOfNotNull(
+                matchingVehicleFor(inspected.tripId, inspected.serviceDate)?.takeIf { it.isLive },
+            )
+            s.transitVehicles -> transitVehicleItems()
+            else -> listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })
+        }
         val filter = s.transitFilterModes.map { it.key }.sorted().joinToString(",")
-        val key = "${s.transitVehicles}:$filter:${transitVehicleVersion}:${shown.size}:${model.transitLiveVehicle?.id ?: ""}"
+        val key = "${s.transitVehicles}:$filter:${transitVehicleVersion}:${shown.size}:" +
+            "${model.transitLiveVehicle?.id ?: ""}:${model.transitLine?.tripId ?: ""}:$dark"
         if (key == lastTransitVehicleKey) return
         lastTransitVehicleKey = key
         setShape(style, "vela-transit-vehicles", shown.map { v ->
@@ -982,6 +1016,7 @@ class KiteMap(private val model: AppModel) {
                 "id" to "transit-vehicle:${v.provider.key}:${v.id}",
                 "stale" to if (v.stale) 1 else 0,
                 "bearing" to v.bearing,
+                "color" to hex(TransitStyle.mapColor(v.color, TransitLeg.Vehicle.of(v.mode), dark)),
             ))
         })
     }
@@ -1125,8 +1160,10 @@ class KiteMap(private val model: AppModel) {
     /** Transit lines for the view and a margin around it, when the layer is on. */
     fun loadRail(m: MapHandle) {
         val s = model.settings
-        val active = s.transitLines && m.cameraPosition.zoom >= 10 &&
-            (model.nav == null || model.transitJourney != null)
+        // No mode chip selected means no lines and no line request. Do not fetch merely because
+        // the user opened Layers with the line switch on; the first chip starts the data load.
+        val active = TransitLayers.lineDataAllowed(m.cameraPosition.zoom, s.transitLines, s.transitFilterModes) &&
+            model.transitLine == null && (model.nav == null || model.transitJourney != null)
         if (!active) {
             railBox = null
             railFetch?.cancel(); railFetch = null
@@ -1168,6 +1205,40 @@ class KiteMap(private val model: AppModel) {
     }
 
     /**
+     * A selected run is now the only transit content on the map. Cancel every other line/stop
+     * fetch so a late answer cannot repopulate the layer behind the inspected trip.
+     */
+    fun enterTransitTrip() {
+        railFetch?.cancel(); railFetch = null
+        lineStopFetch?.cancel(); lineStopFetch = null; lineStopKey = ""
+        transitStopGate.invalidate()
+        transitStopFetch?.cancel(); transitStopFetch = null
+        transitStopBox = null
+        if (transitStops.isNotEmpty()) { transitStops = emptyList(); transitStopsVersion++ }
+        if (transitLineStops.isNotEmpty()) { transitLineStops = emptyList(); transitLineStopsVersion++ }
+        lastTransitLineKey = ""
+        lastTransitStopKey = ""
+        render()
+    }
+
+    /** Closing the run returns to the saved Lines/Stops selection without changing either switch. */
+    fun restoreTransitLayersAfterTrip() {
+        val m = map ?: return
+        railBox = null
+        railRetryAt = 0L
+        lineStopKey = ""
+        transitStopBox = null
+        transitStopAt = 0L
+        transitStopRetryAt = 0L
+        lastTransitLineKey = ""
+        lastTransitStopKey = ""
+        loadRail(m)
+        loadTransitLineStops(m)
+        loadTransitStops(m)
+        render()
+    }
+
+    /**
      * With Lines on and a mode filter active, route-details gives the exact stops of those lines.
      * They are drawn as part of Lines while standalone Stops stays off; no switch is flipped.
      */
@@ -1175,7 +1246,7 @@ class KiteMap(private val model: AppModel) {
         val s = model.settings
         val active = TransitLayers.lineOwnedStopsAllowed(
             m.cameraPosition.zoom, s.transitLines, s.transitStops, s.transitFilterModes,
-        ) && (model.nav == null || model.transitJourney != null)
+        ) && model.transitLine == null && (model.nav == null || model.transitJourney != null)
         if (!active) {
             lineStopFetch?.cancel(); lineStopFetch = null; lineStopKey = ""
             if (transitLineStops.isNotEmpty()) {
@@ -1216,6 +1287,8 @@ class KiteMap(private val model: AppModel) {
     }
 
     fun transitLineItems(): List<Transitous.Line> {
+        // The selected run owns the map while it is being inspected.
+        if (model.transitLine != null) return emptyList()
         val m = map ?: return TransitLayers.filterLines(transitLines, model.settings.transitFilterModes)
         val bounds = m.visibleBounds?.let {
             SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
@@ -1230,6 +1303,7 @@ class KiteMap(private val model: AppModel) {
 
     /** Exact stops fetched for the selected Lines filter, or empty when the rules do not allow them. */
     fun lineOwnedStopItems(): List<TransitStopPlace> {
+        if (model.transitLine != null) return emptyList()
         val m = map ?: return emptyList()
         val s = model.settings
         if (!TransitLayers.lineOwnedStopsAllowed(
@@ -1255,7 +1329,8 @@ class KiteMap(private val model: AppModel) {
      */
     fun loadTransitStops(m: MapHandle) {
         val s = model.settings
-        val active = s.transitStops && m.cameraPosition.zoom >= 14 && model.nav == null
+        val active = s.transitStops && m.cameraPosition.zoom >= TransitLayers.STOP_MIN_ZOOM &&
+            model.nav == null && model.transitLine == null
         if (!active) {
             transitStopGate.invalidate()
             transitStopFetch?.cancel(); transitStopFetch = null
@@ -1304,13 +1379,16 @@ class KiteMap(private val model: AppModel) {
 
     fun transitStopItems(): List<TransitStopPlace> = visibleTransitStops()
 
-    /** One pin per provider parent with every mode merged, nearest first, capped for a city. */
-    fun visibleTransitStops(limit: Int = 120): List<TransitStopPlace> {
+    /** One pin per provider parent with every mode merged, nearest first, capped for the zoom. */
+    fun visibleTransitStops(limit: Int? = null): List<TransitStopPlace> {
+        // While inspecting a run, its own ordered stop pins are the only stops on the map.
+        if (model.transitLine != null) return emptyList()
         val center = model.map?.cameraPosition?.target
+        val cap = limit ?: TransitLayers.stopLimitForZoom(model.map?.cameraPosition?.zoom ?: 0.0)
         return TransitLayers.dedupeStops(transitStops, center)
             .filter { TransitLayers.matches(model.settings.transitFilterModes, TransitLayers.modesOf(it)) }
             .sortedBy { it.location.distanceTo(center ?: it.location) }
-            .take(limit)
+            .take(cap)
     }
 
     fun transitStopByPin(pinId: String): TransitStopPlace? =
@@ -1725,13 +1803,16 @@ class KiteMap(private val model: AppModel) {
         if (n != null && pi != null) n.route.maneuvers.getOrNull(pi)?.let { m ->
             sel.add(point(m.location, mapOf("id" to "preview-turn", "icon" to "pin-selected", "anchor" to "bottom", "label" to "Preview")))
         }
-        model.transitLine?.shownTrip?.rides?.flatMap { it.stopTimes }?.take(80)?.forEach { s ->
+        val tripGlyph = TransitLayers.stopGlyph(
+            model.transitLine?.shownTrip?.rides?.map { it.mode }.orEmpty(),
+        )
+        TransitLayers.tripStops(model.transitLine?.shownTrip).forEach { s ->
             val lat = s.lat ?: return@forEach
             val lng = s.lng ?: return@forEach
             val selected = s.id != null && s.id == model.transitLine?.selectedStopId
             sel.add(point(LatLng(lat, lng), mapOf(
-                "id" to "transit-stop:${s.id ?: "${s.name}:${s.sequence}"}",
-                "icon" to if (selected) "pin-selected" else "pin-stop",
+                "id" to "transit-stop:${TransitLayers.tripStopKey(s)}",
+                "icon" to if (selected) "pin-selected" else tripGlyph.key,
                 "anchor" to "bottom",
                 "sel" to if (selected) 1 else 0,
                 "label" to s.name,
@@ -1748,9 +1829,10 @@ class KiteMap(private val model: AppModel) {
                     val lat = s.lat ?: return@forEachIndexed
                     val lng = s.lng ?: return@forEachIndexed
                     val next = journeyStopIsNext(s, status)
+                    val glyph = TransitLayers.stopGlyph(listOfNotNull(journey.phase?.mode))
                     sel.add(point(LatLng(lat, lng), mapOf(
                         "id" to "journey-stop:${s.id ?: "${s.name}:${s.sequence}"}",
-                        "icon" to if (next) "pin-selected" else "pin-stop",
+                        "icon" to if (next) "pin-selected" else glyph.key,
                         "anchor" to "bottom",
                         "sel" to if (next) 1 else 0,
                         "label" to listOfNotNull(if (next) "Next" else "Now", s.name).joinToString(" · "),
@@ -1793,7 +1875,7 @@ class KiteMap(private val model: AppModel) {
             val path = TransitGeometry.mapPath(leg) ?: return@mapNotNull null
             polyline(path, mapOf(
                 "walk" to if (leg.isWalk) 1 else if (TransitGeometry.isApproximate(leg)) 2 else 0,
-                "color" to hex(TransitStyle.baseColor(leg)),
+                "color" to hex(TransitStyle.mapColor(leg, dark)),
             ))
         } ?: emptyList())
         val r = main
@@ -1968,8 +2050,8 @@ class KiteMap(private val model: AppModel) {
             val hit = m.at(box, "vela-selected").firstOrNull { str(it, "id")?.startsWith("transit-stop:") == true }
             val id = hit?.let { str(it, "id") }?.removePrefix("transit-stop:")
             if (id != null) {
-                val stop = model.transitLine?.shownTrip?.rides?.flatMap { it.stopTimes }
-                    ?.firstOrNull { (it.id ?: "${it.name}:${it.sequence}") == id }
+                val stop = TransitLayers.tripStops(model.transitLine?.shownTrip, limit = 500)
+                    .firstOrNull { TransitLayers.tripStopKey(it) == id }
                 if (stop != null) { haptic(); model.selectTransitStop(stop); return true }
             }
         }

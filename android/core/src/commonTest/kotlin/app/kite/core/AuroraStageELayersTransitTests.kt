@@ -39,11 +39,17 @@ class AuroraStageELayersTransitTests {
     private fun stop(id: String, parent: String, modes: List<String>, lat: Double = 49.59, lng: Double = 17.25) =
         TransitStopPlace(TransitProvider.TRANSITOUS, id, parent, "Stop $id", ll(lat, lng), modes)
 
-    // 1. The all-off default means no restriction; each chip is additive and independent.
+    // 1. Lines are explicit opt-in; Stops stay independent.
 
     @Test
-    fun defaultAllOffShowsAllModesThenTramBusAndToggleOff() {
-        assertTrue(TransitLayers.filterLines(all, emptySet()).map { it.names.first() }.toSet() == setOf("tram", "bus", "metro"))
+    fun noLineModeSelectedShowsNoLinesThenTramBusIsExplicit() {
+        assertTrue(TransitLayers.filterLines(all, emptySet()).isEmpty())
+        assertTrue(TransitLayers.visibleLines(all, 16.0, emptySet()).isEmpty())
+        assertFalse(TransitLayers.lineDataAllowed(16.0, linesOn = true, selected = emptySet()))
+        assertFalse(TransitLayers.lineDataAllowed(16.0, linesOn = false, selected = setOf(TransitFilterMode.TRAM)))
+        assertFalse(TransitLayers.lineDataAllowed(9.9, linesOn = true, selected = setOf(TransitFilterMode.TRAM)))
+        assertTrue(TransitLayers.lineDataAllowed(10.0, linesOn = true, selected = setOf(TransitFilterMode.TRAM)))
+
         assertEquals(
             listOf("tram"),
             TransitLayers.filterLines(all, setOf(TransitFilterMode.TRAM)).map { it.names.first() },
@@ -53,16 +59,16 @@ class AuroraStageELayersTransitTests {
             setOf("tram", "bus"),
             TransitLayers.filterLines(all, tramBus).map { it.names.first() }.toSet(),
         )
-        // Tapping the active chip removes it; an empty set is the all-off/no-filter state again.
+        // Tapping the active chip removes it; an empty set removes every line again.
         assertEquals(
             listOf("tram"),
             TransitLayers.filterLines(all, tramBus - TransitFilterMode.BUS).map { it.names.first() },
         )
-        assertEquals(all, TransitLayers.filterLines(all, emptySet()))
+        assertTrue(TransitLayers.filterLines(all, emptySet()).isEmpty())
     }
 
     @Test
-    fun stopsFollowTheSameFilterAndClearFiltersRestoresAll() {
+    fun stopsRemainIndependentAndAnEmptySelectionShowsAll() {
         val stops = listOf(
             stop("t1", "tram-parent", listOf("TRAM")),
             stop("b1", "bus-parent", listOf("BUS")),
@@ -91,10 +97,10 @@ class AuroraStageELayersTransitTests {
     }
 
     @Test
-    fun lineOwnedStopsOnlyFromCityZoomAndOnlyWithFilterAndNoStandaloneStops() {
+    fun lineOwnedStopsOnlyFromNeighbourhoodZoomAndOnlyWithFilterAndNoStandaloneStops() {
         val selected = setOf(TransitFilterMode.TRAM)
-        assertTrue(TransitLayers.lineOwnedStopsAllowed(14.0, linesOn = true, stopsOn = false, selected = selected))
-        assertFalse(TransitLayers.lineOwnedStopsAllowed(13.9, linesOn = true, stopsOn = false, selected = selected))
+        assertTrue(TransitLayers.lineOwnedStopsAllowed(13.0, linesOn = true, stopsOn = false, selected = selected))
+        assertFalse(TransitLayers.lineOwnedStopsAllowed(12.9, linesOn = true, stopsOn = false, selected = selected))
         assertFalse(TransitLayers.lineOwnedStopsAllowed(16.0, linesOn = true, stopsOn = true, selected = selected))
         assertFalse(TransitLayers.lineOwnedStopsAllowed(16.0, linesOn = true, stopsOn = false, selected = emptySet()))
         assertFalse(TransitLayers.lineOwnedStopsAllowed(16.0, linesOn = false, stopsOn = false, selected = selected))
@@ -203,7 +209,12 @@ class AuroraStageELayersTransitTests {
     @Test
     fun viewportDensityKeepsLocalAndMajorLinesPredictably() {
         assertEquals(emptyList(), TransitLayers.visibleLines(all, 9.9, emptySet()))
-        val visible = TransitLayers.visibleLines(all, 16.0, emptySet(), SignalBounds(49.65, 17.35, 49.55, 17.20))
+        assertEquals(emptyList(), TransitLayers.visibleLines(all, 16.0, emptySet(),
+            SignalBounds(49.65, 17.35, 49.55, 17.20)))
+        val visible = TransitLayers.visibleLines(
+            all, 16.0, setOf(TransitFilterMode.TRAM, TransitFilterMode.BUS, TransitFilterMode.METRO),
+            SignalBounds(49.65, 17.35, 49.55, 17.20),
+        )
         assertEquals(setOf("tram", "bus", "metro"), visible.map { it.names.first() }.toSet())
     }
 
@@ -212,10 +223,92 @@ class AuroraStageELayersTransitTests {
         val crowd = List(200) { i ->
             line("bus-$i", setOf(TransitFilterMode.BUS), listOf(ll(49.59, 17.25), ll(49.5901, 17.2501)))
         } + all
-        val visible = TransitLayers.visibleLines(crowd, 12.0, emptySet())
+        val visible = TransitLayers.visibleLines(
+            crowd, 12.0, setOf(TransitFilterMode.TRAM, TransitFilterMode.BUS, TransitFilterMode.METRO),
+        )
         assertEquals(140, visible.size)
         assertEquals(listOf("metro", "tram"), visible.take(2).map { it.names.first() })
         assertTrue(visible.drop(2).all { it.modes.contains(TransitFilterMode.BUS) })
+    }
+
+    @Test
+    fun upgradeKeepsAnOldLinesOnChoiceButNeverReappliesItAfterADeliberateClear() {
+        assertEquals(
+            TransitFilterMode.entries.toSet(),
+            TransitLayers.migrateModes(emptySet(), linesWereOn = true, markerPresent = false),
+            "a pre-opt-in user who had Lines on keeps seeing lines",
+        )
+        assertTrue(TransitLayers.migrateModes(emptySet(), linesWereOn = false, markerPresent = false).isEmpty(),
+            "a fresh install (Lines off) keeps the explicit empty default")
+        assertTrue(TransitLayers.migrateModes(emptySet(), linesWereOn = true, markerPresent = true).isEmpty(),
+            "after the marker, clearing every chip means no lines")
+        assertEquals(
+            setOf(TransitFilterMode.TRAM),
+            TransitLayers.migrateModes(setOf(TransitFilterMode.TRAM), linesWereOn = true, markerPresent = false),
+        )
+    }
+
+    @Test
+    fun stopVisibilityReachesNeighbourhoodZoomBelowTheOldFourteenCutoff() {
+        assertTrue(TransitLayers.STOP_MIN_ZOOM < 14.0)
+        assertTrue(TransitLayers.STOP_MIN_ZOOM <= 13.0)
+        assertTrue(TransitLayers.stopLimitForZoom(12.5) in 1..60)
+        assertTrue(TransitLayers.stopLimitForZoom(13.9) > TransitLayers.stopLimitForZoom(12.5))
+        assertEquals(0, TransitLayers.stopLabelLimitForZoom(13.0))
+        assertEquals(0, TransitLayers.stopLabelLimitForZoom(TransitLayers.STOP_LABEL_ZOOM - 0.1))
+        assertTrue(TransitLayers.stopLabelLimitForZoom(TransitLayers.STOP_LABEL_ZOOM) in 1..60)
+    }
+
+    @Test
+    fun inspectingARunUsesOnlyThatRunsOrderedStopsWithStableKeys() {
+        fun stop(id: String?, name: String, sequence: Int) =
+            TransitStop(id, name, 49.59, 17.25, 1_000L, null, null, false, sequence)
+        val ride = TransitLeg(false, "BUS", line = "13", path = listOf(ll(49.59, 17.25), ll(49.60, 17.26)), tripId = "trip-13")
+        ride.stopTimes = listOf(
+            stop("a", "Holická", 0),
+            stop("b", "Grapo", 1),
+            stop("b", "Grapo duplicate", 1),
+            stop(null, "Hlavní nádraží", 2),
+        )
+        val trip = TransitTrip(1_000L, 2_000L, 1_000.0, 0, listOf(ride), id = "trip-13")
+        val stops = TransitLayers.tripStops(trip)
+        assertEquals(listOf("a", "b", null), stops.map { it.id })
+        assertEquals("Holická", stops.first().name)
+        assertEquals("b", TransitLayers.tripStopKey(stops[1]))
+        assertEquals("Hlavní nádraží:2", TransitLayers.tripStopKey(stops[2]))
+        // A revisit resolves the same pin key; another service cannot leak into this run.
+        assertEquals(TransitLayers.tripStopKey(stops[1]), TransitLayers.tripStopKey(stops[1].copy(name = "Grapo again")))
+        assertTrue(TransitLayers.tripStops(null).isEmpty())
+        assertEquals(1, TransitLayers.tripStops(trip, limit = 1).size)
+    }
+
+    @Test
+    fun onlyTheTransitLayerStopUsesTheCleanBoardSheet() {
+        val fromLayer = Place("obehy:jdf:stop:1", "Holická Grapo", ll(49.59, 17.27), "obehy",
+            category = Place.TRANSIT_STOP_CATEGORY)
+        val regularPoi = Place("google:1", "Olomouc hlavní nádraží", ll(49.59, 17.27), "google",
+            category = "train_station")
+        assertTrue(fromLayer.isTransitStopSheet)
+        assertFalse(regularPoi.isTransitStopSheet)
+        assertEquals("transit-stop", Place.TRANSIT_STOP_CATEGORY)
+    }
+
+    @Test
+    fun stopGlyphsUseTheRealModeAndAMultiModeHubWithAccessibleLabels() {
+        assertEquals(TransitStopGlyph.TRAM, TransitLayers.stopGlyph(listOf("TRAM")))
+        assertEquals(TransitStopGlyph.BUS, TransitLayers.stopGlyph(listOf("BUS")))
+        assertEquals(TransitStopGlyph.TROLLEYBUS, TransitLayers.stopGlyph(listOf("TROLLEYBUS")))
+        assertEquals(TransitStopGlyph.METRO, TransitLayers.stopGlyph(listOf("SUBWAY")))
+        assertEquals(TransitStopGlyph.TRAIN, TransitLayers.stopGlyph(listOf("rail")))
+        assertEquals(TransitStopGlyph.COACH, TransitLayers.stopGlyph(listOf("COACH")))
+        assertEquals(TransitStopGlyph.FERRY, TransitLayers.stopGlyph(listOf("FERRY")))
+        assertEquals(TransitStopGlyph.MIXED, TransitLayers.stopGlyph(listOf("TRAM", "BUS")))
+        assertEquals(TransitStopGlyph.UNKNOWN, TransitLayers.stopGlyph(emptyList()))
+        assertEquals("Transit stop", TransitLayers.stopModesLabel(emptyList()))
+        assertEquals("Tram, Bus", TransitLayers.stopModesLabel(listOf("BUS", "TRAM")))
+        assertTrue(TransitStopGlyph.MIXED.key.endsWith("mixed"))
+        assertTrue(TransitStopGlyph.UNKNOWN.key.endsWith("other"))
+        assertTrue(TransitStopGlyph.TRAM.color != TransitStopGlyph.BUS.color)
     }
 
     // 3. The basemap grid is one choice; terrain and 3D stay independent.

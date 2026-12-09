@@ -78,8 +78,10 @@ data class MapPolylineItem(
     val revision: Long = 0L,
     /** Paint opacity for this role (driven part faded, alternative dimmed, active line opaque). */
     val alpha: Double = 1.0,
-    /** Draw a thin dark casing under the core. Only the active route and a maneuver highlight get one. */
+    /** Draw a thin contrast casing under the core. */
     val casing: Boolean = false,
+    /** Casing paint; 0 keeps the route renderer's dark default. Transit uses a light casing on dark. */
+    val casingColorHex: Long = 0L,
 )
 
 /** Geometry cache: cumulative distances and a cheap full-geometry hash for one route revision. */
@@ -203,18 +205,20 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 polylines += MapPolylineItem(
                     id = TransitLayers.partKey(line, partIndex, part),
                     coords = part,
-                    colorHex = TransitStyle.baseColor(line.color, line.vehicle),
+                    colorHex = TransitStyle.mapColor(line.color, line.vehicle, dark),
                     width = 2.2,
                     dashed = false,
                     isAlternative = false,
                     routeIndex = -1,
                     revision = Geo.revision(part),
-                    alpha = 0.78,
+                    alpha = 0.86,
+                    casing = true,
+                    casingColorHex = if (dark) 0xE2E8F0L else 0x0F172AL,
                 )
             }
         }
         // Line names only once the view is close enough; one label per line name, capped.
-        if (cameraZoom >= 13.5) {
+        if (cameraZoom >= 13.0) {
             val labels = mutableSetOf<String>()
             for (line in lines) {
                 val name = line.names.firstOrNull()?.takeIf { it.isNotBlank() }?.take(24) ?: continue
@@ -232,27 +236,28 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             }
         }
         // Exact line-owned stops are part of Lines when the standalone Stops switch is off.
-        if (!s.transitStops) {
+        if (!s.transitStops && model.transitLine == null) {
             val stops = if (s.transitFilterModes.isEmpty()) emptyList() else
                 model.kiteMap?.lineOwnedStopItems().orEmpty().filter { inside(viewport, it.location) }
-            var lineStopLabels = 0
-            for (stop in stops) {
+            val labelLimit = TransitLayers.stopLabelLimitForZoom(cameraZoom)
+            for ((index, stop) in stops.withIndex()) {
+                val glyph = TransitLayers.stopGlyph(stop.modes)
                 pins += MapPinItem(
                     id = stop.pinId,
                     lat = stop.location.lat, lng = stop.location.lng,
-                    title = stop.name, subtitle = stop.provider.label,
-                    kind = "transit-stop",
-                    colorHex = 0x0F766EL,
+                    title = stop.name,
+                    subtitle = listOf(stop.provider.label, TransitLayers.stopModesLabel(stop.modes)).joinToString(" · "),
+                    kind = glyph.key,
+                    colorHex = glyph.color,
                     selected = false,
                 )
-                if (cameraZoom >= 15.5 && lineStopLabels < 60) {
-                    lineStopLabels++
+                if (index < labelLimit) {
                     pins += MapPinItem(
                         id = "transit-stop-label:${stop.provider.key}:${stop.id}",
                         lat = stop.location.lat, lng = stop.location.lng,
                         title = stop.name, subtitle = "",
                         kind = "transit-stop-label",
-                        colorHex = 0x0F766EL,
+                        colorHex = glyph.color,
                         selected = false,
                     )
                 }
@@ -270,7 +275,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             polylines += MapPolylineItem(
                 id = "$prefix-$idx",
                 coords = path,
-                colorHex = if (leg.isWalk) 0x64748BL else TransitStyle.baseColor(leg),
+                colorHex = if (leg.isWalk) 0x64748BL else TransitStyle.mapColor(leg, dark),
                 width = TransitStyle.width(context, leg.isWalk, approximate),
                 dashed = TransitStyle.dashed(leg.isWalk, approximate),
                 isAlternative = false,
@@ -431,13 +436,14 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // 1b. Every ordered stop of the full service: stable ids, platform and times stay in the model.
     if (lineTrip != null) {
         val selectedStop = model.transitLine?.selectedStopId
-        lineTrip.rides.flatMap { it.stopTimes }.distinctBy { it.id ?: "${it.name}:${it.sequence}" }
-            .take(80)
+        val glyph = TransitLayers.stopGlyph(lineTrip.rides.map { it.mode })
+        TransitLayers.tripStops(lineTrip)
             .forEach { stop ->
                 val lat = stop.lat ?: return@forEach
                 val lng = stop.lng ?: return@forEach
+                val selected = selectedStop != null && stop.id == selectedStop
                 pins += MapPinItem(
-                    id = "transit-stop:${stop.id ?: "${stop.name}:${stop.sequence}"}",
+                    id = "transit-stop:${TransitLayers.tripStopKey(stop)}",
                     lat = lat,
                     lng = lng,
                     title = stop.name,
@@ -445,9 +451,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                         stop.platform?.let { "Platform $it" },
                         stop.at?.let { Fmt.time(it) },
                     ).joinToString(" · "),
-                    kind = "transit-stop",
-                    colorHex = 0x1F6FEBL,
-                    selected = selectedStop != null && stop.id == selectedStop,
+                    kind = glyph.key,
+                    colorHex = if (selected) 0x0055FFL else glyph.color,
+                    selected = selected,
                 )
             }
     }
@@ -455,6 +461,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // 1b2. Active ride: current and next stop stay visible while the full-line sheet is closed.
     model.transitJourney?.takeIf { it.phase?.kind == TransitPhaseKind.RIDE }?.let { journey ->
         val status = model.transitRideStatus
+        val glyph = TransitLayers.stopGlyph(listOfNotNull(journey.phase?.mode))
         journey.phase?.stopTimes.orEmpty()
             .filter { stop -> journeyStopMatches(stop, status) }
             .take(2)
@@ -467,8 +474,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     lat = lat, lng = lng,
                     title = listOfNotNull(if (next) "Next" else "Now", stop.name).joinToString(" · "),
                     subtitle = stop.platform?.let { "Platform $it" } ?: "",
-                    kind = "transit-stop",
-                    colorHex = if (next) 0x0055FFL else 0x0F766EL,
+                    kind = glyph.key,
+                    colorHex = if (next) 0x0055FFL else glyph.color,
                     selected = next,
                 )
             }
@@ -476,38 +483,50 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     // 1c. Provider stops at a city zoom: one pin per parent, with the child/provider ids in the
     // pin identity so a tap opens the same stop's board.
-    if (s.transitStops && cameraZoom >= 14.0 && (nav == null || model.transitJourney != null)) {
-        var stopLabels = 0
-        model.kiteMap?.transitStopItems().orEmpty().filter { inside(viewport, it.location) }.forEach { stop ->
-            pins += MapPinItem(
-                id = stop.pinId,
-                lat = stop.location.lat,
-                lng = stop.location.lng,
-                title = stop.name,
-                subtitle = listOfNotNull(stop.provider.label, stop.modes.joinToString(", ").takeIf { it.isNotEmpty() }).joinToString(" · "),
-                kind = "transit-stop",
-                colorHex = 0x0F766EL,
-                selected = false,
-            )
-            if (cameraZoom >= 15.5 && stopLabels < 60) {
-                stopLabels++
+    if (s.transitStops && model.transitLine == null &&
+        cameraZoom >= TransitLayers.STOP_MIN_ZOOM && (nav == null || model.transitJourney != null)
+    ) {
+        val labelLimit = TransitLayers.stopLabelLimitForZoom(cameraZoom)
+        model.kiteMap?.transitStopItems().orEmpty()
+            .filter { inside(viewport, it.location) }
+            .forEachIndexed { index, stop ->
+                val glyph = TransitLayers.stopGlyph(stop.modes)
                 pins += MapPinItem(
-                    id = "transit-stop-label:${stop.provider.key}:${stop.id}",
-                    lat = stop.location.lat, lng = stop.location.lng,
-                    title = stop.name, subtitle = "",
-                    kind = "transit-stop-label",
-                    colorHex = 0x0F766EL,
+                    id = stop.pinId,
+                    lat = stop.location.lat,
+                    lng = stop.location.lng,
+                    title = stop.name,
+                    subtitle = listOf(stop.provider.label, TransitLayers.stopModesLabel(stop.modes)).joinToString(" · "),
+                    kind = glyph.key,
+                    colorHex = glyph.color,
                     selected = false,
                 )
+                if (index < labelLimit) {
+                    pins += MapPinItem(
+                        id = "transit-stop-label:${stop.provider.key}:${stop.id}",
+                        lat = stop.location.lat, lng = stop.location.lng,
+                        title = stop.name, subtitle = "",
+                        kind = "transit-stop-label",
+                        colorHex = glyph.color,
+                        selected = false,
+                    )
+                }
             }
-        }
     }
 
     // 1d. Live transit vehicles. Fresh and stale are visibly different; a stale row is never
     // labelled live. Transitous does not publish live positions, so this only has Oběhy rows.
-    if ((s.transitVehicles || model.transitJourney != null) && cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)) {
-        val shownVehicles = if (s.transitVehicles) model.kiteMap?.transitVehicleItems().orEmpty()
-        else listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })
+    if ((s.transitVehicles || model.transitJourney != null || model.transitLine != null) &&
+        cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)
+    ) {
+        val inspected = model.transitLine
+        val shownVehicles = when {
+            inspected != null -> listOfNotNull(
+                model.kiteMap?.matchingVehicleFor(inspected.tripId, inspected.serviceDate)?.takeIf { it.isLive },
+            )
+            s.transitVehicles -> model.kiteMap?.transitVehicleItems().orEmpty()
+            else -> listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })
+        }
         shownVehicles.filter { inside(viewport, it.location) }.take(300).forEach { v ->
             pins += MapPinItem(
                 id = "transit-vehicle:${v.provider.key}:${v.id}",
@@ -521,7 +540,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     v.state.takeIf { it.isNotEmpty() },
                 ).joinToString(" · "),
                 kind = "transit-vehicle-${v.mode.lowercase().ifEmpty { "other" }}",
-                colorHex = if (v.stale) 0x94A3B8L else TransitStyle.baseColor(v.color, TransitLeg.Vehicle.of(v.mode)),
+                colorHex = if (v.stale) 0x94A3B8L
+                else TransitStyle.mapColor(v.color, TransitLeg.Vehicle.of(v.mode), dark),
                 selected = false,
             )
         }

@@ -51,12 +51,19 @@ data class Place(
         }
 
     companion object {
+        /** A stop opened from the transit layer; its sheet keeps only the name and departure rows. */
+        const val TRANSIT_STOP_CATEGORY = "transit-stop"
+
         fun fold(s: String): String =
             foldAccents(s).lowercase()
 
         private fun enc(s: String) = formEnc(s).replace("+", "%20")
     }
 }
+
+/** True for the clean transit-stop sheet, never for a regular POI that happens to be a station. */
+val Place.isTransitStopSheet: Boolean
+    get() = category == Place.TRANSIT_STOP_CATEGORY
 
 enum class TravelMode(val raw: Int, val label: String, val osrmBackend: String, val osrmProfile: String) {
     DRIVE(0, "Drive", "routed-car", "driving"),

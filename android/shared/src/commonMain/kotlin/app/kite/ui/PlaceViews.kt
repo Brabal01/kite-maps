@@ -43,6 +43,27 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun PlaceHeader(model: AppModel, place: Place) {
+    if (place.isTransitStopSheet) {
+        // A transit-layer stop is a board, not a POI: name and dismissal only.
+        Row(
+            Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                place.name,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = primaryText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 28.sp,
+                modifier = Modifier.weight(1f),
+            )
+            CircleIconButton(Icons.Filled.Close) { model.closePlace() }
+        }
+        return
+    }
     val dark = LocalDark.current
     val ctx = Phone
     val saved = AppSettings.isSaved(place)
@@ -116,6 +137,17 @@ fun PlaceHeader(model: AppModel, place: Place) {
 
 @Composable
 fun PlaceBody(model: AppModel, place: Place) {
+    if (place.isTransitStopSheet) {
+        // Only the stop's live/timetable rows: no Share, Navigate, Save, Street View, photos or
+        // general POI content. Regular POI details keep the existing sheet untouched.
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(bottom = 48.dp),
+        ) {
+            DepartureBoard(model, place)
+        }
+        return
+    }
     val ctx = Phone
     var tab by remember(place.id) { mutableIntStateOf(0) }
     // The time on the card is for the way you last travelled (drive, bike or walk), not always driving.
@@ -324,7 +356,9 @@ fun DepartureBoard(model: AppModel, place: Place) {
     }
     var board by remember(place.id, primary, fallback, supplement) { mutableStateOf<Transitous.Board?>(null) }
     var loaded by remember(place.id, primary, fallback, supplement) { mutableStateOf(false) }
-    LaunchedEffect(place.id, primary, fallback, supplement) {
+    var error by remember(place.id, primary, fallback, supplement) { mutableStateOf<String?>(null) }
+    var retry by remember(place.id, primary, fallback, supplement) { mutableIntStateOf(0) }
+    LaunchedEffect(place.id, primary, fallback, supplement, retry) {
         suspend fun fetch(provider: TransitProvider): Transitous.Board? = runCatching {
             if (provider == TransitProvider.OBEHY) {
                 val direct = place.id.removePrefix("${TransitProvider.OBEHY.key}:").takeIf { it != place.id }
@@ -373,16 +407,30 @@ fun DepartureBoard(model: AppModel, place: Place) {
         }
 
         while (true) {
-            val companion = supplement ?: fallback
             val firstRaw = fetch(primary)
-            val first = if (companion != null) enrichForMerge(firstRaw, primary) else firstRaw
-            // Automatic combines the tapped source with a reliably paired complement. Exact
-            // provider/service/trip rows are merged, never line-name matches.
-            val secondRaw = if (supplement != null) pairedSupplement() else fallback?.let { fetch(it) }
-            val second = if (companion != null) enrichForMerge(secondRaw, companion) else secondRaw
-            val chosen = TransitSourcePolicy.mergeBoards(first, second)
+            // Only a verified map-stop identity may combine the two providers. A generic place
+            // does not get an unpaired nearest board mixed in; the complementary source is used
+            // alone only when the primary source failed.
+            val secondProvider = when {
+                supplement != null -> supplement
+                tappedStop == null && firstRaw == null -> fallback
+                else -> null
+            }
+            val first = if (secondProvider != null) enrichForMerge(firstRaw, primary) else firstRaw
+            val secondRaw = when {
+                supplement != null -> pairedSupplement()
+                secondProvider != null -> fallback?.let { fetch(it) }
+                else -> null
+            }
+            val second = if (secondProvider != null) enrichForMerge(secondRaw, secondProvider) else secondRaw
+            val chosen = if (second != null) TransitSourcePolicy.mergeBoards(first, second) else first
             // A transient failure keeps the last valid board; a successful empty answer is shown.
-            if (chosen != null || !loaded) board = chosen
+            if (chosen != null) {
+                board = chosen
+                error = null
+            } else if (!loaded || board == null) {
+                error = Connectivity.explain("Couldn't load departures.")
+            }
             loaded = true
             delay(30_000)
         }
@@ -424,10 +472,19 @@ fun DepartureBoard(model: AppModel, place: Place) {
                             Text("Cancelled", fontSize = KType.caption2, fontWeight = FontWeight.SemiBold, color = Vela.closed)
                         } else {
                             Text(countdown(d.time), fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold,
-                                color = if (d.delayMinutes != null) Vela.open else primaryText)
-                            d.delayMinutes?.takeIf { it != 0 }?.let { late ->
-                                Text(if (late > 0) "$late min late" else "${-late} min early", fontSize = KType.caption2,
-                                    color = if (late > 0) Vela.closed else Vela.open)
+                                color = if (d.realtime) Vela.open else primaryText)
+                            if (!d.realtime) {
+                                Text("Scheduled", fontSize = KType.caption2, color = secondaryText)
+                            } else {
+                                val late = d.delayMinutes
+                                if (late == null || late == 0) {
+                                    // Real-time and scheduled are always labelled in text, not colour alone.
+                                    Text("Live", fontSize = KType.caption2, color = Vela.open)
+                                } else {
+                                    Text(if (late > 0) "$late min late" else "${-late} min early",
+                                        fontSize = KType.caption2,
+                                        color = if (late > 0) Vela.closed else Vela.open)
+                                }
                             }
                         }
                     }
@@ -441,6 +498,17 @@ fun DepartureBoard(model: AppModel, place: Place) {
                         ),
                     fontSize = KType.caption, color = secondaryText,
                 )
+            }
+            error != null -> Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(error!!, fontSize = KType.subheadline, color = secondaryText, modifier = Modifier.weight(1f))
+                PillButton("Retry", Icons.Filled.Refresh) {
+                    error = null
+                    loaded = false
+                    retry++
+                }
             }
             loaded -> Text("No departures from ${primary.label} at this stop right now.", fontSize = KType.subheadline, color = secondaryText)
             else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -531,9 +599,13 @@ fun StreetViewTile(model: AppModel, place: Place, height: Dp) {
 /** A transit line's badge in its own colors. A missing operator colour uses a type palette, not a guessed one. */
 @Composable
 fun LineChip(leg: TransitLeg) {
-    val bg = Color(0xFF000000 or TransitStyle.baseColor(leg))
-    val fg = Color(0xFF000000 or TransitStyle.textColor(leg))
-    Row(Modifier.height(22.dp).clip(RoundedCornerShape(5.dp)).background(bg).padding(horizontal = 6.dp),
+    val dark = LocalDark.current
+    val bgHex = TransitStyle.mapColor(leg.color, leg.vehicle, dark)
+    val bg = Color(0xFF000000 or bgHex)
+    val fg = Color(0xFF000000 or TransitStyle.readableText(leg.textColor, bgHex))
+    val edge = if (dark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.12f)
+    Row(Modifier.height(22.dp).clip(RoundedCornerShape(5.dp)).background(bg)
+        .border(1.dp, edge, RoundedCornerShape(5.dp)).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
             Icon(vehicleIcon(leg.vehicle), null, tint = fg, modifier = Modifier.size(12.dp))

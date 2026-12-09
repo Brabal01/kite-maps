@@ -57,6 +57,7 @@ private final class AuroraPolyline: MKPolyline {
     var casingWidth: CGFloat = 8.2
     var lineAlpha: CGFloat = 1.0
     var hasCasing: Bool = false
+    var casingColor: UIColor? = nil
     var isDashed: Bool = false
     var isAlternative: Bool = false
     var routeIndex: Int32 = -1
@@ -160,7 +161,9 @@ private final class AuroraPolylineRenderer: MKPolylineRenderer {
         context.saveGState()
         context.setLineCap(.round)
         context.setLineJoin(.round)
-        context.setStrokeColor(UIColor(white: 0.02, alpha: 0.52 * poly.lineAlpha).cgColor)
+        let casing = poly.casingColor?.withAlphaComponent(0.72 * poly.lineAlpha)
+            ?? UIColor(white: 0.02, alpha: 0.52 * poly.lineAlpha)
+        context.setStrokeColor(casing.cgColor)
         context.setLineWidth(casingWidth / zoomScale)
         if let path { context.addPath(path) }
         context.strokePath()
@@ -521,7 +524,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             present.insert(item.id)
             let count = item.coords.count
             let existing = renderedPolylines[item.id]
-            let styleKey = "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.casing)|\(item.routeIndex)"
+            let styleKey = "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.casing)|\(item.casingColorHex)|\(item.routeIndex)"
             let sameStyle = renderedPolylineStyle[item.id] == styleKey
             let stillOnMap = existing.map { isOverlayAttached($0) } ?? false
             if count >= 2, let existing, sameStyle, existing.pointCount == count, stillOnMap {
@@ -553,6 +556,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             applyRouteWidths(poly, zoom: routeZoom())
             poly.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
             poly.hasCasing = item.casing
+            poly.casingColor = item.casingColorHex != 0 ? uiColor(item.casingColorHex) : nil
             poly.isDashed = item.dashed
             poly.isAlternative = item.isAlternative
             poly.routeIndex = item.routeIndex
@@ -785,8 +789,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     /** Marker appearance from its stable annotation, used both on create and on a style-only update. */
     private func configureMarker(_ view: MKAnnotationView, ann: AuroraAnnotation) {
-        if ann.kind == "transit-stop" {
-            view.image = makeTransitStopImage(selected: ann.isSelectedPin)
+        if isTransitStopGlyphKind(ann.kind) {
+            view.image = makeTransitStopImage(kind: ann.kind, colorHex: ann.colorHex, selected: ann.isSelectedPin)
+            view.accessibilityLabel = accessibilityTransitLabel(ann)
             view.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
             view.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
             return
@@ -1327,12 +1332,13 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             return v
         }
 
-        if ann.kind == "transit-stop" {
+        if isTransitStopGlyphKind(ann.kind) {
             let id = "aurora.transit-stop"
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
             v.annotation = ann
             v.canShowCallout = false
-            v.image = makeTransitStopImage(selected: ann.isSelectedPin)
+            v.image = makeTransitStopImage(kind: ann.kind, colorHex: ann.colorHex, selected: ann.isSelectedPin)
+            v.accessibilityLabel = accessibilityTransitLabel(ann)
             v.centerOffset = CGPoint(x: 0, y: -10)
             v.displayPriority = ann.isSelectedPin ? .required : .defaultHigh
             v.zPriority = ann.isSelectedPin ? .max : .defaultUnselected
@@ -1570,22 +1576,58 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
-    /** A stop dot; the selected one is a filled Aurora marker, not a hidden state. */
-    private func makeTransitStopImage(selected: Bool) -> UIImage {
-        let size = CGSize(width: 22, height: 22)
+    /** Every transit glyph kind; the label kind is separate and must never match a stop marker. */
+    private func isTransitStopGlyphKind(_ kind: String) -> Bool {
+        switch kind {
+        case "transit-stop", "transit-stop-tram", "transit-stop-bus", "transit-stop-trolleybus",
+             "transit-stop-metro", "transit-stop-train", "transit-stop-coach", "transit-stop-ferry",
+             "transit-stop-mixed", "transit-stop-other":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /** The provider's parent station mode, with a compact hub for a genuine multi-mode stop. */
+    private func transitGlyphSymbol(for kind: String) -> String {
+        switch kind {
+        case "transit-stop-tram": return "tram.fill"
+        case "transit-stop-bus", "transit-stop-trolleybus", "transit-stop-coach": return "bus.fill"
+        case "transit-stop-metro": return "tram.fill.tunnel"
+        case "transit-stop-train": return "train.side.front.car"
+        case "transit-stop-ferry": return "sailboat.fill"
+        case "transit-stop-mixed": return "arrow.triangle.swap"
+        default: return "mappin"
+        }
+    }
+
+    private func accessibilityTransitLabel(_ ann: AuroraAnnotation) -> String {
+        [ann.title, ann.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /** A mode glyph; the selected one is a filled marker, not a hidden state. */
+    private func makeTransitStopImage(kind: String, colorHex: Int64, selected: Bool) -> UIImage {
+        let size = CGSize(width: 24, height: 24)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             let cg = ctx.cgContext
-            let rect = CGRect(x: 2, y: 2, width: 18, height: 18)
+            let color = uiColor(colorHex)
             UIColor.white.setFill()
-            cg.fillEllipse(in: rect)
-            let blue = UIColor(red: 0.12, green: 0.44, blue: 0.98, alpha: 1.0)
+            cg.fillEllipse(in: CGRect(x: 1.5, y: 1.5, width: 21, height: 21))
             if selected {
-                blue.setFill()
-                cg.fillEllipse(in: CGRect(x: 5, y: 5, width: 12, height: 12))
+                color.setFill()
+                cg.fillEllipse(in: CGRect(x: 3.5, y: 3.5, width: 17, height: 17))
             } else {
-                blue.setStroke()
-                cg.setLineWidth(3)
-                cg.strokeEllipse(in: CGRect(x: 4.5, y: 4.5, width: 13, height: 13))
+                color.setStroke()
+                cg.setLineWidth(2.5)
+                cg.strokeEllipse(in: CGRect(x: 4, y: 4, width: 16, height: 16))
+            }
+            let config = UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+            if let glyph = UIImage(systemName: transitGlyphSymbol(for: kind), withConfiguration: config)?
+                .withTintColor(selected ? .white : color, renderingMode: .alwaysOriginal) {
+                glyph.draw(in: CGRect(x: 7, y: 7, width: 10, height: 10))
+            } else {
+                (selected ? UIColor.white : color).setFill()
+                cg.fillEllipse(in: CGRect(x: 10, y: 10, width: 4, height: 4))
             }
         }
     }

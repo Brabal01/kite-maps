@@ -154,6 +154,45 @@ class TransitDetailTests {
     }
 
     @Test
+    fun providerHashColoursSurviveTheLineAndObehyDepartureParsersExactly() {
+        val linesJson = """
+        {"routes":[{"mode":"BUS","transitRoutes":[{"id":"R13","shortName":"13","color":"#0076a3","text_color":"#ffffff"}],
+          "pathSource":"ROUTED","routeIdx":13}],
+         "polylines":[{"polyline":{"points":"_p~iF~ps|U_ulLnnqC_mqNvxq`@","precision":5},"routeIndexes":[0]}]}
+        """.trimIndent()
+        val line = Transitous.parseLines(linesJson.encodeToByteArray()).single()
+        assertEquals(0x0076A3L, line.color, "a valid Transitous route colour is kept exactly")
+
+        val boardJson = """
+        {"stop":{"name":"Holická Grapo","location_id":"jdf:stop:13986"},
+         "departures":[{"trip_id":"jdf:trip:13","line":{"short_name":"13","mode":"bus",
+           "color":"#0076a3","text_color":"#ffffff"},"headsign":"Holice",
+           "scheduled":"2026-12-09T04:34:00+01:00","estimated":null,"status":"scheduled",
+           "service_date":"2026-12-09"}]}
+        """.trimIndent()
+        val row = assertNotNull(Obehy.parseDepartures(boardJson.encodeToByteArray())).departures.single()
+        assertEquals(0x0076A3L, row.color, "a valid Oběhy route colour is kept exactly")
+        assertEquals(0xFFFFFFL, row.textColor)
+        assertFalse(row.realtime, "no estimated time means scheduled, never live")
+    }
+
+    @Test
+    fun realProviderColoursAreExactAndOnlyMissingOnesBecomeLighterOnADarkMap() {
+        val exact = TransitLeg(false, "TRAM", line = "4", color = 0x1C1745, textColor = 0xFFFFFF)
+        assertEquals(0x1C1745L, TransitStyle.mapColor(exact, dark = false))
+        assertEquals(0x1C1745L, TransitStyle.mapColor(exact, dark = true),
+            "a real provider colour is never replaced by a theme approximation")
+        assertEquals(TransitStyle.baseColor(exact), TransitStyle.mapColor(exact, dark = true))
+
+        val missingBus = TransitStyle.mapColor(null, TransitLeg.Vehicle.BUS, dark = false)
+        val darkBus = TransitStyle.mapColor(null, TransitLeg.Vehicle.BUS, dark = true)
+        assertEquals(TransitStyle.fallbackColor(TransitLeg.Vehicle.BUS), missingBus)
+        assertEquals(TransitStyle.darkFallbackColor(TransitLeg.Vehicle.BUS), darkBus)
+        assertTrue(TransitStyle.luminance(darkBus) > TransitStyle.luminance(missingBus),
+            "the dark-map fallback is lighter and remains visibly a fallback, not a provider claim")
+    }
+
+    @Test
     fun appleTransitWidthsStayThinAndActiveWiderThanContext() {
         assertEquals(4.2, TransitStyle.width(context = false, walk = false, approximate = false))
         assertEquals(2.8, TransitStyle.width(context = true, walk = false, approximate = false))

@@ -1254,7 +1254,7 @@ fun LayersSheet(
     val lineStatus = when {
         !s.transitLines -> "Off"
         zoom != null && zoom < 10 -> "Zoom in"
-        selectedModes.isEmpty() -> "All modes"
+        selectedModes.isEmpty() -> "Choose a mode"
         else -> selectedModes.size.toString() + " modes"
     }
     ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark), dragHandle = null) {
@@ -1380,10 +1380,11 @@ fun LayersSheet(
                         s.transitVehicles = it
                     }
                     TransitToggleCard("Stops", when {
-                        !s.transitStops && s.transitLines && selectedModes.isNotEmpty() && zoom != null && zoom < 14 ->
-                            "Lines need zoom 14"
+                        !s.transitStops && s.transitLines && selectedModes.isNotEmpty() &&
+                            zoom != null && zoom < TransitLayers.LINE_OWNED_STOP_MIN_ZOOM ->
+                            "Lines need zoom ${TransitLayers.LINE_OWNED_STOP_MIN_ZOOM.toInt()}"
                         !s.transitStops -> "Off"
-                        zoom != null && zoom < 14 -> "Zoom in"
+                        zoom != null && zoom < TransitLayers.STOP_MIN_ZOOM -> "Zoom in"
                         else -> "On"
                     }, LayerFeatureRoles.stops, s.transitStops, Modifier.weight(1f)) {
                         s.transitStops = it
@@ -1393,19 +1394,24 @@ fun LayersSheet(
                     Text("Transitous publishes no live positions. Switch Public transport to Automatic or Oběhy for Czech live vehicles.",
                         fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
                 }
-                if (s.transitLines && selectedModes.isNotEmpty()) {
+                if (s.transitLines && selectedModes.isEmpty()) {
+                    Text("Pick a mode to show its lines, labels and line-owned stops. No line data is fetched until then.",
+                        fontSize = KType.caption2, color = secondaryText)
+                } else if (s.transitLines) {
                     Text("Mode filter: ${selectedModes.sortedBy { it.ordinal }.joinToString(" + ") { it.label }}. Stops for these lines appear from city zoom even when Stops is off.",
                         fontSize = KType.caption2, color = secondaryText)
                 }
-                if (s.transitLines && !s.transitStops && selectedModes.isNotEmpty() && zoom != null && zoom < 14) {
-                    Text("Zoom to 14 for stops belonging to the selected lines.",
+                if (s.transitLines && !s.transitStops && selectedModes.isNotEmpty() && zoom != null &&
+                    zoom < TransitLayers.LINE_OWNED_STOP_MIN_ZOOM
+                ) {
+                    Text("Zoom to ${TransitLayers.LINE_OWNED_STOP_MIN_ZOOM.toInt()} for stops belonging to the selected lines.",
                         fontSize = KType.caption2, color = secondaryText)
                 }
             }
 
             if (zoom != null && zoom < 10 && (s.transitLines || s.transitVehicles)) {
                 Text("Zoom in to see transit lines and live vehicles", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
-            } else if (zoom != null && zoom < 14 && s.transitStops) {
+            } else if (zoom != null && zoom < TransitLayers.STOP_MIN_ZOOM && s.transitStops) {
                 Text("Zoom in to see transit stops", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
             }
             if (liveCount != null && s.wazeOn && (s.wazeOnMap || s.wazeHeatmap)) {

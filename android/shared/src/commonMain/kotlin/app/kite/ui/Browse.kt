@@ -207,7 +207,11 @@ fun BrowseOverlay(model: AppModel) {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(place.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    PillButton("Directions", Icons.Filled.Navigation, filled = true) { model.openDirections(place) }
+                                    if (place.isTransitStopSheet) {
+                                        CircleIconButton(Icons.Filled.Close) { model.closePlace() }
+                                    } else {
+                                        PillButton("Directions", Icons.Filled.Navigation, filled = true) { model.openDirections(place) }
+                                    }
                                 }
                             },
                             header = { PlaceHeader(model, place) }, content = { PlaceBody(model, place) })
@@ -329,8 +333,8 @@ private fun HomeTransportModeRow(
 }
 
 /**
- * The top transit-mode filter strip. No chip selected means "no filter"; tapping one adds its
- * mode, tapping it again removes it. Closing the strip leaves the selection intact.
+ * The top transit-mode filter strip. Lines are explicit opt-in: no chip selected shows no lines.
+ * Tapping a chip adds its mode, tapping it again removes it. Closing the strip keeps the choice.
  */
 @Composable
 private fun TransitModeFilterBar(model: AppModel) {
@@ -341,7 +345,7 @@ private fun TransitModeFilterBar(model: AppModel) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                if (selected.isEmpty()) "Transit filter · all modes"
+                if (selected.isEmpty()) "Transit filter · choose a mode"
                 else "Transit filter · " + selected.sortedBy { it.ordinal }.joinToString(" + ") { it.label },
                 fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = primaryText,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,

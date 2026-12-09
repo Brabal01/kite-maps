@@ -56,12 +56,82 @@ enum class TransitFilterMode(val key: String, val label: String) {
     }
 }
 
+/** One compact map marker per physical stop, chosen from its provider modes. */
+enum class TransitStopGlyph(val key: String, val color: Long) {
+    TRAM("transit-stop-tram", 0xC2410CL),
+    BUS("transit-stop-bus", 0x1F6FEBL),
+    TROLLEYBUS("transit-stop-trolleybus", 0x7C3AEDL),
+    METRO("transit-stop-metro", 0x0F766EL),
+    TRAIN("transit-stop-train", 0x475569L),
+    COACH("transit-stop-coach", 0x0369A1L),
+    FERRY("transit-stop-ferry", 0x0369A1L),
+    /** Two or more provider modes share this parent station. */
+    MIXED("transit-stop-mixed", 0x0F766EL),
+    /** The provider gave no mode Kite knows; the marker stays a generic transit symbol. */
+    UNKNOWN("transit-stop-other", 0x0F766EL),
+}
+
 /**
  * Pure filtering, density and geometry rules shared by the Layers sheet, MapLibre and MapKit.
- * A mode selection is a filter only when at least one chip is active; an empty selection means
- * "no filter", which is what the default all-off strip shows.
+ * Lines are explicitly opt-in: an empty mode selection shows no lines and no mode chip selected.
+ * Stops remain independent, so an empty selection still shows all stops when that layer is on.
  */
 object TransitLayers {
+    /** Stops are useful from neighbourhood/city zoom, not only at the old zoom-14 cutoff. */
+    const val STOP_MIN_ZOOM = 12.5
+    const val STOP_LABEL_ZOOM = 14.5
+    const val LINE_OWNED_STOP_MIN_ZOOM = 13.0
+
+    private fun stopLimit(zoom: Double): Int = when {
+        zoom < 13.0 -> 40
+        zoom < 14.0 -> 70
+        zoom < 15.0 -> 100
+        else -> 140
+    }
+
+    fun stopLimitForZoom(zoom: Double): Int = stopLimit(zoom)
+
+    /** Labels appear only after the marker itself is readable, and only for the nearest few. */
+    fun stopLabelLimitForZoom(zoom: Double): Int = when {
+        zoom < STOP_LABEL_ZOOM -> 0
+        zoom < 15.5 -> 30
+        else -> 60
+    }
+
+    fun stopGlyph(modes: Iterable<String>): TransitStopGlyph {
+        val known = modes.mapNotNull { TransitFilterMode.fromRaw(it) }.toSet()
+        if (known.isEmpty()) return TransitStopGlyph.UNKNOWN
+        if (known.size > 1) return TransitStopGlyph.MIXED
+        return when (known.first()) {
+            TransitFilterMode.TRAM -> TransitStopGlyph.TRAM
+            TransitFilterMode.BUS -> TransitStopGlyph.BUS
+            TransitFilterMode.TROLLEYBUS -> TransitStopGlyph.TROLLEYBUS
+            TransitFilterMode.METRO -> TransitStopGlyph.METRO
+            TransitFilterMode.TRAIN -> TransitStopGlyph.TRAIN
+            TransitFilterMode.COACH -> TransitStopGlyph.COACH
+            TransitFilterMode.FERRY -> TransitStopGlyph.FERRY
+        }
+    }
+
+    /** Accessible/provider-facing mode list, never a single guessed mode. */
+    fun stopModesLabel(modes: Iterable<String>): String {
+        val known = modes.mapNotNull { TransitFilterMode.fromRaw(it) }.distinct()
+            .sortedBy { it.ordinal }
+        return if (known.isEmpty()) "Transit stop" else known.joinToString(", ") { it.label }
+    }
+
+    /**
+     * One-time upgrade from the old "empty selection means every line" behavior. A user who had
+     * explicitly switched Lines on keeps seeing lines; a fresh install has Lines off, so its empty
+     * set stays empty. Once the marker is written, clearing every chip really means no lines.
+     */
+    fun migrateModes(
+        saved: Set<TransitFilterMode>,
+        linesWereOn: Boolean,
+        markerPresent: Boolean,
+    ): Set<TransitFilterMode> =
+        if (!markerPresent && linesWereOn && saved.isEmpty()) TransitFilterMode.entries.toSet() else saved
+
     /** One provider parent station may carry several platform/mode rows; draw it once. */
     fun dedupeStops(stops: List<TransitStopPlace>, center: LatLng? = null): List<TransitStopPlace> =
         stops.groupBy { "${it.provider.key}:${it.parentId}" }.values.mapNotNull { group ->
@@ -80,11 +150,20 @@ object TransitLayers {
     fun modesOf(stop: TransitStopPlace): Set<TransitFilterMode> =
         TransitFilterMode.setOfModes(stop.modes)
 
+    /** Stops keep the independent switch: no chip selected means every stop, not none. */
     fun matches(selected: Set<TransitFilterMode>, modes: Set<TransitFilterMode>): Boolean =
         selected.isEmpty() || modes.any { it in selected }
 
+    /** Lines are explicit opt-in: no chip selected means no line at all. */
+    fun matchesLine(selected: Set<TransitFilterMode>, modes: Set<TransitFilterMode>): Boolean =
+        selected.isNotEmpty() && modes.any { it in selected }
+
     fun filterLines(lines: List<Transitous.Line>, selected: Set<TransitFilterMode>): List<Transitous.Line> =
-        lines.filter { matches(selected, modesOf(it)) }
+        lines.filter { matchesLine(selected, modesOf(it)) }
+
+    /** The line request is allowed only when the layer is on, a chip is active and zoom is useful. */
+    fun lineDataAllowed(zoom: Double, linesOn: Boolean, selected: Set<TransitFilterMode>): Boolean =
+        linesOn && selected.isNotEmpty() && zoom >= 10.0
 
     /** A provider answer may repeat one branch in both directions; one shape is enough. */
     fun dedupeBranches(lines: List<Transitous.Line>): List<Transitous.Line> {
@@ -168,6 +247,13 @@ object TransitLayers {
 
     fun lineStopPin(stop: TransitStopPlace): String = stop.pinId
 
+    /** Stable identity of one call while inspecting a run; a revisit resolves the same pin. */
+    fun tripStopKey(stop: TransitStop): String = stop.id ?: "${stop.name}:${stop.sequence}"
+
+    /** Exactly the inspected run's ordered calls, deduplicated by provider identity, never another trip. */
+    fun tripStops(trip: TransitTrip?, limit: Int = 80): List<TransitStop> =
+        trip?.rides?.flatMap { it.stopTimes }?.distinctBy(::tripStopKey)?.take(limit).orEmpty()
+
     /** Cull to the viewport, keep a predictable density cap and local lines above long-distance ones. */
     fun visibleLines(
         lines: List<Transitous.Line>,
@@ -175,7 +261,7 @@ object TransitLayers {
         selected: Set<TransitFilterMode>,
         bounds: SignalBounds? = null,
     ): List<Transitous.Line> {
-        if (zoom < 10.0) return emptyList()
+        if (zoom < 10.0 || selected.isEmpty()) return emptyList()
         val cap = when {
             zoom < 11.0 -> 60
             zoom < 13.0 -> 140
@@ -217,7 +303,7 @@ object TransitLayers {
 
     /** Stops for the Lines layer when standalone Stops is off, only at a useful city zoom. */
     fun lineOwnedStopsAllowed(zoom: Double, linesOn: Boolean, stopsOn: Boolean, selected: Set<TransitFilterMode>): Boolean =
-        linesOn && !stopsOn && selected.isNotEmpty() && zoom >= 14.0
+        linesOn && !stopsOn && selected.isNotEmpty() && zoom >= LINE_OWNED_STOP_MIN_ZOOM
 
     fun maxLineParts(lines: List<Transitous.Line>, limit: Int = 12): List<Transitous.Line> =
         lines.sortedWith(compareBy<Transitous.Line> { importance(it) }.thenBy { lineKey(it) }).take(max(0, limit))

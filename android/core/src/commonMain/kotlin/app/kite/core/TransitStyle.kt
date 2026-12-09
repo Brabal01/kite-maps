@@ -34,9 +34,30 @@ object TransitStyle {
         TransitLeg.Vehicle.OTHER -> 0x64748BL
     }
 
+    /**
+     * The same documented type palette, lifted for a dark basemap. Only a missing provider colour
+     * uses this; a real operator colour is never silently replaced.
+     */
+    fun darkFallbackColor(v: TransitLeg.Vehicle): Long = when (v) {
+        TransitLeg.Vehicle.WALK -> 0x94A3B8L
+        TransitLeg.Vehicle.BUS -> 0x60A5FAL
+        TransitLeg.Vehicle.TROLLEYBUS -> 0xA78BFAL
+        TransitLeg.Vehicle.TRAM -> 0xFB923CL
+        TransitLeg.Vehicle.METRO -> 0x2DD4BFL
+        TransitLeg.Vehicle.TRAIN -> 0x94A3B8L
+        TransitLeg.Vehicle.FERRY -> 0x38BDF8L
+        TransitLeg.Vehicle.OTHER -> 0x94A3B8L
+    }
+
     fun baseColor(leg: TransitLeg): Long = leg.color ?: fallbackColor(leg.vehicle)
 
     fun baseColor(color: Long?, vehicle: TransitLeg.Vehicle): Long = color ?: fallbackColor(vehicle)
+
+    /** A map stroke: preserve a real provider colour; lighten only the missing-colour fallback. */
+    fun mapColor(color: Long?, vehicle: TransitLeg.Vehicle, dark: Boolean): Long =
+        color ?: if (dark) darkFallbackColor(vehicle) else fallbackColor(vehicle)
+
+    fun mapColor(leg: TransitLeg, dark: Boolean): Long = mapColor(leg.color, leg.vehicle, dark)
 
     /** Provider text colour when it is readable, otherwise black or white with the better contrast. */
     fun textColor(leg: TransitLeg): Long = readableText(leg.textColor, baseColor(leg))

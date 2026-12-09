@@ -193,6 +193,9 @@ class AuroraStageGTransitSourcesTests {
         assertEquals(listOf(500L, 1_000L, 1_000L, 2_000L, 3_000L), merged.departures.map { it.time })
         assertEquals(1, merged.departures.count { it.tripId == "obehy-1" })
         assertTrue(merged.departures.any { it.tripId == "flix-1" }, "unpaired FlixBus must survive")
+        val flix = merged.departures.single { it.tripId == "flix-1" }
+        assertEquals(TransitProvider.TRANSITOUS, flix.provider, "unpaired FlixBus keeps its provenance")
+        assertFalse(flix.realtime, "a scheduled coach row is never relabelled live by merging")
         assertEquals(TransitProvider.AUTO, merged.provider)
         assertTrue(merged.departures.zipWithNext().all { (a, b) -> a.time <= b.time })
         // Parallel departures from the same line are not collapsed by line number.

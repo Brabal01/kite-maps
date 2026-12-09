@@ -76,27 +76,47 @@ object TransitSourcePolicy {
     fun mergeBoards(primary: Transitous.Board?, fallback: Transitous.Board?): Transitous.Board? {
         if (primary == null) return fallback
         if (fallback == null) return primary
-        val seen = HashSet<String>()
-        val rows = (primary.departures + fallback.departures)
-            .filter { seen.add(departureKey(it)) }
-            .sortedBy { it.time }
+        val ordered = (primary.departures + fallback.departures).sortedBy { it.time }
+        val rows = mutableListOf<Transitous.Departure>()
+        for (row in ordered) {
+            val key = departureKey(row)
+            val compatible = rows.withIndex().firstOrNull { (_, existing) ->
+                departureKey(existing) == key && !platformsConflict(existing, row)
+            }
+            if (compatible == null) {
+                // A new identity, or the same service at a different concrete platform.
+                rows += row
+                continue
+            }
+            // Confirmed identity: a real-time observation beats a scheduled row. Otherwise keep
+            // the primary-provider row (first in the merged order) rather than inventing data.
+            if (row.realtime && !compatible.value.realtime) rows[compatible.index] = row
+        }
         if (rows.isEmpty()) return primary
         val providers = rows.map { it.provider }.distinct()
         return primary.copy(
-            departures = rows,
+            departures = rows.sortedBy { it.time },
             provider = if (providers.size == 1) providers.single() else TransitProvider.AUTO,
         )
     }
 
+    private fun platformsConflict(a: Transitous.Departure, b: Transitous.Departure): Boolean {
+        val left = a.platform?.trim()?.lowercase().orEmpty()
+        val right = b.platform?.trim()?.lowercase().orEmpty()
+        return left.isNotEmpty() && right.isNotEmpty() && left != right
+    }
+
     private fun departureKey(d: Transitous.Departure): String =
         if (!d.tripId.isNullOrBlank()) {
-            // An exact provider trip id is a documented identity even across source labels. If
-            // the IDs differ, both rows stay as separate (often unpaired) services.
+            // An exact provider trip id + service day is a documented identity even across source
+            // labels. If the IDs differ, both rows stay as separate (often unpaired) services.
             "trip:${d.serviceDate ?: ""}:${d.tripId}"
         } else {
             // No provider trip id: do not collapse different directions/branches that happen to
-            // share a line number. Time, headsign and stop remain part of the identity.
-            "${d.provider.key}:${d.serviceDate ?: ""}:${d.line}:${d.headsign}:${d.time}:${d.stopId ?: ""}"
+            // share a line number. Provider, service day, time, headsign, stop and platform all
+            // remain part of the identity.
+            "${d.provider.key}:${d.serviceDate ?: ""}:${d.line}:${d.headsign}:${d.time}:" +
+                "${d.stopId ?: ""}:${d.platform ?: ""}"
         }
 }
 

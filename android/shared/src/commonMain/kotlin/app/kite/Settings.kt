@@ -73,9 +73,24 @@ object AppSettings {
     /** Stops and live vehicles are separate switches; neither downloads while off. */
     var transitStops by bool("transitStops")
     var transitVehicles by bool("transitVehicles")
-    /** All-off by default: an empty set means no mode filter, not "show nothing". */
+    /**
+     * Lines are explicit opt-in. Fresh defaults are empty: no chip selected and no line fetched.
+     * Existing non-empty saved choices are read unchanged; Stops and Live vehicles stay independent.
+     * A one-time marker migrates the old "empty means all lines" state only for users who had
+     * Lines switched on, then never overrides a deliberate clear.
+     */
     var transitFilterModes: Set<TransitFilterMode> by Pref("transitFilterModes",
-        { p -> TransitFilterMode.ofKeys(p.getStringSet("transitFilterModes").orEmpty()) },
+        { p ->
+            val saved = TransitFilterMode.ofKeys(p.getStringSet("transitFilterModes").orEmpty())
+            val marker = p.contains("transitModeOptIn")
+            val linesOn = p.contains("transitLines") && p.getBoolean("transitLines", false)
+            val migrated = TransitLayers.migrateModes(saved, linesWereOn = linesOn, markerPresent = marker)
+            if (!marker) {
+                p.putBoolean("transitModeOptIn", true)
+                if (migrated != saved) p.putStringSet("transitFilterModes", migrated.map { it.key }.toSet())
+            }
+            migrated
+        },
         { e, v -> e.putStringSet("transitFilterModes", v.map { it.key }.toSet()) })
     /**
      * Automatic is the default for new installs. Existing stored `obehy`/`transitous` values are

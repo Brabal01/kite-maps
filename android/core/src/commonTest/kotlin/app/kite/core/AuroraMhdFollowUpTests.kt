@@ -301,6 +301,49 @@ class AuroraMhdFollowUpTests {
     }
 
     @Test
+    fun confirmedTripIdentityPrefersRealtimeKeepsPlatformsAndNeverInventsATime() {
+        fun row(
+            trip: String,
+            time: Long,
+            serviceDate: String = "2026-12-08",
+            realtime: Boolean = false,
+            platform: String? = null,
+            provider: TransitProvider = TransitProvider.OBEHY,
+        ) = Transitous.Departure(
+            line = "13", mode = "bus", color = 0x1F6FEB, textColor = 0xFFFFFF,
+            headsign = "Holice", time = time, delayMinutes = null, tripId = trip,
+            stopId = "stop-1", scheduled = time, realtime = realtime,
+            platform = platform, provider = provider, serviceDate = serviceDate,
+        )
+        val primary = board(
+            TransitProvider.OBEHY,
+            row("trip-13", 1_000L, realtime = false, platform = "1"),
+        )
+        val supplement = board(
+            TransitProvider.OBEHY,
+            row("trip-13", 1_060L, realtime = true, platform = "1"),
+            row("trip-13", 1_120L, realtime = true, platform = "2"),
+            row("trip-13", 1_180L, realtime = true, platform = null),
+            row("trip-13", 2_000L, serviceDate = "2026-12-09", realtime = false, platform = "1"),
+        )
+        val merged = assertNotNull(TransitSourcePolicy.mergeBoards(primary, supplement))
+        // The scheduled primary row is replaced by the realtime row at the same platform.
+        assertEquals(1_060L, merged.departures.first { it.platform == "1" && it.serviceDate == "2026-12-08" }.time)
+        assertTrue(merged.departures.first { it.platform == "1" && it.serviceDate == "2026-12-08" }.realtime)
+        // Platform 2 is a separate concrete call, not a duplicate.
+        assertEquals(1, merged.departures.count { it.platform == "2" })
+        // A null platform is not evidence of another call; it dedupes with the compatible row.
+        assertEquals(1, merged.departures.count { it.serviceDate == "2026-12-08" && it.platform == "1" })
+        assertEquals(0, merged.departures.count { it.platform == null })
+        // A different service day is a different service identity, and remains scheduled.
+        val otherDay = merged.departures.single { it.serviceDate == "2026-12-09" }
+        assertFalse(otherDay.realtime)
+        assertEquals(3, merged.departures.size)
+        assertTrue(merged.departures.none { it.time == 1_180L }, "the null-platform duplicate must not survive")
+        assertEquals(TransitProvider.OBEHY, merged.provider)
+    }
+
+    @Test
     fun tripsSharingOnlyALineNumberAreNeverMerged() {
         val primary = board(TransitProvider.OBEHY, departure("11", "obehy-11", TransitProvider.OBEHY, 1_000))
         val supplement = board(

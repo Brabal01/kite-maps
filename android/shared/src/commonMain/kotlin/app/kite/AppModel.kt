@@ -1251,6 +1251,9 @@ class AppModel {
             id, safeFallback, mine = safeFallback, boarding = exactBoarding, loading = true,
             previousCamera = map?.cameraPosition, provider = provider, serviceDate = serviceDate,
         )
+        // The inspected run owns the transit map until it closes: cancel other line/stop fetches
+        // so a late layer answer cannot repopulate under the trip.
+        kiteMap?.enterTransitTrip()
         transitLineJob = scope.launch {
             val full = if (provider == TransitProvider.OBEHY && serviceDate.isNullOrEmpty()) null else runCatching {
                 if (provider == TransitProvider.OBEHY) Obehy.trip(id, serviceDate!!)
@@ -1323,11 +1326,14 @@ class AppModel {
     }
 
     fun closeTransitLine(restoreCamera: Boolean = true) {
+        val hadLine = transitLine != null
         val back = transitLine?.previousCamera
         transitLineJob?.cancel()
         transitLineJob = null
         transitLine = null
         if (restoreCamera) back?.let { map?.let { m -> MapCam.animate(m, CameraPosition.Builder(back).build(), ms = 400) } }
+        // The saved Lines/Stops switches were never changed; reload what they asked for.
+        if (hadLine) kiteMap?.restoreTransitLayersAfterTrip()
         mapTick++
     }
 
@@ -1350,7 +1356,7 @@ class AppModel {
             name = stop.name,
             location = LatLng(lat, lng),
             source = provider.key,
-            category = "transit",
+            category = Place.TRANSIT_STOP_CATEGORY,
             address = stop.platform?.let { "Platform $it" },
         )
         detent = SheetDetent.HALF
@@ -1377,10 +1383,10 @@ class AppModel {
             name = stop.name,
             location = stop.location,
             source = stop.provider.key,
-            category = "transit",
+            category = Place.TRANSIT_STOP_CATEGORY,
             address = listOfNotNull(
                 stop.provider.label,
-                stop.modes.joinToString(", ").takeIf { it.isNotEmpty() },
+                TransitLayers.stopModesLabel(stop.modes).takeIf { it != "Transit stop" },
             ).joinToString(" · "),
         )
         detent = SheetDetent.HALF

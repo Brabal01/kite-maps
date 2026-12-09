@@ -260,8 +260,8 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                     }
                     pinId.startsWith("transit-stop:") -> {
                         val id = pinId.removePrefix("transit-stop:")
-                        val stop = model.transitLine?.shownTrip?.rides?.flatMap { it.stopTimes }
-                            ?.firstOrNull { (it.id ?: "${it.name}:${it.sequence}") == id }
+                        val stop = TransitLayers.tripStops(model.transitLine?.shownTrip, limit = 500)
+                            .firstOrNull { TransitLayers.tripStopKey(it) == id }
                         if (stop != null) { haptic(); model.selectTransitStop(stop) }
                     }
                     pinId.startsWith("transit-place:") -> {
