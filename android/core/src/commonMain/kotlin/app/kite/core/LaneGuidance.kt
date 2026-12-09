@@ -60,7 +60,7 @@ object LaneGuidance {
             val m = maneuvers[i]
             if (m.type != ManeuverType.STRAIGHT) continue
             val lanes = m.usableLanes
-            if (lanes.isEmpty()) continue
+            if (lanes.isEmpty() || lanes.any { it.synthetic }) continue
             val at = m.lanesAt ?: m.alongMeters
             if (!at.isFinite()) continue
             val distance = at - traveledMeters
@@ -102,6 +102,17 @@ object LaneGuidance {
         if (!active && valid.size >= lanes.size) return null
         return LaneAdvice(first = first, last = valid.last(), total = lanes.size, count = valid.size)
     }
+
+    /**
+     * The compact strip shown directly under the current maneuver: provider arrows only, in the
+     * same distance window used by the HUD. Advice is not part of this visibility decision.
+     */
+    fun hudStrip(m: Maneuver?, distanceMeters: Double?, mode: TravelMode): List<Lane>? =
+        if (mode != TravelMode.DRIVE || m == null || distanceMeters == null ||
+            distanceMeters < 0.0 || distanceMeters >= MAX_AHEAD_METERS
+        ) {
+            null
+        } else LaneGuide.strip(m)
 
     /** The short English lane phrase used by the existing voice guidance. */
     fun adviceEnglish(advice: LaneAdvice): String {
@@ -161,6 +172,19 @@ object LaneGuidance {
  * produce a lane recommendation on its own.
  */
 object LaneGuide {
+    /**
+     * The visible arrow strip. Structure is enough: ≥2 provider arrows on this maneuver's own
+     * approach. A preferred-lane recommendation is optional and never required to draw honest
+     * ordered arrows. Synthetic merge geometry and textual hints are never lanes.
+     */
+    fun strip(m: Maneuver): List<Lane>? {
+        val lanes = m.usableLanes
+        if (lanes.size <= 1 || lanes.any { it.synthetic }) return null
+        if (lanes.count { it.indications.isNotEmpty() } < 2) return null
+        return lanes
+    }
+
+    /** Advice-bearing view kept for callers that need the spoken/visual recommendation. */
     fun lanes(m: Maneuver): Pair<List<Lane>, String>? {
         if (m.usableLanes.size <= 1) return null
         return named(m.usableLanes)

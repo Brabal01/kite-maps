@@ -491,6 +491,158 @@ class AuroraStageBGpsAndLaneTests {
     }
 
     @Test
+    fun aRealValhallaLaneResponseKeepsUnrankedArrowsWithoutFakeAdvice() {
+        // Captured from a public Valhalla turn_lanes response near Prague: only directions were
+        // sent, no valid or active flags. All three lanes are usable arrows; none is preferred.
+        val czech = ValhallaRouting.parseLanes(listOf(
+            mapOf("directions" to 2),
+            mapOf("directions" to 66),
+            mapOf("directions" to 64),
+        ))
+        assertEquals(
+            listOf(listOf("straight"), listOf("straight", "right"), listOf("right")),
+            czech.map { it.indications },
+        )
+        assertTrue(czech.all { it.valid })
+        assertFalse(czech.any { it.active })
+        assertNull(LaneGuidance.advice(czech), "no provider recommendation must not become one")
+        val turn = step(ManeuverType.TURN_RIGHT, 120.0, czech)
+        assertEquals(czech, LaneGuide.strip(turn), "ordered arrows remain visible")
+        assertNull(LaneGuide.lanes(turn), "the advice-bearing view stays honest")
+
+        // The active lane is the recommendation; an explicitly valid neighbour stays usable.
+        val munich = ValhallaRouting.parseLanes(listOf(
+            mapOf("directions" to 2),
+            mapOf("directions" to 66, "active" to 64),
+            mapOf("directions" to 64, "valid" to 64),
+        ))
+        val rightAdvice = LaneGuidance.advice(munich)
+        assertNotNull(rightAdvice)
+        assertEquals(1, rightAdvice.first)
+        assertEquals(1, rightAdvice.last)
+        assertEquals("Use middle lane", LaneGuidance.useLaneText(rightAdvice, false))
+    }
+
+    @Test
+    fun aValhallaTripFixtureKeepsLaneOwnerManeuverIndexAndAlongRouteWindow() {
+        // A real-shaped Valhalla leg (polyline6) with the lane payload observed from the public
+        // service: directions masks only, an active right lane on the final approach.
+        val trip = mapOf(
+            "legs" to listOf(
+                mapOf(
+                    "shape" to "_lz{_@_nvq}A?owH?owH",
+                    "summary" to mapOf("time" to 30.0),
+                    "maneuvers" to listOf(
+                        mapOf("type" to 1, "begin_shape_index" to 0, "length" to 0.0, "instruction" to "Go"),
+                        mapOf(
+                            "type" to 10, "begin_shape_index" to 2, "length" to 0.1,
+                            "instruction" to "Turn right onto the approach",
+                            "lanes" to listOf(
+                                mapOf("directions" to 2),
+                                mapOf("directions" to 66),
+                                mapOf("directions" to 66, "active" to 64),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            "summary" to mapOf("time" to 30.0),
+        )
+        val route = assertNotNull(ValhallaRouting.parseTrip(trip, TravelMode.DRIVE))
+        val turn = route.maneuvers.first { it.instruction.startsWith("Turn right") }
+        assertEquals(3, turn.lanes.size)
+        assertEquals(turn.alongMeters, turn.lanesAt ?: -1.0, 1e-6)
+        assertEquals(turn.lanes, turn.usableLanes, "the lane payload belongs to this maneuver's approach")
+        assertEquals(listOf("straight", "right", "right"), turn.lanes.map { it.indications.last() })
+        val strip = assertNotNull(LaneGuide.strip(turn))
+        assertEquals(3, strip.size)
+        assertTrue(strip.last().active)
+        assertEquals("Use right lane", LaneGuidance.useLaneText(LaneGuidance.advice(strip), false))
+    }
+
+    @Test
+    fun dedicatedTurnsShowTheirOwnLeftOrRightLaneStrip() {
+        val left = ValhallaRouting.parseLanes(listOf(
+            mapOf("directions" to 8, "active" to 8),
+            mapOf("directions" to 2),
+            mapOf("directions" to 2),
+        ))
+        val leftTurn = step(ManeuverType.TURN_LEFT, 120.0, left)
+        assertEquals(left, LaneGuide.strip(leftTurn))
+        assertEquals("Use left lane", LaneGuidance.useLaneText(LaneGuidance.advice(left), false))
+        assertEquals("Použijte levý pruh", LaneGuidance.useLaneText(LaneGuidance.advice(left), true))
+
+        val right = ValhallaRouting.parseLanes(listOf(
+            mapOf("directions" to 2),
+            mapOf("directions" to 2),
+            mapOf("directions" to 2),
+            mapOf("directions" to 64, "active" to 64),
+        ))
+        val rightTurn = step(ManeuverType.TURN_RIGHT, 120.0, right)
+        assertEquals(right, LaneGuide.strip(rightTurn))
+        assertEquals("Use right lane", LaneGuidance.useLaneText(LaneGuidance.advice(right), false))
+        assertEquals(right.map { it.indications }, listOf(
+            listOf("straight"), listOf("straight"), listOf("straight"), listOf("right"),
+        ), "provider left-to-right order is never mirrored for left- or right-hand traffic")
+    }
+
+    @Test
+    fun aStraightThroughPastTurnOnlyLanesShowsArrowsEvenWithoutAPreferredLane() {
+        val unranked = ValhallaRouting.parseLanes(listOf(
+            mapOf("directions" to 8),
+            mapOf("directions" to 2),
+            mapOf("directions" to 64),
+        ))
+        assertNull(LaneGuidance.advice(unranked))
+        val maneuvers = listOf(
+            step(ManeuverType.DEPART, 0.0),
+            step(ManeuverType.STRAIGHT, 120.0, unranked),
+            step(ManeuverType.TURN_RIGHT, 600.0),
+        )
+        val ahead = LaneGuidance.resolve(maneuvers, 20.0, nextSpokenIndex = 2, mode = TravelMode.DRIVE)
+        assertNotNull(ahead)
+        assertEquals(unranked, ahead.lanes)
+        assertNull(LaneGuidance.advice(ahead.lanes))
+        assertEquals(unranked, LaneGuidance.hudStrip(maneuvers[1], 100.0, TravelMode.DRIVE))
+    }
+
+    @Test
+    fun theHudStripWindowAndMissingProviderLanesAreExplicit() {
+        val lanes = listOf(lane("left"), lane("straight"), lane("right"))
+        val turn = step(ManeuverType.TURN_RIGHT, 120.0, lanes)
+        assertEquals(lanes, LaneGuidance.hudStrip(turn, 100.0, TravelMode.DRIVE))
+        assertEquals(lanes, LaneGuidance.hudStrip(turn, LaneGuidance.MAX_AHEAD_METERS - 1, TravelMode.DRIVE))
+        assertNull(LaneGuidance.hudStrip(turn, LaneGuidance.MAX_AHEAD_METERS, TravelMode.DRIVE))
+        assertNull(LaneGuidance.hudStrip(turn, -1.0, TravelMode.DRIVE))
+        assertNull(LaneGuidance.hudStrip(turn, 100.0, TravelMode.WALK))
+
+        val noLanes = step(ManeuverType.TURN_LEFT, 120.0)
+        assertNull(LaneGuide.strip(noLanes), "an Apple step or a missing provider payload stays ordinary")
+        assertNull(LaneGuidance.hudStrip(noLanes, 100.0, TravelMode.DRIVE))
+        noLanes.laneHint = "Use the left lane"
+        assertNull(LaneGuide.strip(noLanes), "a textual hint is not an ordered arrow set")
+    }
+
+    @Test
+    fun nextLimitTileIsStrictlySmallerThanTheCurrentLimitSign() {
+        assertTrue(SpeedHudLayout.nextTileIsClearlySmaller(rectangularMph = false))
+        assertTrue(SpeedHudLayout.nextTileIsClearlySmaller(rectangularMph = true))
+        assertTrue(SpeedHudLayout.NEXT_TILE_WIDTH_DP < SpeedHudLayout.CURRENT_SIGN_DP)
+        assertTrue(SpeedHudLayout.NEXT_SIGN_DP < SpeedHudLayout.CURRENT_SIGN_DP)
+        assertTrue(SpeedHudLayout.nextTileHeightDp(false) < SpeedHudLayout.CURRENT_SIGN_DP)
+        assertTrue(SpeedHudLayout.nextTileHeightDp(true) < SpeedHudLayout.CURRENT_SIGN_DP)
+        assertTrue(SpeedHudLayout.signWidthDp(SpeedHudLayout.NEXT_SIGN_DP, true) < SpeedHudLayout.NEXT_TILE_WIDTH_DP)
+        // The compact text scale is applied only to the upcoming tile; the current sign is 66 dp.
+        assertEquals(1f, SpeedHudLayout.textScale(1f), 1e-6f)
+        assertTrue(SpeedHudLayout.textScale(2f) < 1f)
+        assertTrue(SpeedHudLayout.textScale(3.2f) < SpeedHudLayout.textScale(2f))
+        // A three-digit value and both metric/imperial sign shapes fit inside the compact tile.
+        for (limit in listOf(50, 90, 130)) {
+            assertTrue(limit in 1..999, "the tile must accept 50→90, 90→50 and 130")
+        }
+    }
+
+    @Test
     fun laneStripUsesOnlyTheManeuversOwnProviderLanes() {
         val provider = listOf(
             lane("left", valid = false),

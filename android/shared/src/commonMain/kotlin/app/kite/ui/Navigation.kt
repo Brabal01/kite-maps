@@ -1127,9 +1127,8 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
 
     // A closer provider straight-through intersection owns the banner while it is ahead. The next
     // spoken turn stays visible in "Then"; once the lane point is passed this disappears by itself.
-    // Only a strip that genuinely distinguishes a recommendation creates the straight-lane card.
-    val laneAhead = if (!preview && isDriving) nav.laneAhead
-        ?.takeIf { LaneGuidance.advice(it.lanes) != null } else null
+    // Ordered provider arrows are enough for the strip; a recommended-lane phrase is optional.
+    val laneAhead = if (!preview && isDriving) nav.laneAhead else null
     if (laneAhead != null) {
         StraightLaneBanner(model, nav, laneAhead, previewIndex, swipeThreshold)
         return
@@ -1169,10 +1168,11 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
         return
     }
 
-    // Driving lane guidance only — never shown in walking mode (R09 / spec 3.4). Provider lanes
-    // that do not distinguish a recommendation produce no strip and no "Use lane" copy.
-    val lanes = if (isDriving && m != null && distance != null && distance < 1_500) LaneGuide.lanes(m) else null
-    val laneAdvice = lanes?.first?.let { LaneGuidance.advice(it) }
+    // Driving lane guidance only — never shown in walking mode (R09 / spec 3.4). Valid ordered
+    // provider arrows render even when the provider does not name a preferred lane; only the
+    // "Use … lane(s)" copy is omitted in that case.
+    val lanes = LaneGuidance.hudStrip(m, distance, nav.route.mode)
+    val laneAdvice = lanes?.let { LaneGuidance.advice(it) }
 
     Column(
         Modifier
@@ -1252,7 +1252,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
 
         // Driving-only lane bar matching R03/R08. A hint without actual lane data leaves the
         // ordinary instruction and traffic-light row; no empty lane strip is drawn.
-        if (lanes != null && m != null && laneAdvice != null) {
+        if (lanes != null && m != null) {
             Row(
                 Modifier
                     .align(Alignment.CenterHorizontally)
@@ -1263,7 +1263,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                LaneStrip(lanes.first, m.type, m.roundabout?.let { it.exits.getOrNull(it.taken) })
+                LaneStrip(lanes, m.type, m.roundabout?.let { it.exits.getOrNull(it.taken) })
                 NavText.useLaneAdvice(laneAdvice)?.let {
                     Text(it, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1335,7 +1335,7 @@ private fun StraightLaneBanner(
             Text(Fmt.distance(ahead.distanceMeters), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold,
                 color = Color.White, maxLines = 1)
         }
-        if (ahead.lanes.isNotEmpty()) {
+        if (ahead.lanes.size >= 2) {
             Row(
                 Modifier
                     .align(Alignment.CenterHorizontally)
@@ -1439,32 +1439,52 @@ fun SpeedBadge(mps: Double, limitKmh: Double?, coming: LimitDrop? = null) {
  */
 @Composable
 fun NextLimitTile(drop: LimitDrop) {
-    Column(Modifier.width(68.dp).glass(RoundedCornerShape(18.dp)).padding(top = 8.dp, bottom = 6.dp)
-        .semantics { contentDescription = "Limit changes to ${if (Fmt.metric) drop.kmh.roundToInt() else Fmt.postedMph(drop.kmh)} in ${Fmt.distance(drop.meters)}" },
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        SpeedLimitSign(drop.kmh, 40.dp)
-        Text(Fmt.distance(drop.meters), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+    val fontScale = LocalDensity.current.fontScale
+    val compact = SpeedHudLayout.textScale(fontScale)
+    Column(
+        Modifier.width(SpeedHudLayout.NEXT_TILE_WIDTH_DP.dp).glass(RoundedCornerShape(16.dp))
+            .padding(
+                top = SpeedHudLayout.NEXT_TILE_TOP_PADDING_DP.dp,
+                bottom = SpeedHudLayout.NEXT_TILE_BOTTOM_PADDING_DP.dp,
+            )
+            .semantics { contentDescription = "Limit changes to ${if (Fmt.metric) drop.kmh.roundToInt() else Fmt.postedMph(drop.kmh)} in ${Fmt.distance(drop.meters)}" },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(SpeedHudLayout.NEXT_TILE_SPACING_DP.dp),
+    ) {
+        SpeedLimitSign(drop.kmh, SpeedHudLayout.NEXT_SIGN_DP.dp, textScale = compact)
+        Text(
+            Fmt.distance(drop.meters),
+            fontSize = (SpeedHudLayout.NEXT_DISTANCE_FONT_SP * compact).sp,
+            fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
 /** The posted limit: a US-style white sign in miles, a round red-ringed one in kilometers or in Britain. */
 @Composable
-fun SpeedLimitSign(kmh: Double, size: Dp = 56.dp) {
+fun SpeedLimitSign(kmh: Double, size: Dp = 56.dp, textScale: Float = 1f) {
     if (Fmt.metric || Fmt.yards) {
         val n = if (Fmt.metric) kmh.roundToInt() else Fmt.postedMph(kmh)
         Box(Modifier.size(size).shadow(2.dp, CircleShape).clip(CircleShape).background(Color.White)
             .border(size * 0.11f, hex(0xD93025), CircleShape), contentAlignment = Alignment.Center) {
-            Text("$n", fontSize = (size.value * 0.4f).sp, fontWeight = FontWeight.ExtraBold, color = Color.Black)
+            Text("$n", fontSize = (size.value * 0.4f * textScale).sp, fontWeight = FontWeight.ExtraBold, color = Color.Black)
         }
     } else {
         // OSM limits in the US are mapped in mph; round back to the posted number.
         val mph = Fmt.postedMph(kmh)
-        Column(Modifier.size(size * 0.86f, size * 1.07f).shadow(5.dp, RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp))
-            .background(Color.White).padding(2.dp).border(2.dp, Color.Black, RoundedCornerShape(5.dp)),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text("SPEED\nLIMIT", fontSize = (size.value * 0.14f).sp, fontWeight = FontWeight.Bold, color = Color.Black, textAlign = TextAlign.Center,
-                lineHeight = (size.value * 0.15f).sp)
-            Text("$mph", fontSize = (size.value * 0.4f).sp, fontWeight = FontWeight.ExtraBold, color = Color.Black, lineHeight = (size.value * 0.42f).sp)
+        Column(
+            Modifier.size(
+                SpeedHudLayout.signWidthDp(size.value, rectangularMph = true).dp,
+                SpeedHudLayout.signHeightDp(size.value, rectangularMph = true).dp,
+            ).shadow(5.dp, RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp))
+                .background(Color.White).padding(2.dp).border(2.dp, Color.Black, RoundedCornerShape(5.dp)),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+        ) {
+            Text("SPEED\nLIMIT", fontSize = (size.value * 0.14f * textScale).sp, fontWeight = FontWeight.Bold, color = Color.Black, textAlign = TextAlign.Center,
+                lineHeight = (size.value * 0.15f * textScale).sp)
+            Text("$mph", fontSize = (size.value * 0.4f * textScale).sp, fontWeight = FontWeight.ExtraBold, color = Color.Black,
+                lineHeight = (size.value * 0.42f * textScale).sp)
         }
     }
 }
@@ -2326,6 +2346,7 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
     }
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         val anyActive = lanes.any { it.active }
+        val anyInvalid = lanes.any { !it.valid }
         // Every provider lane is drawn in its physical left-to-right order: trimming the strip
         // would make a right-lane recommendation point at a lane that is not on screen.
         val laneW = when {
@@ -2340,8 +2361,10 @@ fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?) {
                 return@forEach
             }
             val usable = lane.valid || lane.active
-            // Provider-native active is the strongest; otherwise a valid OSRM lane is the recommendation.
-            val recommended = lane.active || (!anyActive && lane.valid)
+            // A provider-active lane is the strongest recommendation. Without one, an explicit
+            // invalid/valid split also distinguishes the usable lanes; all-valid unranked lanes
+            // remain honest neutral arrows, never a fabricated preferred lane.
+            val recommended = lane.active || (!anyActive && anyInvalid && lane.valid)
             Box(
                 Modifier
                     .size(laneW, laneH)

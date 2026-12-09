@@ -167,13 +167,23 @@ object ValhallaRouting {
     /**
      * Valhalla lane bits: 2 straight, 4 sharp left, 8 left, 16 slight left, 32 slight right,
      * 64 right, 128 sharp right, 256 reverse, 512 merge left, 1024 merge right.
-     * The response's array order is physical left to right and is preserved.
+     *
+     * Valhalla usually sends only `directions`, often only an `active` mask on the recommended
+     * lane, and omits `valid` entirely. A direction-bearing lane without an explicit valid flag is
+     * usable; treating omission as false was dropping every real Valhalla arrow. The response's
+     * array order is physical left to right and is preserved.
      */
-    private fun parseLanes(raw: List<*>?): List<Lane> = raw.orEmpty().mapNotNull { item ->
+    internal fun parseLanes(raw: List<*>?): List<Lane> = raw.orEmpty().mapNotNull { item ->
         val lane = item as? Map<String, Any?> ?: return@mapNotNull null
-        val dirs = lane["directions"]?.int() ?: 0
-        val validMask = lane["valid"]?.int() ?: lane["active"]?.int() ?: 0
-        val activeMask = lane["active"]?.int() ?: 0
+        val dirs = laneMask(lane["directions"])
+        val activeMask = laneMask(lane["active"])
+        val validRaw = lane["valid"]
+        val valid = when (validRaw) {
+            null -> dirs != 0
+            is Boolean -> validRaw && dirs != 0
+            else -> laneMask(validRaw) != 0 && dirs != 0
+        }
+        val active = activeMask != 0 && dirs != 0
         val ind = mutableListOf<String>()
         if (dirs and 4 != 0) ind += "sharp left"
         if (dirs and 8 != 0) ind += "left"
@@ -183,6 +193,27 @@ object ValhallaRouting {
         if (dirs and 32 != 0) ind += "slight right"
         if (dirs and 64 != 0) ind += "right"
         if (dirs and 128 != 0) ind += "sharp right"
-        Lane(ind.distinct(), valid = validMask != 0 && ind.isNotEmpty(), active = activeMask != 0 && ind.isNotEmpty())
+        Lane(ind.distinct(), valid = valid, active = active)
+    }
+
+    private val laneBits = mapOf(
+        "sharp left" to 4, "left" to 8, "slight left" to 16, "straight" to 2, "through" to 2,
+        "slight right" to 32, "right" to 64, "sharp right" to 128, "uturn" to 256, "reverse" to 256,
+        "merge left" to 512, "merge right" to 1024,
+    )
+
+    /** Valhalla normally sends an integer bitmask; accept string/list forms from other instances. */
+    private fun laneMask(raw: Any?): Int = when (raw) {
+        is Number -> raw.toInt()
+        is Boolean -> if (raw) 1 else 0
+        is String -> raw.toIntOrNull() ?: (laneBits[raw.lowercase()] ?: 0)
+        is List<*> -> raw.sumOf { item ->
+            when (item) {
+                is Number -> item.toInt()
+                is String -> laneBits[item.lowercase()] ?: 0
+                else -> 0
+            }
+        }
+        else -> 0
     }
 }
