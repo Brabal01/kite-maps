@@ -1140,8 +1140,9 @@ class KiteMap(private val model: AppModel) {
             val places = listOfNotNull(LocationService.last?.coord)
             WazeHistory.sweepIfDue(places, scope)
         }
-        if (fakeWaze || !s.wazeOn || !(s.wazeOnMap || s.wazeHeatmap) || m.cameraPosition.zoom < 10 || wazeFetch != null || now() - wazeFailedAt <= 60_000) return
-        val waitMs = (if (model.nav != null) 90_000 else 5_000) - (now() - wazeAskedAt)
+        if (fakeWaze || !s.wazeOn || !(s.wazeOnMap || s.wazeHeatmap) || m.cameraPosition.zoom < 10 || wazeFetch != null ||
+            now() - wazeFailedAt <= WazeRefreshPolicy.failureFloorMs) return
+        val waitMs = (if (model.nav != null) WazeRefreshPolicy.guidedIntervalMs else WazeRefreshPolicy.browseReaskMs) - (now() - wazeAskedAt)
         if (waitMs > 0) {
             if (!wazeRetryQueued) {
                 wazeRetryQueued = true
@@ -1151,7 +1152,8 @@ class KiteMap(private val model: AppModel) {
         }
         val b = m.visibleBounds ?: return
         wazeBox?.let { r ->
-            if (b.latitudeSouth >= r.s && b.longitudeWest >= r.w && b.latitudeNorth <= r.n && b.longitudeEast <= r.e && now() - wazeAt < 120_000) return
+            if (b.latitudeSouth >= r.s && b.longitudeWest >= r.w && b.latitudeNorth <= r.n && b.longitudeEast <= r.e &&
+                now() - wazeAt < WazeRefreshPolicy.browseAreaCacheMs) return
         }
         val dLat = (b.latitudeNorth - b.latitudeSouth) * 0.3; val dLng = (b.longitudeEast - b.longitudeWest) * 0.3
         val box = Box(b.latitudeSouth - dLat, b.longitudeWest - dLng, b.latitudeNorth + dLat, b.longitudeEast + dLng)

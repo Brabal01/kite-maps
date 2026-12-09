@@ -138,11 +138,11 @@ class Cruise(private val scope: CoroutineScope) {
         }
     }
 
-    /** Drivers' reports within about 4 km, asked again every 90 seconds or 2 km. */
+    /** Drivers' reports within about 4 km, asked again at the existing safe guided window or after 2 km. */
     private fun loadWaze(f: Fix) {
         if (!AppSettings.wazeOn || wazeLoading) return
         val now = nowMillis()
-        if (now - wazeAt < 90_000 && wazeFrom?.let { it.distanceTo(f.coord) <= 2_000 } == true) return
+        if (now - wazeAt < WazeRefreshPolicy.guidedIntervalMs && wazeFrom?.let { it.distanceTo(f.coord) <= 2_000 } == true) return
         wazeLoading = true
         wazeAt = now
         wazeFrom = f.coord

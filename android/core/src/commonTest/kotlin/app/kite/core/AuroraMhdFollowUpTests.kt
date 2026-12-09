@@ -64,9 +64,9 @@ class AuroraMhdFollowUpTests {
         val published = mutableListOf<Long>()
 
         repeat(2) { cycle ->
-            now += ObehyVehicleStore.freshMs + 1_000L
+            now += ObehyVehicleStore.revalidationMs + 1_000L
             val due = TransitVehicleRefresh.dueCells(listOf(cell), store, now)
-            assertEquals(listOf(cell), due, "stationary cycle ${cycle + 1} must be due after TTL")
+            assertEquals(listOf(cell), due, "stationary cycle ${cycle + 1} must be due after the revalidation window")
             val answer = Obehy.VehiclesAnswer(listOf(vehicle("v1", now)), 200)
             val gate = TransitResponseGate()
             val token = gate.begin()
@@ -79,7 +79,84 @@ class AuroraMhdFollowUpTests {
         }
         assertEquals(2, published.size)
         assertTrue(published[1] > published[0], "the second fetch must publish a newer position")
-        assertTrue(published[1] - published[0] > ObehyVehicleStore.freshMs)
+        assertTrue(published[1] - published[0] > ObehyVehicleStore.revalidationMs)
+    }
+
+    @Test
+    fun aStationaryVisibleCellMakesThreeRealRequestsAtThirtySecondIntervals() {
+        val store = ObehyVehicleStore()
+        val cell = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
+        val start = 1_800_000_000_000L
+        val requests = mutableListOf<Long>()
+        var now = start
+
+        // t=0: the map load asks the first time.
+        requests += now
+        store.put(cell.key, listOf(vehicle("v1", now)), now)
+
+        // The foreground tick checks every 15 s; the cell revalidates after 25 s.
+        for (offset in listOf(15_000L, 30_000L, 45_000L, 60_000L, 75_000L, 90_000L)) {
+            now = start + offset
+            val due = TransitVehicleRefresh.dueCells(listOf(cell), store, now)
+            if (due.isNotEmpty()) {
+                requests += now
+                store.put(cell.key, listOf(vehicle("v1", now)), now)
+            }
+        }
+
+        assertEquals(listOf(start, start + 30_000L, start + 60_000L, start + 90_000L), requests)
+        assertEquals(15_000L, TransitVehicleRefresh.intervalMs)
+        assertEquals(25_000L, ObehyVehicleStore.revalidationMs)
+        assertTrue(requests[1] - requests[0] >= 30_000L)
+        assertTrue(requests[2] - requests[1] >= 30_000L)
+        assertTrue(requests[3] - requests[2] >= 30_000L)
+    }
+
+    @Test
+    fun revalidationAndObservationFreshnessAreDeliberatelyIndependent() {
+        val store = ObehyVehicleStore()
+        val cell = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
+        val start = 1_800_000_000_000L
+        // A stationary provider position stays at `start`; only the cache revalidation clock moves.
+        store.put(cell.key, listOf(vehicle("parked", start)), start)
+
+        assertTrue(store.due(listOf(cell.key), start + ObehyVehicleStore.revalidationMs).isEmpty())
+        assertEquals(
+            listOf(cell.key),
+            store.due(listOf(cell.key), start + ObehyVehicleStore.revalidationMs + 1),
+        )
+
+        // Re-check the cell at 30 s without inventing a newer provider position.
+        store.put(cell.key, listOf(vehicle("parked", start)), start + 30_000L)
+        assertTrue(store.snapshot(start + 44_000L).single().isLive)
+        assertFalse(store.snapshot(start + 44_000L).single().stale)
+        assertTrue(store.snapshot(start + 46_000L).single().stale)
+        assertFalse(store.snapshot(start + 46_000L).single().isLive)
+
+        // A stationary vehicle whose source observation is newer than its position stays live.
+        store.put(
+            cell.key,
+            listOf(vehicle("parked", start).copy(lastSeen = start + 30_000L)),
+            start + 30_000L,
+        )
+        assertTrue(store.snapshot(start + 60_000L).single().isLive)
+        assertTrue(store.snapshot(start + 76_000L).single().stale)
+    }
+
+    @Test
+    fun aMovedProviderAnswerReplacesTheStationaryPositionWithoutGoingStale() {
+        val store = ObehyVehicleStore()
+        val cell = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
+        val start = 1_800_000_000_000L
+        store.put(cell.key, listOf(vehicle("v1", start)), start)
+        val moved = vehicle("v1", start + 30_000L).copy(
+            location = Geo.destination(base, bearing = 90.0, meters = 120.0),
+        )
+        store.put(cell.key, listOf(moved), start + 30_000L)
+        val snap = store.snapshot(start + 30_000L).single()
+        assertEquals(moved.location, snap.location)
+        assertNotEquals(base, snap.location)
+        assertTrue(snap.isLive)
     }
 
     @Test
@@ -1022,7 +1099,7 @@ class AuroraMhdFollowUpTests {
         val seen = mutableListOf<Long>()
 
         repeat(2) { cycle ->
-            now += ObehyVehicleStore.freshMs + 1_000L
+            now += ObehyVehicleStore.revalidationMs + 1_000L
             val due = TransitVehicleRefresh.dueCells(cells, store, now)
             val pending = TransitVehicleRefresh.retryable(due, backoff, now)
             if (cycle == 0) assertEquals(cells, pending)

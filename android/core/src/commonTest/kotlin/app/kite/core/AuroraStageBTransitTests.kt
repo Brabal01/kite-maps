@@ -250,7 +250,7 @@ class AuroraStageBTransitTests {
         assertTrue(snap.first { it.id == "stale" }.stale)
         assertEquals(
             listOf("obehy:0.25:14.000,50.000", "obehy:0.25:14.250,50.000"),
-            store.due(listOf("obehy:0.25:14.000,50.000", "obehy:0.25:14.250,50.000"), now + ObehyVehicleStore.freshMs + 1),
+            store.due(listOf("obehy:0.25:14.000,50.000", "obehy:0.25:14.250,50.000"), now + ObehyVehicleStore.revalidationMs + 1),
         )
     }
 

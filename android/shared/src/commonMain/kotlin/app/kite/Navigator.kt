@@ -841,7 +841,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
     }
 
-    /** Live Waze reports along the route; asked again every 90 seconds, since they come and go. */
+    /** Live Waze reports along the route; asked again at the existing safe guided window. */
     private fun loadWaze() {
         if (demoAlerts) return
         if (route.mode != TravelMode.DRIVE || !AppSettings.wazeOn || wazeLoading) return
@@ -875,7 +875,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private fun checkWaze(p: RouteTracker.Progress) {
         if (demoAlerts) return
         val s = AppSettings
-        if (since(wazeAt) > 90) loadWaze()
+        if (since(wazeAt) > WazeRefreshPolicy.guidedIntervalMs / 1_000L) loadWaze()
         wazeAhead?.let { ahead ->
             val hit = routeWaze.firstOrNull { it.alert.id == ahead.alert.id }
             wazeAhead = if (hit != null && hit.along > p.alongMeters - 10) {

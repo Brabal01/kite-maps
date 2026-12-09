@@ -614,7 +614,12 @@ data class TransitVehicleStatus(
 
 /** Pure refresh policy for the stationary-map live-vehicle tick. */
 object TransitVehicleRefresh {
-    const val intervalMs = 30_000L
+    /**
+     * How often the foreground tick checks a stationary visible cell. The cache revalidation
+     * window is separate ([ObehyVehicleStore.revalidationMs], 25 s), so checks at 15 s produce a
+     * real network refresh about every 30 s without turning the UI into a busy loop.
+     */
+    const val intervalMs = 15_000L
     /** One attempt per cell per tick; a retry is a later bounded window, never an inner loop. */
     const val transientRetryMs = 30_000L
     const val rateLimitRetryMs = 60_000L

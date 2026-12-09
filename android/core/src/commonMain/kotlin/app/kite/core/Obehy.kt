@@ -607,6 +607,18 @@ class ObehyVehicleStore {
         private set
 
     companion object {
+        /**
+         * How long a cached cell may be used without asking Oběhy again. This is deliberately
+         * shorter than [freshMs]: a stationary visible cell revalidates about every 25 s while a
+         * provider position remains live for 45 s. Refreshing the cell must never age a live
+         * marker early — freshness is read from the provider's own position timestamp.
+         */
+        const val revalidationMs = 25_000L
+        /**
+         * Provider-position observation freshness. [positionAt] (source time of the position)
+         * decides this, not the request clock, so a faster poll cadence cannot make fresh
+         * markers stale sooner.
+         */
         const val freshMs = 45_000L
         const val staleMs = 5 * 60_000L
         const val maxCells = 200
@@ -620,9 +632,9 @@ class ObehyVehicleStore {
         }
     }
 
-    /** Cells that are missing or older than [freshMs]. */
+    /** Cells that are missing or older than [revalidationMs]. Never compared with [freshMs]. */
     fun due(keys: List<String>, now: Long = nowMillis()): List<String> = lock.locked {
-        keys.filter { k -> cells[k]?.let { now - it.at > freshMs } ?: true }
+        keys.filter { k -> cells[k]?.let { now - it.at > revalidationMs } ?: true }
     }
 
     fun put(key: String, vehicles: List<TransitVehicle>, now: Long = nowMillis()) = lock.locked {
@@ -638,7 +650,11 @@ class ObehyVehicleStore {
         val all = lock.locked { cells.values.flatMap { it.vehicles } }
         val merged = Obehy.dedupe(all)
         return merged.mapNotNull { v ->
-            val age = (now - (v.positionAt ?: v.lastSeen ?: 0)).coerceAtLeast(0)
+            // The source's newest observation, not the request clock. `position_at` may lag for a
+            // stationary vehicle while `last_seen` confirms it is still being observed; taking the
+            // newer field keeps a valid marker live without making a truly old position fresh.
+            val observedAt = maxOf(v.positionAt ?: 0L, v.lastSeen ?: 0L)
+            val age = (now - observedAt).coerceAtLeast(0)
             when {
                 age in 0..freshMs -> v.copy(fresh = true, stale = false)
                 age in (freshMs + 1)..staleMs -> v.copy(fresh = false, stale = true)
