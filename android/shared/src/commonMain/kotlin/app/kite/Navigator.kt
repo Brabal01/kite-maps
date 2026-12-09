@@ -167,6 +167,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private var trafficAt = now()
     private var trafficLoading = false
     private var trafficRequest = 0
+    /** Measured-flow refresh is separate from the provider ETA comparison. */
+    private var flowLoading = false
+    private var flowAt = 0L
+    private var flowRequest = 0
     /** Signature of the last alternative the user kept their route against: don't show it again immediately. */
     private var rejectedAlternative: String? = null
     private var cameraSpokenAt = 0L
@@ -194,6 +198,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var avoid: List<LatLng> = emptyList()
     private val avoidHighways = AppSettings.avoidHighways
     private val avoidTolls = AppSettings.avoidTolls
+    /** Apple's driving route is automatic only while the Apple basemap is actually visible. */
+    private val appleBasemap: Boolean
+        get() = appleMapsAvailable && AppSettings.mapEngine == MapEngineKind.APPLE
+
     var routeCameras: List<PlacedCamera> = emptyList(); private set
     private val spokenCameras = mutableSetOf<Long>()
     private var zones: List<AverageSpeedZone> = emptyList()
@@ -313,6 +321,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             if (first != null && first.alongMeters < 1500) {
                 val i = route0.maneuvers.indexOf(first)
                 if (i >= 0) spokenStage[i] = if (first.alongMeters < 40) 3 else if (first.alongMeters < 300) 2 else 1
+            }
+            if (route0.mode == TravelMode.DRIVE) {
+                refreshMeasuredFlow(force = route0.trafficObservedAtMillis == null)
             }
         }
     }
@@ -517,6 +528,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 loc.lat, loc.lng, p.alongMeters.toInt(), p.offsetMeters.toInt(), p.nextIndex ?: -1, p.distanceToNext.toInt(), p.offRoute, speedMps.toInt()))
         }
         announce(p)
+        refreshMeasuredFlow()
         checkTraffic(p, loc)
         checkCameras(p)
         checkWaze(p)
@@ -555,6 +567,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 Directions.routes(
                     from, destination.location, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
                     proposed.map { it.location }, course, router = AppSettings.routeProvider,
+                    preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
+                    allowApple = appleBasemap,
                 )
             }.getOrNull()
             val first = r?.routes?.firstOrNull()
@@ -1106,6 +1120,49 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
     }
 
+    /**
+     * Refresh measured directional flow independently of the provider ETA check. Failure keeps
+     * the last confirmed spans; after five minutes they expire instead of becoming stale colour.
+     */
+    fun refreshMeasuredFlow(force: Boolean = false) {
+        if (quiet || stopped || arrived || route.mode != TravelMode.DRIVE || !AppSettings.traffic) return
+        if (!force && (flowLoading || since(flowAt) <= 60)) return
+        val routeId = route.id
+        val generation = routeGeneration
+        flowLoading = true
+        flowAt = now()
+        flowRequest++
+        val request = flowRequest
+        scope.launch {
+            try {
+                val decorated = route.attachMeasuredFlow(true)
+                if (request != flowRequest) return@launch
+                if (stopped || arrived || route.id != routeId || routeGeneration != generation) return@launch
+                val next = TrafficFlowRoute.expire(decorated, now())
+                if (next.measuredTrafficSpans != route.measuredTrafficSpans ||
+                    next.trafficAttribution != route.trafficAttribution ||
+                    next.trafficObservedAtMillis != route.trafficObservedAtMillis
+                ) {
+                    route = next
+                }
+            } finally {
+                if (request == flowRequest) flowLoading = false
+            }
+        }
+    }
+
+    /** Traffic OFF clears measured colour from the accepted route, keeping geometry untouched. */
+    fun clearMeasuredFlow() {
+        flowRequest++
+        flowLoading = false
+        if (route.measuredTrafficSpans.isEmpty() && route.trafficAttribution == null) return
+        route = route.copy(
+            measuredTrafficSpans = emptyList(),
+            trafficAttribution = null,
+            trafficObservedAtMillis = null,
+        )
+    }
+
     /** Every few minutes, asks the already-authorised provider for another way from here. */
     private fun checkTraffic(p: RouteTracker.Progress, loc: Fix) {
         if (quiet) return
@@ -1134,6 +1191,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 Directions.routes(
                     from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
                     via = via, heading = course, alternatives = true, router = AppSettings.routeProvider,
+                    preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
+                    allowApple = appleBasemap,
                 )
             }.getOrNull()
             trafficLoading = false
@@ -1275,6 +1334,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                     origin.location, destination.location, mode, avoidHighways, avoidTolls,
                     !AppSettings.noGoogle, via = stopsSnapshot.map { it.location },
                     heading = origin.heading, alternatives = true, router = AppSettings.routeProvider,
+                    preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
+                    allowApple = appleBasemap,
                 )
             }.getOrNull()
             // A newer request owns the panel; an older answer must not clear or fill it.
@@ -1434,10 +1495,15 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val req = rerouteRequest
         val token = RerouteToken(req, startGeneration, stopsSnapshot)
         val avoid = if (mode == TravelMode.DRIVE) this.avoid else emptyList()
+        val appleAllowed = appleBasemap
         scope.launch {
             var r = runCatching {
-                Directions.routes(from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
-                    stopsSnapshot.map { it.location }, course, router = AppSettings.routeProvider)
+                Directions.routes(
+                    from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    stopsSnapshot.map { it.location }, course, router = AppSettings.routeProvider,
+                    preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleAllowed,
+                    allowApple = appleAllowed,
+                )
             }.getOrNull()
             // The new way goes back along a road tapped away on the plan: the way round it instead,
             // when there is one (otherwise the usual route, rather than none at all). Each fallback
@@ -1504,6 +1570,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             adoptingRoute = false
         }
         onRouteChanged?.invoke()
+        // A preview route may already carry fresh measured flow; a reroute/candidate may not.
+        refreshMeasuredFlow(force = fresh.trafficObservedAtMillis == null)
     }
 
     /** Something the app needs to tell the driver mid-drive, where a notice wouldn't be seen. */

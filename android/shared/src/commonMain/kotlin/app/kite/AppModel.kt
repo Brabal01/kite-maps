@@ -182,6 +182,8 @@ class AppModel {
     private var pendingPlanIntent: String? = null
     /** A route fit is allowed only for a deliberate planning action, not every late mode answer. */
     private var plannerFitAllowed = true
+    /** A long-open preview must refresh its measured flow without waiting for a new route request. */
+    private var previewFlowJob: Job? = null
     /** Bounded pedestrian-geometry cache for preview walk legs; never a second planner. */
     private class CachedWalk(val at: Long, val path: List<LatLng>)
     private val walkGeometryCache = LinkedHashMap<String, CachedWalk>()
@@ -925,6 +927,68 @@ class AppModel {
         loadAllModes()
     }
 
+    /** Re-summarise measured flow for a long-open preview; no provider route is re-requested. */
+    fun refreshPreviewFlow() {
+        if (!settings.traffic || nav != null) return
+        val d = directions ?: return
+        val current = d.current
+        if (current.isEmpty()) return
+        val ids = current.map { it.id }
+        scope.launch {
+            val decorated = current.map { if (it.mode == TravelMode.DRIVE) it.attachMeasuredFlow(true) else it }
+            if (!settings.traffic || nav != null) return@launch
+            val nowD = directions ?: return@launch
+            if (nowD.current.map { it.id } != ids) return@launch
+            edit { it.copy(routes = it.routes + (nowD.mode to decorated)) }
+            mapTick++
+        }
+    }
+
+    /** Traffic OFF must clear painted flow, not leave the last measured colour behind. */
+    fun clearMeasuredTraffic() {
+        nav?.clearMeasuredFlow()
+        val d = directions ?: return
+        val cleared = d.routes.mapValues { (_, routes) ->
+            routes.map {
+                if (it.measuredTrafficSpans.isEmpty() && it.trafficAttribution == null) it
+                else it.copy(
+                    measuredTrafficSpans = emptyList(),
+                    trafficAttribution = null,
+                    trafficObservedAtMillis = null,
+                )
+            }
+        }
+        edit { it.copy(routes = cleared) }
+        mapTick++
+    }
+
+    private fun startPreviewFlowRefresh() {
+        previewFlowJob?.cancel()
+        previewFlowJob = scope.launch {
+            while (isActive) {
+                delay(60_000)
+                val d = directions ?: break
+                if (nav != null || !settings.traffic || d.current.isEmpty()) continue
+                refreshPreviewFlow()
+            }
+        }
+    }
+
+    /**
+     * Apple Map Data is licensed only for the Apple map. A renderer switch is refused while an
+     * Apple route is previewed or driven: the accepted geometry and guidance stay visible instead
+     * of being silently replaced by a background replan.
+     */
+    fun selectMapEngine(kind: MapEngineKind) {
+        if (kind == settings.mapEngine) return
+        val appleRoute = nav?.route?.source == "apple" || directions?.route?.source == "apple"
+        if (kind == MapEngineKind.MAPLIBRE && appleRoute) {
+            notice = "Apple Maps geometry stays on the Apple map. Finish this route or change the route provider before switching to MapLibre."
+            return
+        }
+        settings.mapEngine = kind
+    }
+
     /**
      * End the trip at [p] instead of the place picked (its main entrance, or a car park near it),
      * with [note] saying so; null goes back to the place itself.
@@ -1112,6 +1176,8 @@ class AppModel {
         d.stops.joinToString(",") { it.id }, d.transit,
     ).joinToString("|")
 
+    private fun appleBasemap(): Boolean = appleMapsAvailable && settings.mapEngine == MapEngineKind.APPLE
+
     private fun loadAllModes() {
         val d = directions ?: return
         val me = d.origin?.location ?: location.last?.takeIf { it.freshForRoute }?.coord
@@ -1174,6 +1240,7 @@ class AppModel {
         val via = plan.via
         val req = routeRequests.begin()
         val hw = settings.avoidHighways; val tolls = settings.avoidTolls; val google = !settings.noGoogle
+        val appleAllowed = appleBasemap()
         // Already driving (asked at a red light, say): no route that starts with a U-turn.
         val moving = location.last?.let { l -> if (l.speed >= 4 && l.courseKnown) l.course else null }
         val heading = if (d.previewOnly) null else moving
@@ -1181,9 +1248,17 @@ class AppModel {
             edit { it.copy(loading = it.loading + m) }
             scope.launch {
                 val r = runCatching {
-                    Directions.routes(from, to, m, hw, tolls, google, via, if (m == TravelMode.DRIVE) heading else null, alternatives = true, router = settings.routeProvider)
+                    Directions.routes(
+                        from, to, m, hw, tolls, google, via,
+                        if (m == TravelMode.DRIVE) heading else null,
+                        alternatives = true,
+                        router = settings.routeProvider,
+                        preferApple = settings.routeProvider == RouterChoice.AUTO && m == TravelMode.DRIVE && appleAllowed,
+                        allowApple = appleAllowed,
+                    )
                 }.getOrElse { Directions.Result(emptyList(), it.message) }
                 if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
+                val sorted = r.routes.sortedBy { x -> x.durationSeconds }
                 edit {
                     var e = it.errors
                     // Why, when Kite can tell (too far, no road all the way, offline); otherwise the plain words.
@@ -1191,7 +1266,19 @@ class AppModel {
                         ?: if (r.error == "No route found.") "No route found." else "Couldn't get a route just now. Try again in a moment."))
                     // The fastest first, so it's the one picked (a bike route marked "Slower route" was picked
                     // while one 5 min faster sat below it).
-                    it.copy(loading = it.loading - m, routes = it.routes + (m to r.routes.sortedBy { x -> x.durationSeconds }), errors = e)
+                    it.copy(loading = it.loading - m, routes = it.routes + (m to sorted), errors = e)
+                }
+                // Measured Brno flow is a second, bounded step: publish the provider route at once,
+                // then repaint the same route objects when the feed answers. A failure leaves the
+                // route provider untouched.
+                if (m == TravelMode.DRIVE && sorted.isNotEmpty()) {
+                    scope.launch {
+                        val decorated = sorted.map { it.attachMeasuredFlow(settings.traffic) }
+                        if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
+                        if (directions?.routes?.get(m)?.map { it.id } != sorted.map { it.id }) return@launch
+                        edit { it.copy(routes = it.routes + (m to decorated)) }
+                        mapTick++
+                    }
                 }
                 if (m == directions?.mode) {
                     // Warm exact-route signals while the route is only being previewed; they stay
@@ -1205,6 +1292,7 @@ class AppModel {
                 }
             }
         }
+        startPreviewFlowRefresh()
         loadTransit()
     }
 
@@ -1288,7 +1376,8 @@ class AppModel {
                     withTimeoutOrNull(8_000) {
                         Directions.routes(
                             endpoints.first, endpoints.second, TravelMode.WALK,
-                            useGoogle = !settings.noGoogle, alternatives = false, router = settings.routeProvider,
+                            useGoogle = !settings.noGoogle, alternatives = false,
+                            router = settings.routeProvider, allowApple = appleBasemap(),
                         ).routes.firstOrNull()
                     }
                 } catch (e: CancellationException) {
@@ -1823,7 +1912,8 @@ class AppModel {
                 runCatching {
                     Directions.routes(
                         from, to, TravelMode.WALK,
-                        useGoogle = !settings.noGoogle, alternatives = false, router = settings.routeProvider,
+                        useGoogle = !settings.noGoogle, alternatives = false,
+                        router = settings.routeProvider, allowApple = appleBasemap(),
                     ).routes.firstOrNull()
                 }.getOrNull()
             } else null
@@ -1962,6 +2052,10 @@ class AppModel {
         val d = directions ?: return
         val route = d.route ?: return
         if (d.previewOnly) return
+        if (route.source == "apple" && !appleBasemap()) {
+            notice = "Apple Maps guidance needs the Apple basemap. Switch the renderer back to Apple Maps."
+            return
+        }
         if (transitJourney != null) endTransitJourney()
         closeTransitLine()
         cancelPendingRecenter()
@@ -2035,6 +2129,7 @@ class AppModel {
         nav?.stop()
         glide.stop()
         nav = null
+        previewFlowJob?.cancel(); previewFlowJob = null
         clearPreview()
         settings.trip = null
         location.setNavigating(false)

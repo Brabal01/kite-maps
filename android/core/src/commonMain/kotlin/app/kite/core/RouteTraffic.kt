@@ -92,7 +92,7 @@ object RouteTraffic {
     }
 
     fun intervals(route: Route, traveledMeters: Double = 0.0, enabled: Boolean = true): List<RouteTrafficInterval> =
-        intervals(route.trafficSpans, Geo.length(route.polyline), traveledMeters, enabled)
+        intervals(route.effectiveTrafficSpans, Geo.length(route.polyline), traveledMeters, enabled)
 
     /** Done → blue/traffic alternating → blue, covering exactly [0, routeLength]. */
     fun paintPlan(
@@ -134,7 +134,7 @@ object RouteTraffic {
      * a changed live ETA (freshness) or any span/style revision must repaint the native overlays.
      */
     fun trafficRevision(route: Route): Long {
-        var h = spansRevision(route.trafficSpans)
+        var h = spansRevision(route.effectiveTrafficSpans)
         h = (h xor (route.trafficSeconds ?: 0.0).toRawBits()) * 0x100000001b3L
         h = (h xor route.typicalSeconds.toRawBits()) * 0x100000001b3L
         return h
@@ -159,7 +159,7 @@ object RouteTraffic {
     fun paintKey(route: Route, fromMeters: Double, trafficOn: Boolean): String {
         if (!trafficOn) return "off"
         return "${route.id}:${trafficRevision(route)}:" +
-            "${(fromMeters / 5.0).toInt()}:${route.trafficSpans.size}"
+            "${(fromMeters / 5.0).toInt()}:${route.effectiveTrafficSpans.size}"
     }
 
     /**

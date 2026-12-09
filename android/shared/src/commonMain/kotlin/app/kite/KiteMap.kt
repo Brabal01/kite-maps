@@ -2050,6 +2050,19 @@ class KiteMap(private val model: AppModel) {
         else if (d != null) { main = d.route; alts = d.current.filter { it.id != main?.id } }
         val lineTrip = if (n == null) model.transitLine?.shownTrip else null
         val trip = if (n == null) d?.pickedTrip ?: lineTrip else null
+        // Apple Map Data belongs on the Apple map. While MapLibre is visible, an Apple route is
+        // not painted; AppModel starts an independent replan instead.
+        if (main != null && !RouteOwnership.canRenderOnMapLibre(main)) {
+            alts = emptyList()
+            for (id in listOf(
+                "vela-route", "vela-route-traffic", "vela-route-bubbles", "vela-route-done",
+                "vela-route-alt", "vela-turn-arrow", "vela-turn-head", "vela-next-road",
+            )) setShape(style, id, emptyList())
+            lastRouteKey = "apple-on-maplibre:${main.id}"
+            lastHeadKey = ""; lastNextRoadKey = ""
+            return
+        }
+        alts = alts.filter { RouteOwnership.canRenderOnMapLibre(it) }
         val trafficKey = main?.let { RouteTraffic.paintKey(it, from, model.settings.traffic) } ?: "none"
         val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
             (n?.nextManeuver?.alongMeters ?: "") + trafficKey +

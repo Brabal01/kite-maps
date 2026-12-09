@@ -269,7 +269,7 @@ fun SettingsPage(model: AppModel) {
                     SettingsSection.CAMERAS -> CameraSettings()
                     SettingsSection.WAZE -> WazeSettings()
                     SettingsSection.LIVECAMS -> LiveCamSettings()
-                    SettingsSection.MAP -> MapSettings()
+                    SettingsSection.MAP -> MapSettings(model)
                     SettingsSection.PLACES -> PlacesSettings(model)
                     SettingsSection.PRIVACY -> PrivacySettings()
                     SettingsSection.ABOUT -> AboutSettings(
@@ -532,10 +532,11 @@ private fun DrivingSettings() {
     SettingsGroup(
         header = SettingsText.pick("Poskytovatel tras", "Route provider", lang),
         footer = SettingsText.pick(
-            "Automaticky nejprve použije Valhalla a potom trasu Kite OSRM/Google. Apple Maps je výslovná volba: geometrie, kroky, vzdálenost i čas pocházejí ze stejného výsledku MKDirections. Nepodporované profily nebo omezení zobrazí jasnou chybu.",
-            "Automatic keeps the existing Valhalla-first path, then Kite's OSRM/Google route. Apple Maps is an explicit " +
-                "choice: its geometry, steps, distance and duration all come from the same MKDirections result. Unsupported " +
-                "profiles or avoid options show a clear error instead of mixing another provider's data. The route card names the source.",
+            "Automaticky použije na mapě Apple pro jízdu skutečný MKDirections (geometrie, kroky, vzdálenost i čas z jednoho výsledku); na MapLibre a pro nepodporované profily či omezení zůstává Valhalla/OSRM/Google. Explicitní Apple volba nikdy nemíchá data jiného poskytovatele a karta trasy uvádí zdroj.",
+            "On the Apple basemap Automatic uses the real MKDirections driving route: geometry, steps, distance and duration " +
+                "all come from one native result. MapLibre, unsupported profiles and avoid options keep the independent " +
+                "Valhalla/OSRM/Google defaults. An explicit Apple choice never mixes another provider's data, and the route " +
+                "card names the source used.",
             lang,
         ),
     ) {
@@ -729,7 +730,7 @@ private fun LiveCamSettings() {
 }
 
 @Composable
-private fun MapSettings() {
+private fun MapSettings(model: AppModel) {
     val s = AppSettings
     val lang = SettingsText.language
     if (appleMapsAvailable) {
@@ -743,7 +744,7 @@ private fun MapSettings() {
         ) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingLabel(SettingsText.pick("Vykreslování mapy", "Map engine", lang), SettingsFeatureRoles.map)
-                Segmented(MapEngineKind.entries.toList(), s.mapEngine, { SettingsText.mapEngine(it, lang) }) { s.mapEngine = it }
+                Segmented(MapEngineKind.entries.toList(), s.mapEngine, { SettingsText.mapEngine(it, lang) }) { model.selectMapEngine(it) }
             }
         }
     }
@@ -1302,7 +1303,7 @@ fun LayersSheet(
             }
             if (appleMapsAvailable) {
                 Text("Map renderer", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
-                Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { s.mapEngine = it }
+                Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { model.selectMapEngine(it) }
             }
             Text("Basemap", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
             val base = BasemapChoice.of(s.satellite)
@@ -1347,6 +1348,10 @@ fun LayersSheet(
                 )
                 Text(
                     "A plain blue route means no measured traffic data, not confirmed free flow.",
+                    fontSize = KType.caption2, color = secondaryText,
+                )
+                Text(
+                    "Brno measured jams: Waze + City of Brno · CC BY. Other regions use native Apple traffic.",
                     fontSize = KType.caption2, color = secondaryText,
                 )
             }

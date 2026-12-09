@@ -24,3 +24,8 @@ object NativeRouteProviders {
 
     fun appleAvailable(mode: TravelMode): Boolean = apple?.supports(mode) == true
 }
+
+/** Apple Map Data belongs on the Apple map; it must never be painted by MapLibre. */
+object RouteOwnership {
+    fun canRenderOnMapLibre(route: Route): Boolean = route.source != "apple"
+}

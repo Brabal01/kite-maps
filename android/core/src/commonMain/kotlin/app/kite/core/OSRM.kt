@@ -487,37 +487,59 @@ object Directions {
         avoidHighways: Boolean = false, avoidTolls: Boolean = false,
         useGoogle: Boolean = true, via: List<LatLng> = emptyList(), heading: Double? = null,
         alternatives: Boolean = false, router: RouterChoice = RouterChoice.AUTO,
+        /** AUTO on the Apple basemap: try the native driving route before Valhalla/OSRM/Google. */
+        preferApple: Boolean = false,
+        /** False while MapLibre is the visible map; Apple geometry must never be drawn there. */
+        allowApple: Boolean = true,
     ): Result = withContext(Dispatchers.Default) {
         // Apple Maps is an explicit provider: its geometry, steps, duration and distance all come
         // from the same MKDirections result. A failure never silently borrows another router.
-        if (router == RouterChoice.APPLE) {
+        val appleRequested = router == RouterChoice.APPLE
+        val appleAutomatic = router == RouterChoice.AUTO && preferApple && mode == TravelMode.DRIVE
+        if (appleRequested && !allowApple) {
+            return@withContext Result(
+                emptyList(),
+                "Apple Maps routing needs the Apple basemap.",
+                "Apple Maps data belongs on the Apple map. Switch the map renderer back to Apple Maps, or choose Automatic, Valhalla or OSRM for MapLibre.",
+            )
+        }
+        if (appleRequested || appleAutomatic) {
             val apple = NativeRouteProviders.apple
-            if (apple == null || !apple.supports(mode)) {
+            val supported = apple != null && apple.supports(mode)
+            val avoidSupported = supported && apple.supportsAvoid(avoidHighways, avoidTolls)
+            if (appleRequested && !supported) {
                 return@withContext Result(
                     emptyList(),
                     "Apple Maps routing isn't available for this trip.",
                     "Apple Maps doesn't provide this profile on this device. Choose Automatic, Valhalla or OSRM in Settings.",
                 )
             }
-            if (!apple.supportsAvoid(avoidHighways, avoidTolls)) {
+            if (appleRequested && !avoidSupported) {
                 return@withContext Result(
                     emptyList(),
                     "Apple Maps can't apply these avoid options.",
                     "Apple Maps routing can't honour avoid-highways or avoid-tolls here. Choose Automatic, Valhalla or OSRM, or turn those options off.",
                 )
             }
-            val native = try {
-                apple.routes(a, b, mode, via, alternatives, heading)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
+            if (apple != null && supported && avoidSupported) {
+                val native = try {
+                    apple.routes(a, b, mode, via, alternatives, heading)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                if (native != null && native.routes.isNotEmpty()) return@withContext native
+                if (appleRequested) {
+                    return@withContext native ?: Result(
+                        emptyList(),
+                        "Apple Maps couldn't plan this route.",
+                        "Apple Maps returned no usable route. Your active settings and other providers are unchanged.",
+                    )
+                }
             }
-            return@withContext native ?: Result(
-                emptyList(),
-                "Apple Maps couldn't plan this route.",
-                "Apple Maps returned no usable route. Your active settings and other providers are unchanged.",
-            )
+            // AUTO Apple is a preference, not a lock: unsupported/failed native requests fall
+            // through to the independent defaults, and the route card names the provider used.
         }
         // Off the main thread: fitting the open router's steps onto a long route (a drive across the
         // country) is millions of sums, enough to freeze the screen for seconds.

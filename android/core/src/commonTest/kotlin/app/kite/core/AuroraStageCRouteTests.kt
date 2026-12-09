@@ -245,4 +245,47 @@ class AuroraStageCRouteTests {
             NativeRouteProviders.apple = previous
         }
     }
+
+    @Test
+    fun automaticOnTheAppleBasemapUsesTheNativeDrivingRouteFirst() = runBlocking {
+        val previous = NativeRouteProviders.apple
+        try {
+            val fake = FakeApple(Directions.Result(listOf(simpleRoute())))
+            NativeRouteProviders.apple = fake
+            val result = Directions.routes(
+                a, c, TravelMode.DRIVE, router = RouterChoice.AUTO,
+                preferApple = true, allowApple = true,
+            )
+            assertEquals(1, fake.calls)
+            assertEquals(1, result.routes.size)
+            assertEquals("apple", result.routes.single().source)
+            assertEquals("Start", result.routes.single().maneuvers.single().instruction)
+        } finally {
+            NativeRouteProviders.apple = previous
+        }
+    }
+
+    @Test
+    fun explicitAppleRouteIsRefusedOnMapLibreWithoutCallingTheBridge() = runBlocking {
+        val previous = NativeRouteProviders.apple
+        try {
+            val fake = FakeApple(Directions.Result(listOf(simpleRoute())))
+            NativeRouteProviders.apple = fake
+            val result = Directions.routes(
+                a, c, TravelMode.DRIVE, router = RouterChoice.APPLE, allowApple = false,
+            )
+            assertTrue(result.routes.isEmpty())
+            assertNotNull(result.reason)
+            assertEquals(0, fake.calls)
+        } finally {
+            NativeRouteProviders.apple = previous
+        }
+    }
+
+    @Test
+    fun appleGeometryIsNeverOwnedByMapLibre() {
+        assertFalse(RouteOwnership.canRenderOnMapLibre(simpleRoute()))
+        assertTrue(RouteOwnership.canRenderOnMapLibre(simpleRoute(source = "valhalla")))
+        assertTrue(RouteOwnership.canRenderOnMapLibre(simpleRoute(source = "osm")))
+    }
 }

@@ -121,6 +121,15 @@ fun KiteScreen(model: AppModel = Kite.model) {
     LaunchedEffect(dark) { kiteMap.applyDark(dark) }
 
     val useAppleMaps = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE
+    // Measured flow follows the Traffic switch in preview and active guidance.
+    LaunchedEffect(s.traffic) {
+        if (!s.traffic) {
+            model.clearMeasuredTraffic()
+        } else {
+            model.refreshPreviewFlow()
+            model.nav?.refreshMeasuredFlow(force = true)
+        }
+    }
 
     // Redraw the MapLibre layers whenever anything they show changes (Apple Maps reacts in AppleMapView).
     LaunchedEffect(useAppleMaps) {

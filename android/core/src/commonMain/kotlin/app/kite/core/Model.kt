@@ -157,18 +157,29 @@ data class Route(
     var trafficSeconds: Double?,
     var summary: String?,
     var maneuvers: MutableList<Maneuver>,
+    /** Provider-native measured spans (for example Google's own congestion). */
     var trafficSpans: List<TrafficSpan> = emptyList(),
+    /** Separately owned regional flow spans (Brno Waze); expiry never touches [trafficSpans]. */
+    var measuredTrafficSpans: List<TrafficSpan> = emptyList(),
     /** Speed limits along the route, from OpenStreetMap. */
     var speedLimits: List<SpeedLimit> = emptyList(),
-    /** "google", "osm" or "valhalla": shown, so a fallback is never silent. */
+    /** "google", "osm", "valhalla" or "apple": shown, so a fallback is never silent. */
     var source: String,
     /** False when Google left steps out (it folds long motorway stretches away), so the turns can't be placed. */
     var stepsComplete: Boolean = true,
+    /** Visible attribution when measured flow paints this route; null when it uses provider spans only. */
+    var trafficAttribution: String? = null,
+    /** Observation time of [trafficSpans] when they came from a measured flow feed. */
+    var trafficObservedAtMillis: Long? = null,
     val id: String = newId(),
     /** Transit line colour while an active ride follows a provider shape; null for ordinary routes. */
     var colorHex: Long? = null,
 ) {
     val durationSeconds: Double get() = trafficSeconds ?: typicalSeconds
+
+    /** The common interval input both renderers consume; provider and regional spans coexist. */
+    val effectiveTrafficSpans: List<TrafficSpan>
+        get() = if (measuredTrafficSpans.isEmpty()) trafficSpans else trafficSpans + measuredTrafficSpans
 
     /** The limit at [meters] along the route. */
     fun speedLimit(meters: Double): Double? = speedLimits.lastOrNull { it.startMeters <= meters }?.kmh

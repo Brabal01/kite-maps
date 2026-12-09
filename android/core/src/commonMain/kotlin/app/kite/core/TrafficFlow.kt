@@ -19,6 +19,10 @@ data class TrafficFlowSegment(
     /** Source observation time. Unknown age (0) is rejected, never treated as fresh. */
     val observedAtMillis: Long = 0L,
     val confidence: Double = 1.0,
+    /** Provider context, kept for evidence/attribution; never used as geometry. */
+    val street: String? = null,
+    val region: String? = null,
+    val country: String? = null,
 ) {
     fun effectiveLevel(): Int? = when {
         level in 1..3 -> level
@@ -170,4 +174,39 @@ object TrafficFlowMatcher {
         match(routeLine, segments, nowMillis, policy).map { it.span },
         Geo.length(routeLine),
     )
+}
+
+/**
+ * Attach measured flow to an existing route without touching its geometry, maneuvers or provider.
+ * A failed fetch keeps the last confirmed spans; a successful empty answer clears them. This is the
+ * single path used by preview, Start, reroute and the periodic refresh.
+ */
+object TrafficFlowRoute {
+    fun apply(route: Route, fetch: TrafficFlowFetch, nowMillis: Long): Route {
+        if (route.mode != TravelMode.DRIVE) return route
+        // A failed refresh keeps the last confirmed regional spans. Any successful answer,
+        // including NOT_COVERED and EMPTY, clears only the regional layer; provider-native
+        // Google spans in Route.trafficSpans are never overwritten.
+        if (fetch.state == TrafficFlowFetchState.FAILED) return route
+        val segments = if (fetch.state == TrafficFlowFetchState.OK) fetch.segments else emptyList()
+        val spans = TrafficFlowMatcher.match(route.polyline, segments, nowMillis)
+            .map { TrafficSpan(it.span.level, it.span.startMeters, it.span.lengthMeters) }
+            .sortedBy { it.startMeters }
+        return route.copy(
+            measuredTrafficSpans = spans,
+            trafficAttribution = if (spans.isEmpty()) null else fetch.source.attribution,
+            trafficObservedAtMillis = if (spans.isEmpty()) null else nowMillis,
+        )
+    }
+
+    /** Clear a painted regional interval once its observation is older than the source contract. */
+    fun expire(route: Route, nowMillis: Long, maxAgeMs: Long = BrnoWazeFlow.maxObservationAgeMs): Route {
+        val at = route.trafficObservedAtMillis ?: return route
+        if (nowMillis - at in 0..maxAgeMs) return route
+        return route.copy(
+            measuredTrafficSpans = emptyList(),
+            trafficAttribution = null,
+            trafficObservedAtMillis = null,
+        )
+    }
 }

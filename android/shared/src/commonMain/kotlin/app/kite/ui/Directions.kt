@@ -584,6 +584,9 @@ fun TripHeader(model: AppModel) {
                             else -> "Arrive ${Fmt.arrivalTime(route.durationSeconds)}"
                         } + " · " + routeSourceLabel(route)
                         Text(sub, fontSize = 12.sp, color = if (slowNow(route)) delayColor(route, dark) else secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        route.trafficAttribution?.let {
+                            Text(it, fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     Icon(
                         if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
