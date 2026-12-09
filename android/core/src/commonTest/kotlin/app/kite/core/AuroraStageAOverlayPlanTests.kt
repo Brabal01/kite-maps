@@ -221,6 +221,28 @@ class AuroraStageAOverlayPlanTests {
     }
 
     @Test
+    fun transitPartsStayBaseAndAnUnchangedFrameTouchesNoOverlay() {
+        val ids = listOf(
+            "transitous:tram-1:1:11:part:0:101",
+            "transitous:tram-1:1:11:part:1:102",
+            "transitous:bus-B:2:22:part:0:201",
+        )
+        val frame = ids.mapIndexed { i, id -> MapOverlayLine(id, MapOverlayPlanner.roleOf(id), 40L + i, 8) }
+        val host = FakeHost()
+        host.apply(frame)
+        repeat(100) {
+            val plan = host.apply(frame)
+            assertEquals(0, plan.mutationCount, "a mode/frame reassert with identical parts must be free")
+        }
+        val changedId = ids[2]
+        val changed = frame.map { if (it.id == changedId) it.copy(revision = it.revision + 1) else it }
+        val plan = host.apply(changed)
+        assertEquals(listOf(changedId), plan.changed)
+        assertTrue(plan.added.isEmpty() && plan.removed.isEmpty())
+        assertFalse(plan.orderChanged)
+    }
+
+    @Test
     fun previewKeepsOneMapLabelAndExplicitAlternativesBelowTheRoute() {
         assertEquals("", PreviewLayout.destinationLabel("Selected place", previewing = true))
         assertEquals("Selected place", PreviewLayout.destinationLabel("Selected place", previewing = false))

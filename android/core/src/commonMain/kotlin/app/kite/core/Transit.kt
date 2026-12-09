@@ -6,6 +6,8 @@ import kotlin.math.cos
 import kotlin.math.PI
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** A stop place from either provider. [id] is the provider's stop id, [parentId] its stable parent. */
 data class TransitStopPlace(
@@ -365,8 +367,18 @@ object Transitous {
         val routeId: String? = null,
         /** Stable provider/line/part identity, never the viewport index. */
         val key: String = "",
-        /** Already split drawable parts; empty means derive them from [points]. */
+        /** Already split and simplified drawable parts; empty means derive them from [points]. */
         val parts: List<List<LatLng>> = emptyList(),
+        /** Parsed once, not recomputed for every mode toggle or frame. */
+        val shapeRevision: Long = Geo.revision(points),
+        val reverseShapeRevision: Long = Geo.revision(points.asReversed()),
+        val bounds: SignalBounds? = if (points.isEmpty()) null else SignalBounds(
+            points.maxOf { it.lat }, points.maxOf { it.lng },
+            points.minOf { it.lat }, points.minOf { it.lng },
+        ),
+        /** Provider-part keys/revisions prepared with [parts] off the rendering path. */
+        val partKeys: List<String> = emptyList(),
+        val partRevisions: List<Long> = emptyList(),
     )
 
     /** How the last [lines] request went, for the build's log. */
@@ -380,20 +392,24 @@ object Transitous {
         linesNote = "HTTP ${r.code}, ${r.body.size} bytes in ${nowMillis() - started} ms" +
             if (r.code != 200) ": " + r.text.take(120) else ""
         if (r.code != 200) return null
-        return parseLines(r.body)
+        // Decoding and splitting hundreds of polylines must not run inside a compose frame.
+        return withContext(Dispatchers.Default) { parseLines(r.body) }
     }
 
-    private val localModes = setOf(
-        "BUS", "TRAM", "TROLLEYBUS", "TROLLEY_BUS", "SUBWAY", "METRO",
-        "REGIONAL_RAIL", "NIGHT_RAIL", "LONG_DISTANCE", "HIGHSPEED_RAIL",
-        "COACH", "LONG_DISTANCE_BUS", "SUBURBAN", "FERRY",
-    )
+    /** Provider route mode aliases, with GTFS route_type as the documented fallback. */
+    private fun routeMode(r: Map<String, Any?>): String = (r["mode"] as? String).orEmpty()
+
+    private fun routeFilterMode(r: Map<String, Any?>): TransitFilterMode? =
+        TransitFilterMode.fromRaw(routeMode(r), routeType(r))
+
+    private fun routeVehicle(r: Map<String, Any?>): TransitLeg.Vehicle =
+        TransitLeg.Vehicle.of(routeMode(r), routeType(r))
 
     /** A shared polyline takes the most specific line's colour, not whichever bus came first. */
-    private fun routePriority(mode: String): Int = when (mode.uppercase()) {
-        "SUBWAY", "METRO" -> 0
-        "TRAM", "TROLLEYBUS" -> 1
-        "REGIONAL_RAIL", "NIGHT_RAIL", "LONG_DISTANCE", "HIGHSPEED_RAIL" -> 2
+    private fun routePriority(r: Map<String, Any?>): Int = when (routeFilterMode(r)) {
+        TransitFilterMode.METRO -> 0
+        TransitFilterMode.TRAM, TransitFilterMode.TROLLEYBUS -> 1
+        TransitFilterMode.TRAIN -> 2
         else -> 3
     }
 
@@ -437,27 +453,27 @@ object Transitous {
         val out = mutableListOf<Line>()
         for (p in polys) {
             val rs = (p["routeIndexes"].asList() ?: emptyList()).mapNotNull { it.int()?.let { i -> routes.getOrNull(i) } }
-                .filter { (it["mode"] as? String)?.uppercase() in localModes }
-                .sortedBy { routePriority(it["mode"] as? String ?: "") }
+                .filter { routeFilterMode(it) != null }
+                .sortedBy { routePriority(it) }
             if (rs.isEmpty()) continue
             val enc = p["polyline"].asMap() ?: continue
             val pts = enc["points"] as? String ?: continue
-            val vehicle = rs.map { TransitLeg.Vehicle.of(it["mode"] as? String ?: "") }
+            val vehicle = rs.map { routeVehicle(it) }
                 .firstOrNull { it != TransitLeg.Vehicle.OTHER } ?: continue
             val color = rs.firstNotNullOfOrNull { hex(it["transitRoutes"].asMaps()?.firstOrNull()?.get("color")) }
-            val metro = rs.any { TransitLeg.Vehicle.of(it["mode"] as? String ?: "") in setOf(TransitLeg.Vehicle.METRO, TransitLeg.Vehicle.TRAM) }
+            val metro = rs.any { routeVehicle(it) in setOf(TransitLeg.Vehicle.METRO, TransitLeg.Vehicle.TRAM) }
             val names = rs.mapNotNull { it["transitRoutes"].asMaps()?.firstOrNull()?.get("shortName") as? String }
-            val modes = rs.flatMap { r -> listOfNotNull(TransitFilterMode.fromRaw(r["mode"] as? String)) }.toSet()
-            // If any shared trip lacks routed geometry, treat the whole shared shape as unrouted:
-            // a routed sibling label must not turn timetable stop-to-stop chords into a drawn line.
+            val modes = rs.mapNotNull { routeFilterMode(it) }.toSet()
+            // A shared segment is real geometry if any route has a routed path. A timetable-only
+            // sibling must not erase a routed bus/tram shape; a shared bus must not hide a tram.
             val sources = rs.mapNotNull { (it["pathSource"] as? String)?.uppercase() }
             val pathSource = when {
+                "ROUTED" in sources -> "ROUTED"
                 "TIMETABLE" in sources -> "TIMETABLE"
                 "NONE" in sources -> "NONE"
-                "ROUTED" in sources -> "ROUTED"
                 else -> ""
             }
-            val primary = rs.minByOrNull { routePriority(it["mode"] as? String ?: "") } ?: continue
+            val primary = rs.minByOrNull { routePriority(it) } ?: continue
             val routeIdx = primary["routeIdx"].long()
             val routeId = primary["transitRoutes"].asMaps()?.firstOrNull()?.get("id") as? String
             val precision = (enc["precision"].int() ?: 6).coerceIn(5, 7)
@@ -467,14 +483,24 @@ object Transitous {
             if (vehicle == TransitLeg.Vehicle.TRAIN && Geo.length(line) / (line.size - 1) > 700 &&
                 pathSource != "ROUTED"
             ) continue
-            val key = "transitous:${routeId ?: names.firstOrNull() ?: "route"}:${routeIdx ?: 0}:${Geo.revision(line)}"
+            val shapeRevision = Geo.revision(line)
+            val bounds = SignalBounds(
+                line.maxOf { it.lat }, line.maxOf { it.lng },
+                line.minOf { it.lat }, line.minOf { it.lng },
+            )
+            val key = "transitous:${routeId ?: names.firstOrNull() ?: "route"}:${routeIdx ?: 0}:$shapeRevision"
             val shape = Line(
                 line, color ?: TransitStyle.fallbackColor(vehicle), metro, names.distinct().sorted(), vehicle,
                 modes = modes, pathSource = pathSource, routeIdx = routeIdx, routeId = routeId, key = key,
+                shapeRevision = shapeRevision, reverseShapeRevision = Geo.revision(line.asReversed()), bounds = bounds,
             )
             // A provider line can survive with no drawable part (a huge timetable gap); both
-            // renderers draw only valid parts and never connect them.
-            out.add(shape.copy(parts = TransitLayers.splitParts(shape)))
+            // renderers draw only valid parts and never connect them. Simplification, part
+            // identity and revisions happen here on Dispatchers.Default, never in a map snapshot.
+            val parts = TransitLayers.splitParts(shape).map { TransitLayers.simplifyPart(it) }
+            val revisions = parts.map { Geo.revision(it) }
+            val partKeys = parts.mapIndexed { i, _ -> "${shape.key}:part:$i:${revisions[i]}" }
+            out.add(shape.copy(parts = parts, partKeys = partKeys, partRevisions = revisions))
         }
         return out
     }

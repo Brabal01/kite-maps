@@ -96,6 +96,67 @@ class MapRevisionTests {
     }
 
     @Test
+    fun transitPartsKeepStableOverlayIdsAndOnlyAChangedPartMutates() {
+        val tram = Transitous.Line(
+            points = listOf(a, b, c), color = 0xC2410CL, metro = true, names = listOf("1"),
+            modes = setOf(TransitFilterMode.TRAM), pathSource = "ROUTED", routeIdx = 1, routeId = "tram-1",
+            key = "transitous:tram-1:1:${Geo.revision(listOf(a, b, c))}",
+        )
+        val bus = Transitous.Line(
+            points = listOf(c, d), color = 0x1F6FEBL, metro = false, names = listOf("B"),
+            modes = setOf(TransitFilterMode.BUS), pathSource = "ROUTED", routeIdx = 2, routeId = "bus-B",
+            key = "transitous:bus-B:2:${Geo.revision(listOf(c, d))}",
+        )
+        val parts = listOf(tram, bus).flatMap { line ->
+            TransitLayers.parts(line).mapIndexed { index, part ->
+                MapOverlayLine(
+                    id = TransitLayers.partKey(line, index, part),
+                    role = MapOverlayPlanner.roleOf(TransitLayers.partKey(line, index, part)),
+                    revision = Geo.revision(part),
+                    pointCount = part.size,
+                )
+            }
+        }
+        val ordered = MapOverlayPlanner.normalize(parts)
+        val rendered = ordered.map { MapOverlayRendered(it.id, it.revision, it.pointCount) }
+        repeat(200) {
+            assertEquals(0, MapOverlayPlanner.plan(rendered, parts).mutationCount,
+                "identical transit frames must not touch a single overlay")
+        }
+        val changedId = ordered.first().id
+        val changed = parts.map { if (it.id == changedId) it.copy(revision = it.revision + 1) else it }
+        val plan = MapOverlayPlanner.plan(rendered, changed)
+        assertEquals(listOf(changedId), plan.changed)
+        assertTrue(plan.added.isEmpty() && plan.removed.isEmpty())
+        assertFalse(plan.orderChanged)
+    }
+
+    @Test
+    fun simplifiedBackgroundTransitPartHasOneStableOverlayAndNoCasingDuplicate() {
+        val dense = (0 until 200).map { i ->
+            LatLng(49.59 + i * 0.000001, 17.25 + i * 0.00001)
+        }
+        val simplified = TransitLayers.simplifyPart(dense, 9.0)
+        assertTrue(simplified.size < dense.size / 4)
+        val line = Transitous.Line(
+            points = simplified, color = 0x1F6FEBL, metro = false, names = listOf("B"),
+            modes = setOf(TransitFilterMode.BUS), pathSource = "ROUTED", routeIdx = 9, routeId = "bus-9",
+            key = "transitous:bus-9:9:${Geo.revision(simplified)}",
+            parts = listOf(simplified), partKeys = listOf("transitous:bus-9:9:${Geo.revision(simplified)}:part:0:${Geo.revision(simplified)}"),
+            partRevisions = listOf(Geo.revision(simplified)),
+        )
+        val id = TransitLayers.partKey(line, 0, simplified)
+        assertFalse(id.startsWith("casing:"), "background transit is not doubled into a casing overlay")
+        assertEquals(
+            listOf(id),
+            MapOverlayPlanner.normalize(listOf(MapOverlayLine(
+                id, MapOverlayPlanner.roleOf(id), TransitLayers.partRevision(line, 0, simplified), simplified.size,
+            ))).map { it.id },
+        )
+        assertFalse(TransitLayers.BACKGROUND_LINE_CASING)
+    }
+
+    @Test
     fun repeatedDenseSnapshotsProduceNoOverlayMutationsAndStayLocal() {
         // Same shape as a dense real viewport: 2,000 owned lines across the draw roles.
         val lines = (0 until 2_000).map { i ->

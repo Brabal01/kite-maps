@@ -142,7 +142,8 @@ class AuroraStageELayersTransitTests {
 
     @Test
     fun unroutedStopToStopChordsAreNeverDrawnAsPhoto2Spiderweb() {
-        // TIMETABLE and NONE have no street/track geometry; 400-900 m chords must produce no line.
+        // Bus TIMETABLE chords and any NONE answer have no street/track geometry; 400-900 m
+        // stop-to-stop chords must not become a line. Tram-only segments are covered separately.
         assertTrue(TransitLayers.parts(
             line("ol-timetable", setOf(TransitFilterMode.BUS), olomoucStopHops, pathSource = "TIMETABLE"),
         ).isEmpty())
@@ -161,7 +162,7 @@ class AuroraStageELayersTransitTests {
             ll(49.5900, 17.2500), ll(49.5901, 17.2502), ll(49.5902, 17.2504), ll(49.5903, 17.2506),
         )
         val second = listOf(
-            ll(49.5960, 17.2500), ll(49.5961, 17.2502), ll(49.5962, 17.2504), ll(49.5963, 17.2506),
+            ll(49.6200, 17.2500), ll(49.6201, 17.2502), ll(49.6202, 17.2504), ll(49.6203, 17.2506),
         )
         val intact = TransitLayers.parts(
             line("ol-dense", setOf(TransitFilterMode.TRAM), first, pathSource = "ROUTED"),
@@ -177,18 +178,139 @@ class AuroraStageELayersTransitTests {
     }
 
     @Test
-    fun providerParsingKeepsNoneAndSharedUnroutedGeometryUnrouted() {
+    fun providerParsingLetsARoutedSiblingKeepSharedGeometryButPureNoneStaysEmpty() {
         val json = """
         {"routes":[
           {"mode":"BUS","transitRoutes":[{"id":"R1","shortName":"1"}],"pathSource":"ROUTED","routeIdx":1},
           {"mode":"TRAM","transitRoutes":[{"id":"R2","shortName":"2"}],"pathSource":"NONE","routeIdx":2}
         ],
-         "polylines":[{"polyline":{"points":"_p~iF~ps|U_ulLnnqC_mqNvxq`@","precision":5},"routeIndexes":[0,1]}]}
+         "polylines":[{"polyline":{"points":"optmHochhBs]?","precision":5},"routeIndexes":[0,1]}]}
         """
         val parsed = Transitous.parseLines(json.encodeToByteArray())
         assertEquals(1, parsed.size)
-        assertEquals("NONE", parsed.single().pathSource)
-        assertTrue(parsed.single().parts.isEmpty())
+        assertEquals("ROUTED", parsed.single().pathSource)
+        assertEquals(setOf(TransitFilterMode.BUS, TransitFilterMode.TRAM), parsed.single().modes)
+        assertTrue(parsed.single().parts.isNotEmpty())
+
+        val none = """
+        {"routes":[
+          {"mode":"BUS","transitRoutes":[{"id":"R1","shortName":"1"}],"pathSource":"NONE","routeIdx":1}
+        ],
+         "polylines":[{"polyline":{"points":"optmHochhBs]?","precision":5},"routeIndexes":[0]}]}
+        """
+        assertTrue(Transitous.parseLines(none.encodeToByteArray()).single().parts.isEmpty())
+    }
+
+    @Test
+    fun timetableTramSegmentsDrawButTimetableBusesAndLongChordsDoNot() {
+        val short = listOf(ll(49.5900, 17.2500), ll(49.5949, 17.2500))
+        assertTrue(TransitLayers.parts(
+            line("tram-timetable", setOf(TransitFilterMode.TRAM), short, pathSource = "TIMETABLE"),
+        ).isNotEmpty(), "tram stop-to-stop segment geometry is the provider's drawable map shape")
+        assertTrue(TransitLayers.parts(
+            line("bus-timetable", setOf(TransitFilterMode.BUS), short, pathSource = "TIMETABLE"),
+        ).isEmpty(), "a bus timetable chord would still recreate the Photo 2 spiderweb")
+        assertTrue(TransitLayers.parts(
+            line("shared-timetable", setOf(TransitFilterMode.TRAM, TransitFilterMode.BUS), short,
+                pathSource = "TIMETABLE"),
+        ).isNotEmpty(), "a bus sharing a tram segment must not hide the selected tram")
+        assertTrue(TransitLayers.parts(
+            line("tram-long", setOf(TransitFilterMode.TRAM),
+                listOf(ll(49.5900, 17.2500), ll(49.6400, 17.2500)), pathSource = "TIMETABLE"),
+        ).isEmpty(), "a 5.5 km gap is not a drawable stop-to-stop segment")
+    }
+
+    @Test
+    fun providerRouteTypeAliasesAndSharedTramBusGeometryStaySelectable() {
+        val json = """
+        {"routes":[
+          {"routeType":0,"transitRoutes":[{"id":"T1","shortName":"1"}],"pathSource":"TIMETABLE","routeIdx":11},
+          {"mode":"BUS","transitRoutes":[{"id":"B1","shortName":"B"}],"pathSource":"ROUTED","routeIdx":12}
+        ],
+         "polylines":[{"polyline":{"points":"optmHochhBs]?","precision":5},"routeIndexes":[0,1]}]}
+        """
+        val parsed = Transitous.parseLines(json.encodeToByteArray())
+        assertEquals(1, parsed.size)
+        assertEquals(setOf(TransitFilterMode.TRAM, TransitFilterMode.BUS), parsed.single().modes)
+        assertEquals("ROUTED", parsed.single().pathSource)
+        assertTrue(parsed.single().parts.isNotEmpty())
+        assertEquals(1, TransitLayers.filterLines(parsed, setOf(TransitFilterMode.TRAM)).size)
+        assertEquals(1, TransitLayers.filterLines(parsed, setOf(TransitFilterMode.BUS)).size)
+        assertEquals(1, TransitLayers.dedupeBranches(parsed).size)
+    }
+
+    @Test
+    fun filterRunsBeforeTheViewportCapSoASelectedTramCannotBeCrowdedOut() {
+        val crowd = List(300) { i ->
+            line("train-$i", setOf(TransitFilterMode.TRAIN), listOf(ll(49.59, 17.25), ll(49.5901, 17.2501)))
+        } + List(100) { i ->
+            line("tram-$i", setOf(TransitFilterMode.TRAM), listOf(ll(49.59, 17.25), ll(49.5901, 17.2501)))
+        }
+        val visible = TransitLayers.visibleLines(crowd, 12.0, setOf(TransitFilterMode.TRAM))
+        assertEquals(100, visible.size)
+        assertTrue(visible.all { TransitFilterMode.TRAM in it.modes })
+    }
+
+    @Test
+    fun backgroundTransitPartsSimplifyDeterministicallyWithEndpointsAndBendsIntact() {
+        val dense = (0 until 400).map { i ->
+            ll(49.5900 + i * 0.000001, 17.2500 + i * 0.00001)
+        }
+        val simplified = TransitLayers.simplifyPart(dense, 9.0)
+        assertEquals(dense.first(), simplified.first())
+        assertEquals(dense.last(), simplified.last())
+        assertTrue(simplified.size <= 8, "a nearly straight 400-point bus chord should collapse")
+        assertEquals(simplified, TransitLayers.simplifyPart(dense, 9.0), "simplification is deterministic")
+
+        val sharp = listOf(ll(49.5900, 17.2500), ll(49.5950, 17.2540), ll(49.5900, 17.2580))
+        assertEquals(sharp, TransitLayers.simplifyPart(sharp, 9.0), "a sharp tram bend must survive")
+        // A two-point tram segment is already minimal and keeps both ends.
+        assertEquals(
+            listOf(ll(49.5900, 17.2500), ll(49.5949, 17.2500)),
+            TransitLayers.simplifyPart(listOf(ll(49.5900, 17.2500), ll(49.5949, 17.2500)), 9.0),
+        )
+        assertFalse(TransitLayers.BACKGROUND_LINE_CASING, "background transit is one native stroke")
+    }
+
+    @Test
+    fun parsedPartsCarryPrecomputedStableKeysAndRevisions() {
+        val json = """
+        {"routes":[{"mode":"BUS","transitRoutes":[{"id":"R1","shortName":"1"}],"pathSource":"ROUTED","routeIdx":42}],
+         "polylines":[{"polyline":{"points":"optmHochhBs]?","precision":5},"routeIndexes":[0]}]}
+        """
+        val line = Transitous.parseLines(json.encodeToByteArray()).single()
+        assertEquals(line.parts.size, line.partKeys.size)
+        assertEquals(line.parts.size, line.partRevisions.size)
+        line.parts.forEachIndexed { i, part ->
+            assertEquals(line.partKeys[i], TransitLayers.partKey(line, i, part))
+            assertEquals(line.partRevisions[i], TransitLayers.partRevision(line, i, part))
+        }
+    }
+
+    @Test
+    fun lineOwnedStopLookupIsBoundedByDistinctProviderRoutes() {
+        val parts = List(50) { i ->
+            line("tram-segment-$i", setOf(TransitFilterMode.TRAM),
+                listOf(ll(49.59, 17.25), ll(49.5901, 17.2501)), routeIdx = 7)
+        }
+        assertEquals(1, TransitLayers.maxLineRoutes(parts, 12).size)
+        val routes = (1..50).map { i ->
+            line("tram-$i", setOf(TransitFilterMode.TRAM),
+                listOf(ll(49.59, 17.25), ll(49.5901, 17.2501)), routeIdx = i.toLong())
+        }
+        assertEquals(12, TransitLayers.maxLineRoutes(routes, 12).size)
+    }
+
+    @Test
+    fun lineAnswerGenerationRejectsALateResultAfterTheLayerIsDisabled() {
+        val gate = TransitResponseGate()
+        val first = gate.begin()
+        gate.invalidate()
+        assertFalse(gate.accepts(first), "switching Lines off invalidates an in-flight answer")
+        val second = gate.begin()
+        assertTrue(gate.accepts(second))
+        // A mode toggle alone keeps the same viewport geometry reusable.
+        assertTrue(gate.accepts(second))
     }
 
     @Test
@@ -330,7 +452,7 @@ class AuroraStageELayersTransitTests {
     fun providerLineParsingKeepsModesAndAStablePerPartKey() {
         val json = """
         {"routes":[{"mode":"BUS","transitRoutes":[{"id":"R1","shortName":"1"}],"pathSource":"ROUTED","routeIdx":42}],
-         "polylines":[{"polyline":{"points":"_p~iF~ps|U_ulLnnqC_mqNvxq`@","precision":5},"routeIndexes":[0]}]}
+         "polylines":[{"polyline":{"points":"optmHochhBs]?","precision":5},"routeIndexes":[0]}]}
         """
         val first = Transitous.parseLines(json.encodeToByteArray())
         val second = Transitous.parseLines(json.encodeToByteArray())
@@ -338,6 +460,11 @@ class AuroraStageELayersTransitTests {
         assertEquals(setOf(TransitFilterMode.BUS), first.single().modes)
         assertTrue(first.single().key.startsWith("transitous:R1:42:"))
         assertEquals(first.single().key, second.single().key)
+        assertEquals(
+            first.single().parts.mapIndexed { i, part -> TransitLayers.partKey(first.single(), i, part) },
+            second.single().parts.mapIndexed { i, part -> TransitLayers.partKey(second.single(), i, part) },
+            "a reparse keeps every part's overlay identity",
+        )
     }
 
     @Test

@@ -1,6 +1,9 @@
 package app.kite.core
 
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
  * The real transit modes the map filter exposes. [TransitLeg.Vehicle] stays the paint/icon kind;
@@ -82,6 +85,8 @@ enum class TransitStopGlyph(val key: String, val color: Long) {
  * Stops remain independent, so an empty selection still shows all stops when that layer is on.
  */
 object TransitLayers {
+    /** Background network parts are one native stroke; casing is reserved for active rides. */
+    const val BACKGROUND_LINE_CASING = false
     /** Stops are useful from neighbourhood/city zoom, not only at the old zoom-14 cutoff. */
     const val STOP_MIN_ZOOM = 12.5
     const val STOP_LABEL_ZOOM = 14.5
@@ -175,9 +180,7 @@ object TransitLayers {
         val seen = HashSet<String>()
         return lines.filter { line ->
             val name = line.routeId ?: line.names.sorted().joinToString("/")
-            val forward = Geo.revision(line.points)
-            val backward = Geo.revision(line.points.asReversed())
-            val shape = minOf(forward, backward)
+            val shape = minOf(line.shapeRevision, line.reverseShapeRevision)
             seen.add("$name:${line.modes.sortedBy { it.ordinal }}:$shape")
         }
     }
@@ -201,15 +204,23 @@ object TransitLayers {
         val points = line.points
         if (points.size < 2) return emptyList()
         val source = line.pathSource.uppercase()
-        // TIMETABLE/NONE means the provider supplied no street or track geometry. Drawing these
-        // points would connect stops with straight chords across buildings (Photo 2).
-        if (source == "TIMETABLE" || source == "NONE") return emptyList()
         val modes = modesOf(line)
+        val railBound = modes.any { it == TransitFilterMode.TRAM || it == TransitFilterMode.METRO }
         val urban = modes.any {
             it == TransitFilterMode.TRAM || it == TransitFilterMode.BUS ||
                 it == TransitFilterMode.TROLLEYBUS || it == TransitFilterMode.METRO
         }
+        // NONE means there is no provider geometry at all. TIMETABLE bus-only chords would
+        // recreate the Photo 2 spiderweb, but a segment shared with a tram/metro is the provider's
+        // documented stop-to-stop map shape and must not be hidden by its bus sibling. Keep those
+        // bounded segments; the hard split below still refuses an implausible long jump.
+        if (source == "NONE") return emptyList()
+        if (source == "TIMETABLE" && !railBound) return emptyList()
         val maxSegment = when {
+            // A rail segment is a stop-to-stop map piece; long urban tram stop spacing must not
+            // turn it into two single-point parts. The 2 km bound still refuses an implausible
+            // gap, and 5 km+ chords remain split/dropped.
+            railBound -> 2_000.0
             urban -> 500.0
             modes.any {
                 it == TransitFilterMode.TRAIN || it == TransitFilterMode.COACH || it == TransitFilterMode.FERRY
@@ -228,8 +239,9 @@ object TransitLayers {
         }
         if (current.size >= 2) out.add(current)
         // Blank/unknown provenance is not a promise of street geometry: drop parts that are only
-        // sparse stop-to-stop chords even when each hop is under the hard split.
-        if (source != "ROUTED" && urban) {
+        // sparse stop-to-stop chords even when each hop is under the hard split. Rail-bound
+        // segments are the documented map shape and keep their bounded stop-to-stop pieces.
+        if (!railBound && source != "ROUTED" && urban) {
             out.removeAll { part ->
                 part.size >= 2 && Geo.length(part) / (part.size - 1) > 250.0
             }
@@ -240,6 +252,54 @@ object TransitLayers {
     fun parts(line: Transitous.Line): List<List<LatLng>> =
         line.parts.ifEmpty { splitParts(line) }.filter { it.size >= 2 }
 
+    /**
+     * Deterministic Douglas-Peucker with a metre tolerance. Endpoints and every bend farther than
+     * the tolerance are kept; this is background network context, not the active ride geometry.
+     */
+    fun simplifyPart(points: List<LatLng>, toleranceMeters: Double = 9.0): List<LatLng> {
+        if (points.size <= 2 || toleranceMeters <= 0.0) return points
+        val keep = BooleanArray(points.size)
+        keep[0] = true
+        keep[points.lastIndex] = true
+        val pending = mutableListOf(0 to points.lastIndex)
+        while (pending.isNotEmpty()) {
+            val (first, last) = pending.removeAt(pending.lastIndex)
+            if (last <= first + 1) continue
+            var farthest = -1
+            var distance = 0.0
+            for (i in first + 1 until last) {
+                val d = pointSegmentMeters(points[i], points[first], points[last])
+                if (d > distance) {
+                    distance = d
+                    farthest = i
+                }
+            }
+            if (farthest >= 0 && distance > toleranceMeters) {
+                keep[farthest] = true
+                pending += first to farthest
+                pending += farthest to last
+            }
+        }
+        return points.indices.filter { keep[it] }.map { points[it] }
+    }
+
+    private fun pointSegmentMeters(p: LatLng, a: LatLng, b: LatLng): Double {
+        val k = cos(p.lat * PI / 180.0) * 111_320.0
+        val ax = (a.lng - p.lng) * k
+        val ay = (a.lat - p.lat) * 110_540.0
+        val bx = (b.lng - p.lng) * k
+        val by = (b.lat - p.lat) * 110_540.0
+        val dx = bx - ax
+        val dy = by - ay
+        val len2 = dx * dx + dy * dy
+        val t = if (len2 > 0.0) {
+            max(0.0, kotlin.math.min(1.0, -(ax * dx + ay * dy) / len2))
+        } else 0.0
+        val x = ax + t * dx
+        val y = ay + t * dy
+        return sqrt(x * x + y * y)
+    }
+
     /** Stable identity of one provider line part; never an index in the current viewport. */
     fun lineKey(line: Transitous.Line, fallback: String = "line"): String =
         line.key.ifBlank {
@@ -247,8 +307,13 @@ object TransitLayers {
             "transitous:$route:${line.routeIdx ?: 0}:${Geo.revision(line.points)}"
         }.ifBlank { "transitous:$fallback:${Geo.revision(line.points)}" }
 
+    /** Precomputed by the parser; direct/test lines fall back to one local revision. */
+    fun partRevision(line: Transitous.Line, partIndex: Int, part: List<LatLng>): Long =
+        line.partRevisions.getOrNull(partIndex) ?: Geo.revision(part)
+
     fun partKey(line: Transitous.Line, partIndex: Int, part: List<LatLng>): String =
-        "${lineKey(line)}:part:$partIndex:${Geo.revision(part)}"
+        line.partKeys.getOrNull(partIndex)
+            ?: "${lineKey(line)}:part:$partIndex:${partRevision(line, partIndex, part)}"
 
     fun lineStopPin(stop: TransitStopPlace): String = stop.pinId
 
@@ -276,7 +341,7 @@ object TransitLayers {
         // Unrouted stops-only shapes have no drawable parts; do not let them consume the density cap.
         val filtered = dedupeBranches(filterLines(lines, selected)).filter { parts(it).isNotEmpty() }
         val inView = if (bounds == null) filtered else filtered.filter { line ->
-            boundsIntersects(line.points, bounds)
+            boundsIntersects(line, bounds)
         }
         return inView.sortedWith(
             compareBy<Transitous.Line> { importance(it) }
@@ -297,13 +362,10 @@ object TransitLayers {
         }
     }
 
-    private fun boundsIntersects(points: List<LatLng>, b: SignalBounds): Boolean {
-        if (points.isEmpty()) return false
-        val minLat = points.minOf { it.lat }
-        val maxLat = points.maxOf { it.lat }
-        val minLng = points.minOf { it.lng }
-        val maxLng = points.maxOf { it.lng }
-        return maxLat >= b.south && minLat <= b.north && maxLng >= b.west && minLng <= b.east
+    private fun boundsIntersects(line: Transitous.Line, b: SignalBounds): Boolean {
+        val box = line.bounds ?: return false
+        return box.north >= b.south && box.south <= b.north &&
+            box.east >= b.west && box.west <= b.east
     }
 
     /** Stops for the Lines layer when standalone Stops is off, only at a useful city zoom. */
@@ -312,4 +374,10 @@ object TransitLayers {
 
     fun maxLineParts(lines: List<Transitous.Line>, limit: Int = 12): List<Transitous.Line> =
         lines.sortedWith(compareBy<Transitous.Line> { importance(it) }.thenBy { lineKey(it) }).take(max(0, limit))
+
+    /** Bounded set of distinct provider routes for line-owned stop lookups. */
+    fun maxLineRoutes(lines: List<Transitous.Line>, limit: Int = 12): List<Transitous.Line> =
+        lines.sortedWith(compareBy<Transitous.Line> { importance(it) }.thenBy { lineKey(it) })
+            .distinctBy { it.routeIdx?.toString() ?: it.routeId ?: lineKey(it) }
+            .take(max(0, limit))
 }

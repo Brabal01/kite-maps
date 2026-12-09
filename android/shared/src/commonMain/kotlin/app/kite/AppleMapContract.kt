@@ -8,6 +8,41 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+/** Built once per settled transit view; pans/GPS ticks/Layers reuse the exact same list. */
+private var transitOverlayCacheKey = ""
+private var transitOverlayCache: List<MapPolylineItem> = emptyList()
+
+private fun transitNetworkPolylines(
+    lines: List<Transitous.Line>,
+    dark: Boolean,
+    cacheKey: String,
+): List<MapPolylineItem> {
+    if (cacheKey == transitOverlayCacheKey) return transitOverlayCache
+    val out = ArrayList<MapPolylineItem>()
+    for (line in lines) {
+        for ((partIndex, part) in TransitLayers.parts(line).withIndex()) {
+            out += MapPolylineItem(
+                id = TransitLayers.partKey(line, partIndex, part),
+                coords = part,
+                colorHex = TransitStyle.mapColor(line.color, line.vehicle, dark),
+                width = 2.2,
+                dashed = false,
+                isAlternative = false,
+                routeIndex = -1,
+                revision = TransitLayers.partRevision(line, partIndex, part),
+                alpha = 0.86,
+                // Background network context is one native stroke per part. Casing is reserved for
+                // active/selected/inspected rides and navigation routes, not 188 duplicated buses.
+                casing = TransitLayers.BACKGROUND_LINE_CASING,
+                casingColorHex = 0L,
+            )
+        }
+    }
+    transitOverlayCacheKey = cacheKey
+    transitOverlayCache = out
+    return out
+}
+
 /** The line roles actually drawn by both renderers. Widths are in MapKit points / MapLibre px. */
 object MapLineStyle {
     /** Lighter, readable navigation blue in both appearances; transit rides keep provider colours. */
@@ -165,10 +200,8 @@ private fun withNativeCasings(items: List<MapPolylineItem>): List<MapPolylineIte
 
 private fun normalizeOverlayPolylines(items: List<MapPolylineItem>): List<MapPolylineItem> {
     if (items.isEmpty()) return items
-    val drawable = items.filter { item ->
-        item.id.isNotBlank() && item.coords.size >= 2 &&
-            item.coords.all { it.lat.isFinite() && it.lng.isFinite() }
-    }
+    // overlayLine() performs the single finite-coordinate scan through geometryValid.
+    val drawable = items.filter { item -> item.id.isNotBlank() && item.coords.size >= 2 }
     if (drawable.isEmpty()) return emptyList()
     // Key matches the planner's identity: id + revision + point count. Equal keys keep the later
     // snapshot entry, exactly like the planner's deterministic duplicate rule.
@@ -233,25 +266,11 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // draws, not a separately fetched Apple layer; no line joins two branches into one connector.
     if (s.transitLines && cameraZoom >= 10.0 && (nav == null || model.transitJourney != null)) {
         val lines = model.kiteMap?.transitLineItems().orEmpty()
-        // Each provider part is its own overlay with a provider/line/part key. An index would reuse
-        // a different line's geometry when the viewport reorders the list.
-        for (line in lines) {
-            for ((partIndex, part) in TransitLayers.parts(line).withIndex()) {
-                polylines += MapPolylineItem(
-                    id = TransitLayers.partKey(line, partIndex, part),
-                    coords = part,
-                    colorHex = TransitStyle.mapColor(line.color, line.vehicle, dark),
-                    width = 2.2,
-                    dashed = false,
-                    isAlternative = false,
-                    routeIndex = -1,
-                    revision = Geo.revision(part),
-                    alpha = 0.86,
-                    casing = true,
-                    casingColorHex = if (dark) 0xE2E8F0L else 0x0F172AL,
-                )
-            }
-        }
+        // The settled view key is produced by KiteMap; cached MapPolylineItems make pans, GPS
+        // ticks and Layers opens allocation-free instead of rebuilding/hashing every part.
+        val cacheKey = "${model.kiteMap?.transitLinesVersion ?: 0}:" +
+            "${model.kiteMap?.transitLineViewKey().orEmpty()}:${lines.size}:$dark"
+        polylines += transitNetworkPolylines(lines, dark, cacheKey)
         // Line names only once the view is close enough; one label per line name, capped.
         if (cameraZoom >= 13.0) {
             val labels = mutableSetOf<String>()

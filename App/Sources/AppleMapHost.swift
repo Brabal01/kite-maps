@@ -104,17 +104,28 @@ private func auroraLineRole(_ id: String) -> AuroraLineRole {
  * The shared Kotlin snapshot already applies the same rules; this native pass is a second guard so a
  * late or malformed snapshot can never reach an index-based overlay operation.
  */
-private func normalizedOverlayItems(_ items: [MapPolylineItem]) -> [MapPolylineItem] {
+private func polylineTrustKey(_ item: MapPolylineItem) -> String {
+    "\(item.id)|\(item.revision)|\(polylineStyleKey(item))|\(item.coords.count)"
+}
+
+private func normalizedOverlayItems(
+    _ items: [MapPolylineItem],
+    trustedCoordinateKeys: Set<String> = []
+) -> [MapPolylineItem] {
     var chosen: [String: (index: Int, item: MapPolylineItem)] = [:]
     for (index, item) in items.enumerated() {
         // Kotlin's isNotBlank(): whitespace-only ids are not stable identities.
         guard !item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               item.coords.count >= 2 else { continue }
-        let valid = item.coords.allSatisfy {
-            let coord = CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng)
-            return CLLocationCoordinate2DIsValid(coord)
+        // An unchanged overlay already had these exact vertices accepted by MapKit. Only a new or
+        // replaced item pays the O(vertices) CLLocationCoordinate2DIsValid scan.
+        if !trustedCoordinateKeys.contains(polylineTrustKey(item)) {
+            let valid = item.coords.allSatisfy {
+                let coord = CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng)
+                return CLLocationCoordinate2DIsValid(coord)
+            }
+            guard valid else { continue }
         }
-        guard valid else { continue }
         if let previous = chosen[item.id] {
             if item.revision > previous.item.revision ||
                 (item.revision == previous.item.revision && index >= previous.index) {
@@ -146,6 +157,17 @@ private func normalizedOverlayItems(_ items: [MapPolylineItem]) -> [MapPolylineI
             return lhs.index < rhs.index
         }
         .map { $0.item }
+}
+
+private func polylineStyleKey(_ item: MapPolylineItem) -> String {
+    "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.routeIndex)"
+}
+
+/** Ordered identity of the whole desired owned-polyline set, cheap to compare every snapshot. */
+private func polylineSignature(_ items: [MapPolylineItem]) -> String {
+    items.map {
+        "\($0.id)\u{1F}\($0.revision)\u{1F}\($0.coords.count)\u{1F}\(polylineStyleKey($0))"
+    }.joined(separator: "\u{1E}")
 }
 
 private final class AppleMapHostController: NSObject, AppleMapController, MKMapViewDelegate, UIGestureRecognizerDelegate {
@@ -188,6 +210,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var renderedPolylines: [String: AuroraPolyline] = [:]
     /** Geometry revision + paint signature. A style-only change must rebuild the overlay too. */
     private var renderedPolylineStyle: [String: String] = [:]
+    /** Ordered id/revision/style identity of the last applied polyline snapshot. */
+    private var lastAppliedPolylineSignature: String?
     private var renderedPinAnnotations: [String: AuroraAnnotation] = [:]
     private var renderedPinSignatures: [String: String] = [:]
     /** Typed signals have their own annotations: Places, cameras or search never rebuild this set. */
@@ -494,7 +518,16 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             needsOverlayRebuild = false
             removeOwnedOverlays()
         }
-        let normalized = normalizedOverlayItems(items)
+        let signature = polylineSignature(items)
+        // Dense MHD snapshots repeat exactly; this is the zero-scan/zero-MapKit fast path.
+        if !overlayOrderDirty && lastAppliedPolylineSignature == signature { return }
+        let trusted = Set(items.compactMap { item -> String? in
+            guard let existing = renderedPolylines[item.id],
+                  existing.pointCount == item.coords.count,
+                  renderedPolylineStyle[item.id] == polylineStyleKey(item) else { return nil }
+            return polylineTrustKey(item)
+        })
+        let normalized = normalizedOverlayItems(items, trustedCoordinateKeys: trusted)
         var present = Set<String>()
         present.reserveCapacity(normalized.count)
         // The last desired overlay already placed in .aboveLabels. A new/replaced object can be
@@ -506,7 +539,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             present.insert(item.id)
             let count = item.coords.count
             let existing = renderedPolylines[item.id]
-            let styleKey = "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.isAlternative)|\(item.alpha)|\(item.routeIndex)"
+            let styleKey = polylineStyleKey(item)
             let sameStyle = renderedPolylineStyle[item.id] == styleKey
             let stillOnMap = existing.map { isOverlayAttached($0) } ?? false
             if count >= 2, let existing, sameStyle, existing.pointCount == count, stillOnMap {
@@ -566,6 +599,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             renderedPolylineStyle.removeValue(forKey: id)
         }
         if overlayMembershipChanged { overlayOrderDirty = true }
+        lastAppliedPolylineSignature = signature
         let orderKey = normalized.map { $0.id }.joined(separator: "|")
         if !overlayOrderDirty && orderKey == lastVerifiedOverlayOrderKey { return }
         enforceOverlayOrder(normalized.compactMap { renderedPolylines[$0.id] })
@@ -615,6 +649,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         renderedPolylines.removeAll()
         renderedPolylineStyle.removeAll()
+        lastAppliedPolylineSignature = nil
         lastVerifiedOverlayOrderKey = nil
         overlayOrderDirty = true
     }
