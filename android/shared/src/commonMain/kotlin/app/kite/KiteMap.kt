@@ -1151,7 +1151,7 @@ class KiteMap(private val model: AppModel) {
             // Stage C planning: verified route-attached traffic lights only, same selection
             // as Apple Maps (exact-route prefetch for the selected route; no viewport set).
             Signals.planningLights(
-                route = model.directions?.route?.let { RouteSignalPrefetch.take(it.id) }.orEmpty(),
+                route = model.directions?.route?.let { RouteSignalPrefetch.peek(it.id) }.orEmpty(),
                 bounds = bounds,
                 zoom = zoom,
                 center = m?.cameraPosition?.target,

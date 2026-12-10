@@ -857,7 +857,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         // Stage C planning: only verified route-attached traffic lights from the exact-route
         // prefetch for the selected route — no viewport objects, no STOP/crossings here.
         Signals.planningLights(
-            route = dir.route?.let { RouteSignalPrefetch.take(it.id) }.orEmpty(),
+            route = dir.route?.let { RouteSignalPrefetch.peek(it.id) }.orEmpty(),
             bounds = signalBounds,
             zoom = cameraZoom,
             center = center,

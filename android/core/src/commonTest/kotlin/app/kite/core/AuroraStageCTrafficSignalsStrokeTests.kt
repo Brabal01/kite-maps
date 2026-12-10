@@ -134,8 +134,13 @@ class AuroraStageCTrafficSignalsStrokeTests {
         val shown = Signals.planningLights(route, bounds, zoom = 15.0)
         assertEquals(2, shown.signals.size)
         assertTrue(shown.signals.all { it.kind == RoadSignalKind.TRAFFIC_SIGNALS })
-        // Zoom gate applies in planning exactly as in guidance.
-        assertTrue(Signals.planningLights(route, bounds, zoom = 13.0).signals.isEmpty())
+        // Planning stays readable at route-overview zoom (whole-route fit), below the
+        // guidance floor; below the planning floor nothing shows.
+        assertEquals(2, Signals.planningLights(route, bounds, zoom = 11.0).signals.size)
+        assertEquals(2, Signals.planningLights(route, bounds, zoom = 12.0).signals.size)
+        assertTrue(Signals.planningLights(route, bounds, zoom = 10.9).signals.isEmpty())
+        // Route order, not kind/distance order, in planning.
+        assertEquals(listOf(300.0, 900.0), Signals.planningLights(route, bounds, zoom = 12.0).signals.map { it.alongMeters })
         // Guidance selection downstream still drops passed objects by kilometrage.
         val guided = Signals.selection(
             route, emptyList(), bounds, zoom = 15.0, traveledMeters = 850.0,

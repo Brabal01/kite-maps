@@ -276,11 +276,23 @@ object Signals {
         if (!active) SignalSelection(emptyList(), 0, 0, 0, 0L)
         else selection(route, viewport, bounds, zoom, center, traveledMeters, limit)
 
+    /** Planning route-overview zoom floor: lights stay readable on a whole-route fit. */
+    const val PLANNING_MIN_ZOOM = 11.0
+
+    fun planningLimitForZoom(zoom: Double): Int = when {
+        zoom < PLANNING_MIN_ZOOM -> 0
+        zoom < 13.0 -> 24
+        zoom < 14.0 -> 40
+        else -> limitForZoom(zoom)
+    }
+
     /**
      * Stage C planning visibility: only verified route-attached **traffic lights** (the
-     * exact-route prefetch evidence, already same-approach/topology checked upstream),
-     * through the same bounds/zoom/cap selection as guidance. No viewport objects, no
-     * traveled filtering, and no STOP/crossing kinds — those stay guidance-only.
+     * exact-route prefetch evidence, already same-approach/topology checked upstream).
+     * No viewport objects, no traveled filtering, and no STOP/crossing kinds — those stay
+     * guidance-only. Unlike guidance (floor [MIN_ZOOM], where follow cameras live),
+     * planning uses route-overview zoom too: a whole-route fit is often below 14, so the
+     * lights a driver is choosing around must already read there, in route order.
      */
     fun planningLights(
         route: List<RoadSignal>,
@@ -288,10 +300,18 @@ object Signals {
         zoom: Double,
         center: LatLng? = null,
         limit: Int = MAX_MARKERS,
-    ): SignalSelection = selection(
-        route.filter { it.kind == RoadSignalKind.TRAFFIC_SIGNALS },
-        emptyList(), bounds, zoom, center, traveledMeters = null, limit = limit,
-    )
+    ): SignalSelection {
+        val lights = route.filter { it.kind == RoadSignalKind.TRAFFIC_SIGNALS }
+        val total = lights.size
+        if (zoom < PLANNING_MIN_ZOOM) return SignalSelection(emptyList(), total, 0, 0, 0L)
+        val inView = if (bounds == null) lights else lights.filter { bounds.contains(it.location) }
+        val sorted = inView.sortedWith(
+            compareBy<RoadSignal>({ it.alongMeters ?: Double.MAX_VALUE }, { it.id }),
+        )
+        val cap = min(limit, planningLimitForZoom(zoom))
+        val shown = if (cap <= 0) emptyList() else sorted.take(cap)
+        return SignalSelection(shown, total, inView.size, inView.size - shown.size, revision(shown))
+    }
 
     /**
      * The puck and the next maneuver win over a mapped signal. Both renderers apply this same

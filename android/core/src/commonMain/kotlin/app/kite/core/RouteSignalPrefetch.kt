@@ -1,8 +1,5 @@
-package app.kite
+package app.kite.core
 
-import app.kite.core.Overpass
-import app.kite.core.RoadSignal
-import app.kite.core.Route
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -20,6 +17,11 @@ import kotlin.coroutines.coroutineContext
  * replacement invalidates it, and browse/search never warms this with viewport
  * objects. [warm]'s `onReady` fires on the caller's scope when this route's evidence
  * lands, so planning can repaint the lights without waiting for another pan.
+ *
+ * Ownership (C follow-up): renderers must only ever call [peek] — a pure read that
+ * never mutates, cancels, or invalidates, even on a key mismatch (a renderer racing
+ * a route switch must not kill the owner's in-flight exact-route work). [take] and
+ * [await] remain the Navigator owner's explicit invalidation points.
  */
 object RouteSignalPrefetch {
     private var key: String? = null
@@ -27,6 +29,11 @@ object RouteSignalPrefetch {
     private var ready: List<RoadSignal> = emptyList()
     private var job: Job? = null
     private var readyCallback: (() -> Unit)? = null
+
+    /** Test seam: the production fetch is the exact-route Overpass signals query. */
+    internal var fetcher: suspend (Route) -> List<RoadSignal>? = { route ->
+        Overpass.alongRoute(route.polyline, speed = false, plate = false, limits = false)?.signals
+    }
 
     fun warm(scope: CoroutineScope, route: Route, onReady: () -> Unit = {}) {
         if (key == route.id && (loaded || job != null)) {
@@ -41,7 +48,7 @@ object RouteSignalPrefetch {
         job?.cancel()
         job = scope.launch {
             val found = try {
-                Overpass.alongRoute(route.polyline, speed = false, plate = false, limits = false)?.signals
+                fetcher(route)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -56,7 +63,14 @@ object RouteSignalPrefetch {
         }
     }
 
-    /** Whatever exact-route evidence is ready now; null when this route has none yet. */
+    /**
+     * Read-only view for renderers: ready evidence for [routeId], else null.
+     * Never mutates state, never cancels the in-flight job, on any key.
+     */
+    fun peek(routeId: String): List<RoadSignal>? =
+        if (key == routeId && loaded) ready else null
+
+    /** Owner read (Navigator): a mismatched key explicitly invalidates the old work. */
     fun take(routeId: String): List<RoadSignal>? {
         if (key != routeId) {
             invalidate()

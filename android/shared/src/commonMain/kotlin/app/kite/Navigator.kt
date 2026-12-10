@@ -178,6 +178,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private var flowLoading = false
     private var flowAt = 0L
     private var flowRequest = 0
+    /** Last periodic foreground tick that asked for a flow refresh (C follow-up). */
+    private var flowPeriodicAt = 0L
     /** Signature of the last alternative the user kept their route against: don't show it again immediately. */
     private var rejectedAlternative: String? = null
     private var cameraSpokenAt = 0L
@@ -259,6 +261,15 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private val gpsWatch = scope.launch {
         while (true) {
             delay(1_000)
+            // C follow-up: measured-flow refresh must not depend on GPS fixes arriving
+            // (quiet GPS / at rest). This bounded foreground tick asks at most once a
+            // minute through the same gate as the fix-driven path; refreshMeasuredFlow
+            // itself enforces consent (traffic on), DRIVE mode, quiet/stopped/arrived
+            // and the in-flight/60 s gate, and stop() cancels this loop with gpsWatch.
+            if (TrafficRefreshPolicy.due(flowPeriodicAt, now(), flowLoading)) {
+                flowPeriodicAt = now()
+                refreshMeasuredFlow()
+            }
             if (lastFix == null || demoAlerts) continue
             val gap = (elapsedRealtime() - realFixMs) / 1000.0
             val lost = gap > 8
@@ -1218,7 +1229,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
      */
     fun refreshMeasuredFlow(force: Boolean = false) {
         if (quiet || stopped || arrived || route.mode != TravelMode.DRIVE || !AppSettings.traffic) return
-        if (!force && (flowLoading || since(flowAt) <= 60)) return
+        if (!force && !TrafficRefreshPolicy.due(flowAt, now(), flowLoading)) return
         val routeId = route.id
         val generation = routeGeneration
         flowLoading = true

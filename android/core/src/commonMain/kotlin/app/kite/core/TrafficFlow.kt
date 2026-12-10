@@ -183,6 +183,20 @@ object TrafficFlowMatcher {
 }
 
 /**
+ * The one bounded refresh gate for measured route flow (C follow-up): at most one fetch
+ * per [INTERVAL_MS] while guidance is live, however often GPS fixes or the periodic
+ * foreground tick ask. Pure and clock-injected so the gate is JVM-testable; the actual
+ * fetch additionally respects traffic consent, provider caching and per-observation
+ * expiry downstream.
+ */
+object TrafficRefreshPolicy {
+    const val INTERVAL_MS = 60_000L
+
+    fun due(lastMillis: Long, nowMillis: Long, loading: Boolean, intervalMs: Long = INTERVAL_MS): Boolean =
+        !loading && nowMillis - lastMillis > intervalMs
+}
+
+/**
  * Attach measured flow to an existing route without touching its geometry, maneuvers or provider.
  * A failed fetch keeps the last confirmed spans; a successful empty answer clears them. This is the
  * single path used by preview, Start, reroute and the periodic refresh.
