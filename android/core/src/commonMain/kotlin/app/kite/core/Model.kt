@@ -177,6 +177,10 @@ data class Route(
     var source: String,
     /** False when Google left steps out (it folds long motorway stretches away), so the turns can't be placed. */
     var stepsComplete: Boolean = true,
+    /** "valhalla" when verified Valhalla instructions ride on this Apple route's own geometry. */
+    var guidanceSource: String? = null,
+    /** Visible fallback reason ([AppleGuideRejection] name) when Apple steps stayed by design. */
+    var guidanceFallbackReason: String? = null,
     /** Visible attribution when measured flow paints this route; null when it uses provider spans only. */
     var trafficAttribution: String? = null,
     val id: String = newId(),

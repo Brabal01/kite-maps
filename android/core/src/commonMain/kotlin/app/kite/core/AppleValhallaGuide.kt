@@ -1,0 +1,337 @@
+package app.kite.core
+
+import kotlin.math.abs
+
+/** Why Valhalla instructions were not installed on an Apple route (fail-closed reasons). */
+enum class AppleGuideRejection {
+    /** No candidate came back (network, timeout or unsupported request). */
+    NO_CANDIDATE,
+    /** The candidate was fetched for a different/replaced Apple route object. */
+    STALE,
+    /** Preconditions for this deliberate mode do not hold (mode/source/completeness/shape). */
+    UNSUPPORTED,
+    /** A user via point is missing, out of order, or sits at a different place in the trip. */
+    WAYPOINT_ORDER,
+    /** The two geometries are not the same road corridor (parallel/ramp/detour evidence). */
+    CORRIDOR_OFFSET,
+    /** Total lengths disagree beyond router simplification tolerance. */
+    LENGTH,
+    /** A candidate maneuver has no strong local match on the Apple geometry. */
+    MANEUVER_UNMATCHED,
+    /** The routes turn differently at a junction, or an Apple turn has no candidate answer. */
+    MANEUVER_BRANCH,
+    /** Roundabout exit counts disagree, or an exit is unproven on one side. */
+    ROUNDABOUT_EXIT,
+}
+
+/** Outcome of [AppleValhallaGuide.verify]: a merged route, or the reason Apple steps stay. */
+data class AppleGuideVerdict(
+    val accepted: Boolean,
+    val reason: AppleGuideRejection? = null,
+    /** Apple geometry/identity with Valhalla instructions remapped onto it; null when rejected. */
+    val route: Route? = null,
+)
+
+/**
+ * Stage B: Valhalla instructions on a proven common path with an Apple route.
+ *
+ * Apple stays the source for the drawn shape, route identity, progress geometry, ETA and
+ * waypoint legs. The Valhalla candidate is requested independently from the same
+ * user-supplied origin/destination/via ordering and supported constraints; no Apple
+ * geometry, maneuver or MapKit response is ever sent to it (see the call site in
+ * `Directions.routes`). Instructions are installed only as one complete, atomically
+ * verified set: whole-corridor agreement in both directions, ordered via sequence,
+ * strong approach/departure bearing evidence at every candidate maneuver, roundabout
+ * exit agreement, and Apple-side turn coverage. Any doubt fails closed and the caller
+ * keeps the complete Apple instruction set (with [Route.guidanceFallbackReason] set so
+ * the fallback is visible). Adoption is synchronous before a route is returned, so a
+ * route only ever starts or is adopted by a Navigator with its final instruction set:
+ * no mid-maneuver swap, and progress/voice identity is the merged set from meter zero.
+ * Stale/late answers are additionally fenced by the callers' existing request
+ * generations (planning and reroute tokens); [expectedAppleRouteId] is the pure-core
+ * form of that fence.
+ *
+ * Explicit Valhalla routes (provider = Valhalla) never pass through here and keep their
+ * unmodified same-provider geometry and steps.
+ */
+object AppleValhallaGuide {
+    /** Bounded wait for the independent candidate; on timeout the Apple steps stay. */
+    const val CANDIDATE_TIMEOUT_MS = 8_000L
+
+    /** A candidate maneuver must sit this close to the Apple line. */
+    const val MAX_MANEUVER_OFFSET = 25.0
+    /** Corridor agreement, sampled every 50 m with the first/last 100 m aside. */
+    const val MAX_MEDIAN_OFFSET = 12.0
+    const val MAX_SAMPLE_OFFSET = 60.0
+    const val MIN_FRACTION_WITHIN_30M = 0.99
+    /** Endpoints and via points may snap to different nearby roads; beyond this they diverge. */
+    const val MAX_ENDPOINT_OFFSET = 150.0
+    const val MAX_LENGTH_DIFF_FRACTION = 0.08
+    const val MAX_VIA_FRACTION_DIFF = 0.08
+    /** Approach/departure bearing agreement at a maneuver (degrees). */
+    const val MAX_BEARING_DIFF = 30.0
+    const val MAX_ROUNDABOUT_BEARING_DIFF = 45.0
+    /** Apple turns need a candidate answer within this distance along the route. */
+    const val APPLE_TURN_COVERAGE_METERS = 150.0
+
+    private val TURN_TYPES = setOf(
+        ManeuverType.TURN_LEFT, ManeuverType.TURN_RIGHT,
+        ManeuverType.SLIGHT_LEFT, ManeuverType.SLIGHT_RIGHT,
+        ManeuverType.SHARP_LEFT, ManeuverType.SHARP_RIGHT,
+        ManeuverType.UTURN, ManeuverType.RAMP_LEFT, ManeuverType.RAMP_RIGHT,
+        ManeuverType.ROUNDABOUT,
+    )
+    private val LEFT_TYPES = setOf(
+        ManeuverType.TURN_LEFT, ManeuverType.SLIGHT_LEFT, ManeuverType.SHARP_LEFT,
+        ManeuverType.RAMP_LEFT, ManeuverType.KEEP_LEFT, ManeuverType.FORK_LEFT,
+    )
+    private val RIGHT_TYPES = setOf(
+        ManeuverType.TURN_RIGHT, ManeuverType.SLIGHT_RIGHT, ManeuverType.SHARP_RIGHT,
+        ManeuverType.RAMP_RIGHT, ManeuverType.KEEP_RIGHT, ManeuverType.FORK_RIGHT,
+    )
+
+    fun verify(
+        apple: Route,
+        candidate: Route?,
+        via: List<LatLng> = emptyList(),
+        expectedAppleRouteId: String? = null,
+    ): AppleGuideVerdict {
+        fun reject(reason: AppleGuideRejection) = AppleGuideVerdict(false, reason, null)
+
+        if (expectedAppleRouteId != null && apple.id != expectedAppleRouteId) {
+            return reject(AppleGuideRejection.STALE)
+        }
+        if (candidate == null) return reject(AppleGuideRejection.NO_CANDIDATE)
+        if (apple.source != "apple" || candidate.source != "valhalla" ||
+            apple.mode != TravelMode.DRIVE || candidate.mode != TravelMode.DRIVE ||
+            !apple.stepsComplete || apple.polyline.size < 2 || candidate.polyline.size < 2 ||
+            apple.maneuvers.isEmpty() || candidate.maneuvers.isEmpty() ||
+            candidate.maneuvers.first().type != ManeuverType.DEPART ||
+            candidate.maneuvers.last().type != ManeuverType.ARRIVE
+        ) {
+            return reject(AppleGuideRejection.UNSUPPORTED)
+        }
+
+        val line = apple.polyline
+        val cum = Geo.cumulative(line)
+        val total = cum.last()
+        val candLine = candidate.polyline
+        val candCum = Geo.cumulative(candLine)
+        val candTotal = candCum.last()
+        if (total <= 0.0 || candTotal <= 0.0) return reject(AppleGuideRejection.UNSUPPORTED)
+        if (abs(candTotal - total) / total > MAX_LENGTH_DIFF_FRACTION) {
+            return reject(AppleGuideRejection.LENGTH)
+        }
+        if (candLine.first().distanceTo(line.first()) > MAX_ENDPOINT_OFFSET ||
+            candLine.last().distanceTo(line.last()) > MAX_ENDPOINT_OFFSET
+        ) {
+            return reject(AppleGuideRejection.CORRIDOR_OFFSET)
+        }
+        corridorCheck(candLine, candCum, line, cum)?.let { return reject(it) }
+        corridorCheck(line, cum, candLine, candCum)?.let { return reject(it) }
+
+        // Same legs, same order: every user via sits on both lines, in strictly
+        // increasing order, at (within tolerance) the same fraction of the trip.
+        var prevApple = 0.0
+        var prevCand = 0.0
+        for (point in via) {
+            val a = Geo.project(point, line, cum)
+            val c = Geo.project(point, candLine, candCum)
+            if (a.offset > MAX_ENDPOINT_OFFSET || c.offset > MAX_ENDPOINT_OFFSET ||
+                a.along <= prevApple + 5.0 || c.along <= prevCand + 5.0 ||
+                abs(a.along / total - c.along / candTotal) > MAX_VIA_FRACTION_DIFF
+            ) {
+                return reject(AppleGuideRejection.WAYPOINT_ORDER)
+            }
+            prevApple = a.along
+            prevCand = c.along
+        }
+
+        // Every candidate maneuver needs strong local evidence on the Apple line:
+        // close projection, monotonic order, and agreeing approach/departure bearings.
+        val mapped = mutableListOf<Pair<Maneuver, Double>>()
+        var prevAlong = 0.0
+        for ((index, m) in candidate.maneuvers.withIndex()) {
+            if (m.type == ManeuverType.DEPART && index == 0) {
+                mapped += m to 0.0
+                continue
+            }
+            if (m.type == ManeuverType.ARRIVE && index == candidate.maneuvers.lastIndex) {
+                mapped += m to total
+                continue
+            }
+            if (m.type == ManeuverType.DEPART || m.type == ManeuverType.ARRIVE) {
+                // An intermediate leg seam (a via break): Valhalla restarts DEPART per leg
+                // and Apple's join drops these. It is evidence, not an instruction: it
+                // must sit on the Apple line in order, then it is dropped from the set.
+                val p = Geo.project(m.location, line, cum)
+                if (p.offset > MAX_MANEUVER_OFFSET || p.along < prevAlong - 5.0) {
+                    return reject(AppleGuideRejection.MANEUVER_UNMATCHED)
+                }
+                prevAlong = maxOf(prevAlong, p.along)
+                continue
+            }
+            if (m.silent) {
+                // A road-name-only step rides along only if it too sits on the line.
+                val p = Geo.project(m.location, line, cum)
+                if (p.offset > MAX_MANEUVER_OFFSET || p.along < prevAlong - 5.0) {
+                    return reject(AppleGuideRejection.MANEUVER_UNMATCHED)
+                }
+                prevAlong = maxOf(prevAlong, p.along)
+                mapped += m to p.along
+                continue
+            }
+            val p = Geo.project(m.location, line, cum)
+            if (p.offset > MAX_MANEUVER_OFFSET || p.along < prevAlong - 5.0) {
+                return reject(AppleGuideRejection.MANEUVER_UNMATCHED)
+            }
+            val roundabout = m.type == ManeuverType.ROUNDABOUT
+            val bearingLimit = if (roundabout) MAX_ROUNDABOUT_BEARING_DIFF else MAX_BEARING_DIFF
+            val appleBefore = bearingAt(line, cum, p.along, before = true)
+            val candBefore = bearingAt(candLine, candCum, m.alongMeters, before = true)
+            if (appleBefore != null && candBefore != null &&
+                Geo.diff(appleBefore, candBefore) > bearingLimit
+            ) {
+                return reject(AppleGuideRejection.MANEUVER_BRANCH)
+            }
+            val appleAfter = bearingAt(line, cum, p.along, before = false)
+            val candAfter = bearingAt(candLine, candCum, m.alongMeters, before = false)
+            if (appleAfter != null && candAfter != null &&
+                Geo.diff(appleAfter, candAfter) > bearingLimit
+            ) {
+                return reject(AppleGuideRejection.MANEUVER_BRANCH)
+            }
+            // Same side of the road: a left instruction on right-bending Apple geometry
+            // (or the mirror) is a different branch, however close the points sit.
+            val appleTurn = AppleStepInstruction.signedTurn(appleBefore, appleAfter)
+            if (appleTurn != null && abs(appleTurn) >= 45.0 && m.type == ManeuverType.STRAIGHT) {
+                return reject(AppleGuideRejection.MANEUVER_BRANCH)
+            }
+            if (appleTurn != null && abs(appleTurn) < 20.0 &&
+                m.type in setOf(
+                    ManeuverType.TURN_LEFT, ManeuverType.TURN_RIGHT,
+                    ManeuverType.SLIGHT_LEFT, ManeuverType.SLIGHT_RIGHT,
+                    ManeuverType.SHARP_LEFT, ManeuverType.SHARP_RIGHT,
+                    ManeuverType.RAMP_LEFT, ManeuverType.RAMP_RIGHT,
+                )
+            ) {
+                return reject(AppleGuideRejection.MANEUVER_BRANCH)
+            }
+            if (appleTurn != null && abs(appleTurn) >= 30.0) {
+                if (m.type in LEFT_TYPES && appleTurn > 30.0) {
+                    return reject(AppleGuideRejection.MANEUVER_BRANCH)
+                }
+                if (m.type in RIGHT_TYPES && appleTurn < -30.0) {
+                    return reject(AppleGuideRejection.MANEUVER_BRANCH)
+                }
+                if (m.type == ManeuverType.UTURN && abs(appleTurn) < 120.0) {
+                    return reject(AppleGuideRejection.MANEUVER_BRANCH)
+                }
+            }
+            if (roundabout) {
+                val nearby = apple.maneuvers.filter {
+                    it.type == ManeuverType.ROUNDABOUT &&
+                        abs(it.alongMeters - p.along) <= APPLE_TURN_COVERAGE_METERS
+                }.minByOrNull { abs(it.alongMeters - p.along) }
+                    ?: return reject(AppleGuideRejection.MANEUVER_BRANCH)
+                if ((nearby.exit != null && m.exit == null) ||
+                    (nearby.exit != null && m.exit != null && nearby.exit != m.exit)
+                ) {
+                    return reject(AppleGuideRejection.ROUNDABOUT_EXIT)
+                }
+            }
+            prevAlong = maxOf(prevAlong, p.along)
+            mapped += m to p.along
+        }
+
+        // The mirror rule: every Apple turn needs a candidate answer nearby, so a
+        // candidate that simply drives straight through Apple's junction fails too.
+        val candAlongs = mapped.map { it.second }
+        for (a in apple.maneuvers) {
+            if (a.type !in TURN_TYPES) continue
+            if (candAlongs.none { abs(it - a.alongMeters) <= APPLE_TURN_COVERAGE_METERS }) {
+                return reject(AppleGuideRejection.MANEUVER_BRANCH)
+            }
+            if (a.type == ManeuverType.ROUNDABOUT && a.exit != null) {
+                val near = candidate.maneuvers.filter {
+                    it.type == ManeuverType.ROUNDABOUT &&
+                        mappedByIdentity(mapped, it)?.let { along -> abs(along - a.alongMeters) <= APPLE_TURN_COVERAGE_METERS } == true
+                }
+                near.firstOrNull { it.exit == a.exit } ?: return reject(
+                    if (near.isEmpty()) AppleGuideRejection.MANEUVER_BRANCH else AppleGuideRejection.ROUNDABOUT_EXIT,
+                )
+            }
+        }
+
+        // Atomic install: Apple shape/identity/ETA/summary, Valhalla words, distances
+        // recalculated from the Apple geometry and monotonic by construction.
+        val merged = mutableListOf<Maneuver>()
+        var last = 0.0
+        for ((m, along) in mapped) {
+            val at = when (m.type) {
+                ManeuverType.DEPART -> 0.0
+                ManeuverType.ARRIVE -> total
+                else -> along.coerceIn(last, total)
+            }
+            last = maxOf(last, at)
+            merged += m.copy(
+                location = RouteGeometry.pointAt(line, at),
+                alongMeters = at,
+                distanceMeters = 0.0,
+                lanesAt = if (m.lanes.isNotEmpty()) at else m.lanesAt?.let { at },
+            )
+        }
+        for (i in 0 until merged.size - 1) {
+            merged[i].distanceMeters = (merged[i + 1].alongMeters - merged[i].alongMeters).coerceAtLeast(0.0)
+        }
+        merged.last().distanceMeters = 0.0
+        val route = apple.copy(
+            maneuvers = merged,
+            guidanceSource = "valhalla",
+            guidanceFallbackReason = null,
+        )
+        return AppleGuideVerdict(true, null, route)
+    }
+
+    private fun mappedByIdentity(mapped: List<Pair<Maneuver, Double>>, target: Maneuver): Double? =
+        mapped.firstOrNull { it.first === target }?.second
+
+    /**
+     * Bidirectional corridor sample: every 50 m of [route] must stay on [line] — median
+     * offset small, (almost) every sample within 30 m, nothing beyond [MAX_SAMPLE_OFFSET].
+     * The first/last 100 m are aside (routers snap origins/destinations differently).
+     */
+    private fun corridorCheck(
+        route: List<LatLng>, routeCum: DoubleArray, line: List<LatLng>, lineCum: DoubleArray,
+    ): AppleGuideRejection? {
+        val total = routeCum.last()
+        if (total < 200.0) return null
+        val offsets = mutableListOf<Double>()
+        var at = 100.0
+        while (at < total - 100.0) {
+            offsets += Geo.project(Geo.point(route, at, routeCum), line, lineCum).offset
+            at += 50.0
+        }
+        if (offsets.isEmpty()) return null
+        val sorted = offsets.sorted()
+        val median = sorted[sorted.size / 2]
+        val within = offsets.count { it <= 30.0 }.toDouble() / offsets.size
+        return if (median > MAX_MEDIAN_OFFSET || sorted.last() > MAX_SAMPLE_OFFSET ||
+            within < MIN_FRACTION_WITHIN_30M
+        ) {
+            AppleGuideRejection.CORRIDOR_OFFSET
+        } else null
+    }
+
+    /** Bearing of travel just before/after [along]: a 50 m window, null when unusable. */
+    private fun bearingAt(line: List<LatLng>, cum: DoubleArray, along: Double, before: Boolean): Double? {
+        val total = cum.last()
+        val a = if (before) maxOf(0.0, along - 50.0) else along
+        val b = if (before) along else minOf(total, along + 50.0)
+        if (b - a < 5.0) return null
+        val p = Geo.point(line, a, cum)
+        val q = Geo.point(line, b, cum)
+        if (p.distanceTo(q) < 3.0) return null
+        return Geo.bearing(p, q)
+    }
+}

@@ -1,0 +1,95 @@
+# Muse Stage B — Valhalla instructions on a proven common Apple path
+
+Checkpoint on `feature/aurora-ios`, parent Stage A `ac6581d`. Stage B only:
+no push, no IPA. The local commit SHA is in the handoff message for this checkpoint.
+
+## Mode and ownership (unchanged rules, made explicit)
+
+- Fires **only** when the Route Provider is explicitly **Apple Maps**
+  (`RouterChoice.APPLE`) and the mode is **Drive**. The Automatic/Apple-basemap
+  preference never enters this mode; bike/walk Apple routes keep Apple steps.
+- Apple remains the source for the drawn MKDirections shape, route identity,
+  progress geometry, ETA/duration, distance and waypoint legs. The merged route
+  keeps `source = "apple"`, so `RouteOwnership` still bars it from MapLibre.
+- The Valhalla candidate is requested independently with the same user-supplied
+  origin, destination and via ordering, and only constraints Apple itself applied
+  (no avoid-highways/tolls — Apple rejects those explicitly; no heading — Apple
+  ignores it). **No Apple geometry, maneuver or MapKit response is sent to
+  Valhalla** (the request carries only lat/lon breaks, costing and options).
+  Apple Map Data stays on-device and is displayed only on the Apple basemap.
+- Explicit **Valhalla** provider routes never pass through the verifier and keep
+  their unmodified same-provider geometry and steps (source check in tests).
+
+## Verification (`AppleValhallaGuide.verify`, pure core)
+
+A complete Valhalla instruction set is installed atomically — before the route is
+returned by `Directions.routes`, hence before preview acceptance, Start, or any
+Navigator reroute adoption — only when **all** hold; otherwise fail closed:
+
+1. Preconditions: Apple DRIVE route with complete steps, Valhalla DRIVE candidate
+   with DEPART…ARRIVE, sane lengths within 8%.
+2. Whole corridor, both directions: 50 m samples (100 m ends aside) — median
+   offset ≤12 m, ≥99% within 30 m, nothing beyond 60 m; endpoints ≤150 m.
+   A near-parallel carriageway (+35 m in tests) fails here.
+3. Waypoint order: every user via projects onto both lines in strictly increasing
+   order at the same trip fraction (±8%); reordered vias fail.
+4. Every candidate maneuver: projection offset ≤25 m, monotonic along-route order,
+   approach **and** departure bearings (50 m windows) within 30° of Apple's
+   geometry at the matched point (45° at roundabouts), turn-side agreement
+   (left instruction on right-bending geometry, straight-through-a-≥45°-bend, and
+   turn-on-straight all fail), U-turn needs a ≥120° Apple bend. Intermediate leg
+   seams (Valhalla DEPART at a via) are checked as evidence, then dropped.
+5. Roundabouts: a candidate roundabout needs an Apple roundabout nearby, and exit
+   counts must agree whenever either side knows one (unproven exit fails).
+6. Mirror coverage: every Apple turn (turn/slight/sharp/ramp/U-turn/roundabout)
+   needs a candidate maneuver within 150 m — a candidate driving straight through
+   Apple's junction fails even if its own maneuvers all match.
+7. Staleness: mismatched expected Apple route id → `STALE`; in the real flow the
+   existing planning/reroute request generations fence late answers before publish
+   or adoption, and because adoption is synchronous there is no mid-maneuver swap:
+   step identity, arrival and passed-voice state are the merged set from meter zero.
+
+On success the merged route is `apple.copy(maneuvers = …)`: Apple polyline, id,
+distance, duration and summary untouched; maneuver words/road/lanes/exits from
+Valhalla, locations snapped to the Apple line, distances recalculated from Apple
+geometry and monotonic, `lanesAt` re-anchored. On any failure the complete Apple
+route is returned with `guidanceFallbackReason` set (visible on the route card as
+“Apple Maps · Apple guidance”; success reads “Apple Maps · Valhalla guidance” via
+`routeSourceLabel`). Candidate fetch is parallel to the Apple request, bounded by
+an 8 s timeout; timeout/no/network → `NO_CANDIDATE` → Apple steps, never a hang
+beyond the bound and never a mixed overlay.
+
+## Verification actually run on this Windows host
+
+- `:core:jvmTest --tests AuroraStageBAppleGuideTests`: **BUILD SUCCESSFUL** (8 tests:
+  same-road atomic install incl. Apple geometry/id/ETA preserved and original Apple
+  route unmutated; parallel carriageway → CORRIDOR_OFFSET; wrong-turn branch and
+  straight-through-bend → MANEUVER_BRANCH; roundabout exit mismatch → ROUNDABOUT_EXIT
+  and matching exit accepted; off-line maneuver → MANEUVER_UNMATCHED; stale/missing/
+  walk/explicit-Valhalla/length; multi-leg via seam checked-then-dropped and
+  reordered via → WAYPOINT_ORDER; fallback keeps complete Apple steps + reason).
+- Full `:core:jvmTest`: **61 suites, 655 tests, 0 failures** (647 after Stage A + 8).
+- `:shared:compileKotlinIosSimulatorArm64 :shared:compileKotlinIosArm64`:
+  **BUILD SUCCESSFUL**. No Swift file changed this stage (no `swiftc` run needed;
+  Stage A Swift parse result stands for the unchanged host).
+- `git diff --check`: clean (LF/CRLF notices only).
+
+## Pending physical iPhone 14 (no device result claimed)
+
+1. Provider = Apple Maps, Drive: route whose shape Apple draws well but whose Apple
+   steps are wrong — confirm the card reads “Apple Maps · Valhalla guidance”, the
+   blue line/ETA/progress are Apple's, and spoken/displayed turns are Valhalla's.
+2. Same-road vs parallel-carriageway and different-branch drives: guidance must fall
+   back to complete Apple steps with “Apple Maps · Apple guidance”, never mix.
+3. Multi-stop Apple drive (via order preserved), a late/cancelled reroute, an
+   alternatives preview + confirm, and a renderer switch mid-preview: no instruction
+   swap mid-maneuver, no stale Valhalla set after edits.
+4. Native MKDirections validation on device (step polylines/anchors this verifier
+   consumes) and real Valhalla candidate latency/timeout behaviour on cellular.
+
+## Source limits
+
+No private MapKit APIs, no simulated production routing data, no trace uploads.
+Thresholds are deterministic constants in `AppleValhallaGuide` (Codex-reviewable);
+they trade recall for safety: borderline candidates fail closed to visible Apple
+guidance rather than risking a mismatched instruction.

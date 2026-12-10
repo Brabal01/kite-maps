@@ -522,6 +522,23 @@ object Directions {
                 )
             }
             if (apple != null && supported && avoidSupported) {
+                // Stage B (explicit Apple provider, driving only): fetch the independent
+                // Valhalla candidate in parallel, from the same user-supplied origin,
+                // destination and via ordering. Apple geometry/steps are never sent to
+                // Valhalla, and the candidate carries no heading/avoid constraint Apple
+                // itself did not apply. Verification is atomic before the route returns:
+                // a merged route keeps Apple's shape/identity/ETA with Valhalla words,
+                // anything unproven keeps the complete Apple steps with a visible reason.
+                // AUTO Apple preference never enters this mode.
+                val guideJob = if (appleRequested && mode == TravelMode.DRIVE) {
+                    async(Dispatchers.Default) {
+                        runCatching {
+                            withTimeoutOrNull(AppleValhallaGuide.CANDIDATE_TIMEOUT_MS) {
+                                ValhallaRouting.routes(a, b, mode, false, false, via, alternatives = false, heading = null)
+                            }
+                        }.getOrNull()
+                    }
+                } else null
                 val native = try {
                     apple.routes(a, b, mode, via, alternatives, heading)
                 } catch (e: CancellationException) {
@@ -529,7 +546,23 @@ object Directions {
                 } catch (e: Exception) {
                     null
                 }
-                if (native != null && native.routes.isNotEmpty()) return@withContext native
+                if (native != null && native.routes.isNotEmpty()) {
+                    if (guideJob == null) return@withContext native
+                    val candidates = try {
+                        withTimeoutOrNull(AppleValhallaGuide.CANDIDATE_TIMEOUT_MS + 1_000L) { guideJob.await() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    }
+                    val candidate = candidates?.firstOrNull()
+                    val guided = withContext(Dispatchers.Default) {
+                        native.routes.map { r ->
+                            val verdict = AppleValhallaGuide.verify(r, candidate, via)
+                            verdict.route ?: r.copy(guidanceFallbackReason = verdict.reason?.name)
+                        }
+                    }
+                    return@withContext Result(guided)
+                }
+                guideJob?.cancel()
                 if (appleRequested) {
                     return@withContext native ?: Result(
                         emptyList(),

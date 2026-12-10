@@ -385,7 +385,13 @@ fun delayColor(r: Route, dark: Boolean): Color = when (r.delayLevel) {
 
 /** The route's actual provider, so a fallback is visible instead of silently changing data. */
 fun routeSourceLabel(r: Route): String = when (r.source) {
-    "apple" -> "Apple Maps"
+    // Stage B: the drawn shape is Apple's; the words may be verified Valhalla guidance,
+    // or complete Apple steps when verification failed closed. Either way it is shown.
+    "apple" -> when {
+        r.guidanceSource == "valhalla" -> "Apple Maps · Valhalla guidance"
+        r.guidanceFallbackReason != null -> "Apple Maps · Apple guidance"
+        else -> "Apple Maps"
+    }
     "valhalla" -> "Valhalla"
     "google" -> "Google"
     "osm" -> "OSRM"
