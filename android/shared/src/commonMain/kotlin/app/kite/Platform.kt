@@ -38,6 +38,9 @@ expect val isIos: Boolean
 /** True in a debug build; used to keep diagnostic feed counts out of release logs. */
 expect val isDebugBuild: Boolean
 
+/** The phone's Reduce Motion / remove-animations accessibility setting. */
+expect fun reduceMotionEnabled(): Boolean
+
 /** A short buzz: a tick for a tap on the map, or a longer one for a long press. */
 expect fun haptic(long: Boolean = false)
 

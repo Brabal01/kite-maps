@@ -35,6 +35,12 @@ object NavHudLayout {
         const val STACKED_ARRIVAL_ROW_BASE_DP = 40f
         const val STACK_AT_FONT_SCALE = 1.6f
         const val MIN_TOUCH_TARGET_DP = 44f
+        /** Collapsed-row seam shared by the Compose bounds checks and the real layout. */
+        const val ICON_BOX_DP = 38f
+        const val ICON_GLYPH_DP = 20f
+        const val ROW_HORIZONTAL_PADDING_DP = 14f
+        const val ROW_ITEM_GAP_DP = 10f
+        const val CHEVRON_BOX_DP = 44f
 
         fun stacked(fontScale: Float): Boolean = fontScale > STACK_AT_FONT_SCALE
 
@@ -54,6 +60,17 @@ object NavHudLayout {
         /** The full collapsed panel target, handle included, in dp from its top edge. */
         fun collapsedSheetDp(fontScale: Float, arrivalRow: Boolean = true): Float =
             GRAB_HANDLE_DP + rowDp(fontScale) + if (arrivalRow) arrivalRowDp(fontScale) else 0f
+
+        /** The icon's optical centre is the row centre, including at large Dynamic Type. */
+        fun iconCenterDp(fontScale: Float): Float = rowDp(fontScale) / 2f
+
+        fun iconBoxTopDp(fontScale: Float): Float =
+            (iconCenterDp(fontScale) - ICON_BOX_DP / 2f).coerceAtLeast(0f)
+
+        /** Remaining width for time/distance and ETA after padding, icon, gaps and chevron. */
+        fun textWidthDp(containerWidthDp: Float): Float =
+            (containerWidthDp - 2f * ROW_HORIZONTAL_PADDING_DP - ICON_BOX_DP -
+                3f * ROW_ITEM_GAP_DP - CHEVRON_BOX_DP).coerceAtLeast(0f)
     }
 
     data class Anchor(

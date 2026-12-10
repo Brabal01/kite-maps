@@ -41,6 +41,8 @@ actual val isIos: Boolean = true
 @OptIn(kotlin.experimental.ExperimentalNativeApi::class)
 actual val isDebugBuild: Boolean = kotlin.native.Platform.isDebugBinary
 
+actual fun reduceMotionEnabled(): Boolean = UIAccessibilityIsReduceMotionEnabled()
+
 actual fun haptic(long: Boolean) {
     val g = UIImpactFeedbackGenerator(if (long) UIImpactFeedbackStyle.UIImpactFeedbackStyleMedium else UIImpactFeedbackStyle.UIImpactFeedbackStyleLight)
     g.impactOccurred()

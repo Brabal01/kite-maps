@@ -54,6 +54,14 @@ actual val isDebugBuild: Boolean = runCatching {
     Class.forName("app.kite.shared.BuildConfig").getField("DEBUG").getBoolean(null)
 }.getOrDefault(false)
 
+actual fun reduceMotionEnabled(): Boolean = runCatching {
+    android.provider.Settings.Global.getFloat(
+        AndroidHost.app.contentResolver,
+        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f,
+    ) == 0f
+}.getOrDefault(false)
+
 actual fun haptic(long: Boolean) {
     AndroidHost.activity?.window?.decorView?.performHapticFeedback(
         if (long) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK)

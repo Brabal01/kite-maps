@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -301,7 +302,8 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
                         model.endNavigation()
                     }
-                } else InstructionBanner(model, nav, showThen = DrivingHudItem.THEN in hud)
+                } else InstructionBanner(model, nav, showThen = DrivingHudItem.THEN in hud,
+                    maxStepsHeight = minOf(h * 0.24f, 210.dp))
                 if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
@@ -497,18 +499,27 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                         .semantics { contentDescription = if (nav.arrived) "Arrived. Trip details" else "Trip: ${Fmt.duration(nav.progress?.remainingSeconds ?: nav.route.durationSeconds)} remaining" },
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().height(tripRowHeight).padding(horizontal = 14.dp),
+                        Modifier.fillMaxWidth().height(tripRowHeight)
+                            .padding(horizontal = NavHudLayout.TripPanelLayout.ROW_HORIZONTAL_PADDING_DP.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(NavHudLayout.TripPanelLayout.ROW_ITEM_GAP_DP.dp),
                     ) {
                         val modeIc = when (nav.route.mode) {
                             TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
                             TravelMode.BIKE -> Icons.AutoMirrored.Filled.DirectionsBike
                             TravelMode.DRIVE -> Icons.Filled.DirectionsCar
                         }
-                        Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
-                            .background(if (dark) Color(0xFF1A3A63) else Color(0xFFE7F0FF)), contentAlignment = Alignment.Center) {
-                            Icon(modeIc, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
+                        // The measured row itself is the alignment container. The icon's optical
+                        // centre is therefore the time/distance and ETA centre at every text scale.
+                        Box(
+                            Modifier.fillMaxHeight().width(NavHudLayout.TripPanelLayout.ICON_BOX_DP.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(Modifier.size(NavHudLayout.TripPanelLayout.ICON_BOX_DP.dp).clip(RoundedCornerShape(12.dp))
+                                .background(if (dark) Color(0xFF1A3A63) else Color(0xFFE7F0FF)), contentAlignment = Alignment.Center) {
+                                Icon(modeIc, null, tint = Aurora.accent(dark),
+                                    modifier = Modifier.size(NavHudLayout.TripPanelLayout.ICON_GLYPH_DP.dp))
+                            }
                         }
                         if (nav.arrived) {
                             Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
@@ -534,14 +545,16 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                 }
                             }
                         }
-                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxHeight().width(NavHudLayout.TripPanelLayout.CHEVRON_BOX_DP.dp),
+                            contentAlignment = Alignment.Center) {
                             Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null,
                                 tint = primaryText, modifier = Modifier.size(26.dp))
                         }
                     }
                     if (!nav.arrived && tripStacked) {
                         Row(
-                            Modifier.fillMaxWidth().height(tripArrivalHeight).padding(horizontal = 14.dp),
+                            Modifier.fillMaxWidth().height(tripArrivalHeight)
+                                .padding(horizontal = NavHudLayout.TripPanelLayout.ROW_HORIZONTAL_PADDING_DP.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.End,
                         ) {
@@ -1128,7 +1141,7 @@ private fun PreviewAction(icon: ImageVector, label: String, onClick: () -> Unit)
  * bold white maneuver arrow, instruction/street, distance on right, optional driving-only lane bar, and frosted "Then" bar.
  */
 @Composable
-fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true) {
+fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true, maxStepsHeight: Dp = 210.dp) {
     val dark = LocalDark.current
     val previewIndex = model.previewIndex?.takeIf {
         model.previewRouteId == nav.route.id && model.previewRouteGeneration == nav.routeGeneration
@@ -1142,20 +1155,35 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
     val distance = if (preview && m != null && p != null) max(0.0, m.alongMeters - p.alongMeters) else p?.distanceToNext
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 32.dp.toPx() }
+    var stepsExpanded by rememberSaveable(nav.route.id) { mutableStateOf(false) }
+    val reduceMotion = reduceMotionEnabled()
+    val primaryIndex = previewIndex ?: p?.nextIndex
+    val steps = UpcomingSteps.after(nav.route, primaryIndex, p?.alongMeters ?: 0.0)
+    val canExpand = steps.isNotEmpty()
+    fun toggleSteps() { if (canExpand) stepsExpanded = !stepsExpanded }
 
     // A closer provider straight-through intersection owns the banner while it is ahead. The next
     // spoken turn stays visible in "Then"; once the lane point is passed this disappears by itself.
     // Ordered provider arrows are enough for the strip; a recommended-lane phrase is optional.
     val laneAhead = if (!preview && isDriving) nav.laneAhead else null
     if (laneAhead != null) {
-        StraightLaneBanner(model, nav, laneAhead, previewIndex, swipeThreshold)
+        StraightLaneBanner(
+            model, nav, laneAhead, previewIndex, swipeThreshold,
+            stepsExpanded = stepsExpanded,
+            onToggleSteps = { toggleSteps() },
+            reduceMotion = reduceMotion,
+            maxStepsHeight = maxStepsHeight,
+        )
         return
     }
 
     // Compact pill on very long highway stretches (> 3.2 km).
     if (!preview && isDriving && distance != null && distance > 3200 && m?.type != ManeuverType.ARRIVE) {
         val head = Banner.headline(m)
-        Row(Modifier.fillMaxWidth().maneuverSwipe(model, nav, previewIndex, swipeThreshold)) {
+        Column(
+            Modifier.fillMaxWidth().maneuverSwipe(model, nav, previewIndex, swipeThreshold),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(
                 Modifier
                     .height(50.dp)
@@ -1164,7 +1192,16 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
                     .background(Aurora.ctaGradient)
                     .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                     .padding(horizontal = 16.dp)
-                    .clearAndSetSemantics { contentDescription = "In ${Fmt.distance(distance)}, $head" },
+                    .tap { toggleSteps() }
+                    .semantics {
+                        contentDescription = "In ${Fmt.distance(distance)}, $head"
+                        stateDescription = if (stepsExpanded) "Upcoming steps expanded" else "Upcoming steps collapsed"
+                        customActions = listOf(
+                            CustomAccessibilityAction(if (stepsExpanded) "Hide upcoming steps" else "Show upcoming steps") {
+                                toggleSteps(); true
+                            },
+                        )
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1181,6 +1218,17 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (canExpand) Icon(
+                    if (stepsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(19.dp),
+                )
+            }
+            AnimatedVisibility(
+                visible = stepsExpanded && canExpand,
+                enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                exit = if (reduceMotion) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+            ) {
+                UpcomingStepsPanel(steps, maxStepsHeight)
             }
         }
         return
@@ -1197,7 +1245,11 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
             .fillMaxWidth()
             .maneuverSwipe(model, nav, previewIndex, swipeThreshold)
             .semantics {
+                stateDescription = if (stepsExpanded) "Upcoming steps expanded" else "Upcoming steps collapsed"
                 customActions = listOf(
+                    CustomAccessibilityAction(if (stepsExpanded) "Hide upcoming steps" else "Show upcoming steps") {
+                        toggleSteps(); true
+                    },
                     CustomAccessibilityAction("Next instruction") { model.previewManeuver(1); true },
                     CustomAccessibilityAction("Previous instruction") { model.previewManeuver(-1); true },
                     CustomAccessibilityAction("Back to navigation") { model.endManeuverPreview(recenter = true); true },
@@ -1227,6 +1279,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
                 .clip(RoundedCornerShape(24.dp))
                 .background(Aurora.ctaGradient)
                 .border(1.dp, Color.White.copy(alpha = if (dark) 0.30f else 0.24f), RoundedCornerShape(24.dp))
+                .tap { toggleSteps() }
                 .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1265,6 +1318,10 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
                     color = Color.White,
                     maxLines = 1,
                 )
+                if (canExpand) Icon(
+                    if (stepsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(19.dp),
+                )
             }
         }
 
@@ -1289,9 +1346,18 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true)
             }
         }
 
+        AnimatedVisibility(
+            visible = stepsExpanded && canExpand,
+            enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+            exit = if (reduceMotion) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+        ) {
+            UpcomingStepsPanel(steps, maxStepsHeight)
+        }
+
         // Secondary "Then" frosted pill (R03/R08/R09). Hidden while previewing another junction:
-        // that is a separate look at the route, not the live next instruction.
-        if (!preview && showThen && nav.thenManeuver != null) {
+        // that is a separate look at the route, not the live next instruction. The expanded list
+        // already carries the same subsequent instruction, so it is not duplicated.
+        if (!preview && showThen && nav.thenManeuver != null && !(stepsExpanded && canExpand)) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1316,10 +1382,16 @@ private fun StraightLaneBanner(
     ahead: LaneAhead,
     previewIndex: Int?,
     swipeThreshold: Float,
+    stepsExpanded: Boolean,
+    onToggleSteps: () -> Unit,
+    reduceMotion: Boolean,
+    maxStepsHeight: Dp,
 ) {
     val dark = LocalDark.current
     val then = ahead.thenManeuver
     val adviceText = NavText.useLaneAdvice(LaneGuidance.advice(ahead.lanes))
+    val steps = UpcomingSteps.after(nav.route, ahead.laneIndex, nav.progress?.alongMeters ?: 0.0)
+    val canExpand = steps.isNotEmpty()
     Column(
         Modifier.fillMaxWidth()
             .maneuverSwipe(model, nav, previewIndex, swipeThreshold)
@@ -1328,6 +1400,12 @@ private fun StraightLaneBanner(
                     append("In ${Fmt.distance(ahead.distanceMeters)}, ${NavText.continueStraight}")
                     adviceText?.let { append(", $it") }
                 }
+                stateDescription = if (stepsExpanded) "Upcoming steps expanded" else "Upcoming steps collapsed"
+                customActions = listOf(
+                    CustomAccessibilityAction(if (stepsExpanded) "Hide upcoming steps" else "Show upcoming steps") {
+                        onToggleSteps(); true
+                    },
+                )
             },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1338,6 +1416,7 @@ private fun StraightLaneBanner(
                 .clip(RoundedCornerShape(24.dp))
                 .background(Aurora.ctaGradient)
                 .border(1.dp, Color.White.copy(alpha = if (dark) 0.30f else 0.24f), RoundedCornerShape(24.dp))
+                .tap { if (canExpand) onToggleSteps() }
                 .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1352,6 +1431,10 @@ private fun StraightLaneBanner(
             Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
             Text(Fmt.distance(ahead.distanceMeters), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold,
                 color = Color.White, maxLines = 1)
+            if (canExpand) Icon(
+                if (stepsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(19.dp),
+            )
         }
         if (ahead.lanes.size >= 2) {
             Row(
@@ -1371,7 +1454,14 @@ private fun StraightLaneBanner(
                 }
             }
         }
-        if (then != null) {
+        AnimatedVisibility(
+            visible = stepsExpanded && canExpand,
+            enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+            exit = if (reduceMotion) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+        ) {
+            UpcomingStepsPanel(steps, maxStepsHeight)
+        }
+        if (then != null && !(stepsExpanded && canExpand)) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1397,6 +1487,55 @@ private fun StraightLaneBanner(
     }
 }
 
+
+/** Animated, scrollable subsequent instructions immediately under the primary maneuver. */
+@Composable
+private fun UpcomingStepsPanel(steps: List<UpcomingStep>, maxHeight: Dp) {
+    val dark = LocalDark.current
+    Column(
+        Modifier.fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (dark) Color(0xF21C2B54) else Color(0xF2F6F9FF))
+            .border(1.dp, if (dark) Aurora.cyanEdge.copy(alpha = 0.28f) else Color(0x220F172A),
+                RoundedCornerShape(18.dp))
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Upcoming steps", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
+                color = primaryText, modifier = Modifier.weight(1f))
+            Text("${steps.size}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = secondaryText)
+        }
+        steps.forEach { step ->
+            val headline = Banner.headline(step.maneuver)
+            val distance = Fmt.distance(step.distanceMeters)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+                    .semantics { contentDescription = "In $distance, $headline" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (step.maneuver.type == ManeuverType.ROUNDABOUT) {
+                    RoundaboutDiagram(
+                        step.maneuver.roundabout, step.maneuver.exit ?: 1,
+                        Geo.drivesOnLeft(step.maneuver.location), Modifier.size(30.dp), number = false,
+                    )
+                } else {
+                    Icon(maneuverIcon(step.maneuver.type), null, tint = primaryText,
+                        modifier = Modifier.size(28.dp))
+                }
+                Text(headline, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(distance, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                    color = primaryText, maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
 
 @Composable
 private fun ThenView(nav: Navigator) {
