@@ -170,9 +170,11 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         val expandedBase = minOf(h * 0.58f, 440.dp)
         val offer = nav.fasterOffer?.takeIf { !nav.arrived }
         val alternativesOpen = nav.alternativesOpen && !nav.arrived
+        val itineraryOpen = nav.itinerary != null && !nav.arrived
         val expandedTarget = when {
             confirmEnd -> minOf(h * 0.50f, 310.dp)
             alternativesOpen -> minOf(h * 0.72f, 560.dp)
+            itineraryOpen -> minOf(h * 0.70f, 540.dp)
             offer != null -> minOf(h * 0.64f, 480.dp)
             nav.arrived -> minOf(h * 0.62f, 380.dp)
             else -> expandedBase
@@ -231,8 +233,14 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             // is up, so an arriving faster offer cannot move the sheet under the hand.
             if (!dragging && (confirmEnd || offer != null)) expanded = true
         }
-        LaunchedEffect(alternativesOpen) {
-            expanded = alternativesOpen
+        LaunchedEffect(alternativesOpen, itineraryOpen) {
+            if (alternativesOpen || itineraryOpen) {
+                expanded = true
+                // The tap's first fit used the collapsed panel. Once the expanded sheet has a
+                // measured height, refit the free map area; a manual pan makes the model skip this.
+                delay(500)
+                model.refitPlanningOverviewAfterLayout()
+            }
         }
         LaunchedEffect(nav.route.id) {
             // A reroute or an accepted alternative ends the old end-trip question.
@@ -556,9 +564,16 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                             confirmEnd && !nav.arrived -> EndTripCard(nav.destination.name,
                                 onKeep = { confirmEnd = false; expanded = false },
                                 onEnd = { model.endNavigation() })
+                            itineraryOpen -> ItineraryCard(nav,
+                                onLocate = { index -> model.focusItineraryStop(index) },
+                                onMove = { from, to -> model.moveItineraryStop(from, to) },
+                                onRemove = { index -> model.removeItineraryStop(index) },
+                                onApply = { model.applyItinerary() },
+                                onCancel = { model.cancelItinerary(); expanded = false })
                             alternativesOpen -> AlternativeRoutesCard(nav,
                                 onRetry = { model.requestAlternativeRoutes() },
-                                onPick = { index -> model.selectAlternativeRoute(index); expanded = false },
+                                onPreview = { index -> model.previewAlternativeRoute(index) },
+                                onConfirm = { model.confirmAlternativeRoute() },
                                 onClose = { model.dismissAlternativeRoutes(); expanded = false })
                             offer != null -> FasterRouteCard(offer,
                                 onKeep = { nav.keepRoute(); expanded = false },
@@ -569,6 +584,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                 model.endNavigation()
                             }
                             else -> {
+                                TripItinerarySummary(nav) { model.openItinerary() }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     TripAction(Icons.AutoMirrored.Filled.List, "Steps") { expanded = false; showSteps = true }
                                     TripAction(Icons.Filled.ZoomOutMap, "Overview") { expanded = false; model.overviewNav() }
@@ -615,7 +631,8 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
     }
     androidx.compose.ui.backhandler.BackHandler {
         when {
-            nav.alternativesOpen -> { model.dismissAlternativeRoutes() }
+            nav.itinerary != null -> model.cancelItinerary()
+            nav.alternativesOpen -> model.dismissAlternativeRoutes()
             confirmEnd -> confirmEnd = false
             !nav.arrived -> confirmEnd = true
             else -> model.endNavigation()
@@ -1566,7 +1583,8 @@ fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) 
 fun AlternativeRoutesCard(
     nav: Navigator,
     onRetry: () -> Unit,
-    onPick: (Int) -> Unit,
+    onPreview: (Int) -> Unit,
+    onConfirm: () -> Unit,
     onClose: () -> Unit,
 ) {
     val dark = LocalDark.current
@@ -1641,19 +1659,18 @@ fun AlternativeRoutesCard(
                 }
             }
             else -> {
+                Text("Tap a route to preview it. Guidance and voice continue until you confirm.",
+                    fontSize = 12.sp, color = secondaryText)
                 nav.alternativeCandidates.forEachIndexed { index, alt ->
-                    val delta = alt.deltaSeconds
-                    val deltaLabel = when {
-                        alt.sameTime -> "Same time"
-                        delta < 0 -> "${Fmt.duration(-delta)} faster"
-                        else -> "+${Fmt.duration(delta)} slower"
-                    }
+                    val selected = nav.alternativePreviewIndex == index
+                    val deltaLabel = alt.deltaLabel
                     val detail = alt.route.summary?.let { "via $it" } ?: "Alternative ${index + 1}"
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(16.dp))
-                            .tap { onPick(index) }
+                            .background(if (selected) Vela.tonal(dark) else Color.Transparent)
+                            .tap { onPreview(index) }
                             .semantics {
-                                contentDescription = "Use alternative ${index + 1}, " +
+                                contentDescription = "Preview alternative ${index + 1}, " +
                                     "${Fmt.duration(alt.route.durationSeconds)}, $deltaLabel, $detail"
                             }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1661,7 +1678,8 @@ fun AlternativeRoutesCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(Modifier.size(10.dp).clip(CircleShape)
-                            .background(hex(MapLineStyle.alternativeColor(index, dark))))
+                            .background(hex(if (selected) MapLineStyle.alternativePreviewColor(dark)
+                                else MapLineStyle.alternativeColor(index, dark))))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(Fmt.duration(alt.route.durationSeconds), fontSize = 18.sp,
                                 fontWeight = FontWeight.ExtraBold, color = primaryText)
@@ -1676,7 +1694,175 @@ fun AlternativeRoutesCard(
                         }
                     }
                 }
-                PillButton("Back to guidance", Icons.Filled.Close, onClick = onClose)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Back to guidance", Icons.Filled.Close, onClick = onClose)
+                    if (nav.alternativePreviewIndex != null) {
+                        PillButton("Use this route", Icons.Filled.Check, filled = true, onClick = onConfirm)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Stage D: the lower guidance card keeps the retained final destination and every remaining stop
+ * in order. Tapping it opens the same ordered list in an editable itinerary.
+ */
+@Composable
+private fun TripItinerarySummary(nav: Navigator, onOpen: () -> Unit) {
+    val dark = LocalDark.current
+    val entries = buildList {
+        nav.stops.forEachIndexed { i, place -> add(ItineraryEntry(place, i + 1, next = i == 0)) }
+        add(ItineraryEntry(nav.destination, stopNumber = null, next = nav.stops.isEmpty()))
+    }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Vela.chip(dark))
+            .tap(onOpen).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(19.dp))
+            Text("Trip itinerary", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                modifier = Modifier.weight(1f))
+            Text(
+                if (nav.stops.isEmpty()) "Destination" else "${nav.stops.size} stop${if (nav.stops.size == 1) "" else "s"}",
+                fontSize = 12.sp, color = secondaryText,
+            )
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+        }
+        entries.forEach { entry ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (entry.stopNumber != null) {
+                    Box(Modifier.size(20.dp).clip(CircleShape).background(Aurora.accent(dark)),
+                        contentAlignment = Alignment.Center) {
+                        Text("${entry.stopNumber}", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
+                            color = Vela.onAccent(dark))
+                    }
+                } else {
+                    Icon(Icons.Filled.Flag, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
+                }
+                Text(entry.place.name, fontSize = 13.sp, fontWeight = if (entry.next) FontWeight.Bold else FontWeight.Medium,
+                    color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(
+                    when {
+                        entry.next && !entry.isDestination -> "Next"
+                        entry.isDestination -> "Destination"
+                        else -> "Stop ${entry.stopNumber}"
+                    },
+                    fontSize = 11.sp, color = secondaryText, maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Stage D's editable itinerary. Reorder/remove only the draft; the accepted route, voice and
+ * destination stay live until Apply succeeds. Cancel discards every draft change.
+ */
+@Composable
+private fun ItineraryCard(
+    nav: Navigator,
+    onLocate: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onRemove: (Int) -> Unit,
+    onApply: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val dark = LocalDark.current
+    val draft = nav.itinerary ?: return
+    val rows = draft.rows
+    Column(
+        Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth()
+            .glass(RoundedCornerShape(28.dp)).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Vela.tonal(dark)),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(22.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("Trip itinerary", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold,
+                    color = primaryText, maxLines = 1)
+                Text("Next stops and the final destination. Tap a row to locate it.",
+                    fontSize = 12.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        rows.forEachIndexed { index, entry ->
+            val stopIndex = entry.stopNumber?.minus(1)
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(if (entry.next) Vela.tonal(dark) else Color.Transparent)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (entry.stopNumber != null) {
+                    Box(Modifier.size(26.dp).clip(CircleShape).background(Aurora.accent(dark)),
+                        contentAlignment = Alignment.Center) {
+                        Text("${entry.stopNumber}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
+                            color = Vela.onAccent(dark))
+                    }
+                } else {
+                    Box(Modifier.size(26.dp).clip(CircleShape).background(Vela.tonal(dark)),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Flag, null, tint = Aurora.accent(dark), modifier = Modifier.size(15.dp))
+                    }
+                }
+                Column(Modifier.weight(1f).tap { onLocate(index) }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(entry.place.name, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        when {
+                            entry.next && !entry.isDestination -> "Next stop"
+                            entry.isDestination -> "Final destination · retained"
+                            else -> "Stop ${entry.stopNumber}"
+                        },
+                        fontSize = 11.sp, color = secondaryText, maxLines = 1,
+                    )
+                }
+                if (stopIndex != null && !nav.itineraryApplying) {
+                    Box(Modifier.size(34.dp).clip(CircleShape).tap { if (stopIndex > 0) onMove(stopIndex, stopIndex - 1) },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowUp, "Move stop up", tint = if (stopIndex > 0) primaryText else secondaryText.copy(alpha = 0.35f),
+                            modifier = Modifier.size(20.dp))
+                    }
+                    Box(Modifier.size(34.dp).clip(CircleShape).tap {
+                        if (stopIndex < draft.stops.lastIndex) onMove(stopIndex, stopIndex + 1)
+                    }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowDown, "Move stop down",
+                            tint = if (stopIndex < draft.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
+                            modifier = Modifier.size(20.dp))
+                    }
+                    Box(Modifier.size(34.dp).clip(CircleShape).tap { onRemove(stopIndex) },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Close, "Remove stop", tint = Vela.muted(dark), modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+        if (nav.itineraryApplying) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = Aurora.accent(dark))
+                Text("Updating the route. Guidance stays live until it succeeds.",
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
+            }
+        }
+        when (nav.itineraryError) {
+            StopAddError.ROUTE_CHANGED -> Text(NavText.routeChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
+            StopAddError.ROUTING_FAILED -> Text(NavText.couldNotAddStop, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
+            null -> {}
+        }
+        if (!nav.itineraryApplying) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillButton("Cancel", Icons.Filled.Close, onClick = onCancel)
+                if (draft.changed) {
+                    PillButton("Apply changes", Icons.Filled.Check, filled = true, onClick = onApply)
+                } else {
+                    PillButton("Done", Icons.Filled.Check, filled = true, onClick = onCancel)
+                }
             }
         }
     }

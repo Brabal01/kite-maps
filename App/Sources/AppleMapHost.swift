@@ -1550,6 +1550,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
      * know falls through to an older, universally available one, never a blank marker.
      */
     private func symbolNames(for kind: String) -> [String] {
+        // Stage D's ordered stops: a real digit inside the circle, with the stop's name in the
+        // annotation title. The suffix is bounded by the eight-waypoint itinerary limit.
+        if kind.hasPrefix("stop-"), let number = Int(kind.dropFirst(5)), (1...8).contains(number) {
+            return ["\(number).circle.fill", "mappin"]
+        }
         switch kind {
         case "selected": return ["star.fill"]
         case "home": return ["house.fill"]

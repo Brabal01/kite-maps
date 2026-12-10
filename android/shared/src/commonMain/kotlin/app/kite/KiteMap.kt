@@ -1969,7 +1969,8 @@ class KiteMap(private val model: AppModel) {
         val showList = model.directions == null && model.nav == null
         val list = if (showList) model.visibleResults else emptyList()
         val target = model.nav?.destination ?: model.directions?.destination ?: model.selected
-        val stops = model.nav?.stops ?: model.directions?.stops ?: emptyList()
+        // The itinerary draft previews its numbered pins; the accepted route is unchanged.
+        val stops = model.nav?.itinerary?.stops ?: model.nav?.stops ?: model.directions?.stops ?: emptyList()
         val previewing = model.nav?.let { n ->
             model.previewIndex != null && model.previewRouteId == n.route.id &&
                 model.previewRouteGeneration == n.routeGeneration
@@ -1988,7 +1989,9 @@ class KiteMap(private val model: AppModel) {
         if (target != null) {
             sel.add(point(target.location, mapOf("id" to target.id, "icon" to "pin-selected", "anchor" to "bottom",
                 "label" to PreviewLayout.destinationLabel(target.name, previewing))))
-            stops.forEachIndexed { i, stop -> sel.add(point(stop.location, mapOf("id" to "stop$i", "icon" to "pin-stop", "anchor" to "center", "label" to stop.name))) }
+            stops.forEachIndexed { i, stop -> sel.add(point(stop.location, mapOf(
+                "id" to "stop$i", "icon" to "pin-stop-${i + 1}", "anchor" to "center", "label" to stop.name,
+            ))) }
             val d = model.directions
             val me = model.userLatLng
             if (d != null && !d.reversed && model.nav == null && me != null) sel.add(point(me, mapOf("id" to "origin", "icon" to "pin-origin", "anchor" to "center", "label" to "")))
@@ -2068,7 +2071,7 @@ class KiteMap(private val model: AppModel) {
             (n?.nextManeuver?.alongMeters ?: "") + trafficKey +
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
             (if (n?.alternativesOpen == true) n.alternativeCandidates.joinToString("|") { it.signature } else "") +
-            "c${main?.colorHex ?: 0L}"
+            "a${n?.alternativePreviewIndex ?: -1}c${main?.colorHex ?: 0L}"
         if (key == lastRouteKey) return
         lastRouteKey = key
         // A transit ride keeps its line colour; ordinary routes stay Aurora blue. The driven part
@@ -2096,7 +2099,11 @@ class KiteMap(private val model: AppModel) {
             open = n?.alternativesOpen == true,
             candidates = n?.alternativeCandidates.orEmpty(),
         ).mapIndexed { i, route ->
-            polyline(route.polyline, mapOf("color" to hex(MapLineStyle.alternativeColor(i, dark))))
+            val selected = n?.alternativePreviewIndex == i
+            polyline(route.polyline, mapOf(
+                "color" to hex(if (selected) MapLineStyle.alternativePreviewColor(dark)
+                    else MapLineStyle.alternativeColor(i, dark)),
+            ))
         }
         setShape(style, "vela-route-alt", previewAlts + explicitAlts +
             if (optional != null && optional.size >= 2)

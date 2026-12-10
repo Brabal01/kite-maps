@@ -137,8 +137,15 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** The accepted route's remaining values at the tap, the same reference used by each delta. */
     var alternativeReferenceSeconds by mutableStateOf<Double?>(null); private set
     var alternativeReferenceMeters by mutableStateOf<Double?>(null); private set
+    /** A row the driver is inspecting; guidance is unchanged until [confirmAlternative]. */
+    var alternativePreviewIndex by mutableStateOf<Int?>(null); private set
     private var alternativeRequest = 0
     private var activeAlternative: AlternativeRequest? = null
+    /** Stage D: the ordered itinerary being viewed/edited without touching the live route. */
+    var itinerary by mutableStateOf<ItineraryDraft?>(null); private set
+    var itineraryApplying by mutableStateOf(false); private set
+    var itineraryError by mutableStateOf<StopAddError?>(null); private set
+    private var itineraryRequest = 0
     var cameraAhead by mutableStateOf<CameraAlert?>(null); private set
     /** How far along the route the card's camera is. */
     private var cameraAheadAt = 0.0
@@ -192,6 +199,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var onArrived: (() -> Unit)? = null
     /** Called after a reroute or an accepted alternative replaces the route identity. */
     var onRouteChanged: (() -> Unit)? = null
+    /** The planning overview follows the comparison state, never a second navigation session. */
+    var onAlternativesChanged: (() -> Unit)? = null
+    /** Opening, editing, applying or closing the itinerary moves the shared camera. */
+    var onItineraryChanged: (() -> Unit)? = null
     private var toldContinue = mutableSetOf<Int>()
     private val reroutePolicy = ReroutePolicy()
     private var rerouteRequest = 0
@@ -336,6 +347,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     fun stop() {
         stopped = true
         clearAlternatives()
+        itineraryRequest++
+        itinerary = null
+        itineraryApplying = false
+        itineraryError = null
         gpsWatch.cancel()
         Voice.stop()
     }
@@ -500,6 +515,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             fasterOffer = null
             fasterRoute = null
             clearAlternatives()
+            itineraryRequest++
+            itinerary = null
+            itineraryApplying = false
+            itineraryError = null
             estimating = false
             if (!quiet) speak("You have arrived at ${destination.name}" + (destinationSide?.let { ", on the $it." } ?: "."))
             onArrived?.invoke()
@@ -606,6 +625,17 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             stopError = null
             adopt(fresh)
             onStopAdded?.invoke()
+            // Stage D: after Add stop the ordered itinerary is visible immediately, with the new
+            // stop first and the final destination retained. The route is already committed here.
+            itineraryRequest++
+            itinerary = ItineraryDraft(
+                stops = stops,
+                destination = destination,
+                baseStops = stops,
+                routeGeneration = routeGeneration,
+                requestId = itineraryRequest,
+            )
+            onItineraryChanged?.invoke()
             speak("Added a stop at ${p.name}. Continuing to ${stops.drop(1).firstOrNull()?.name ?: destination.name}.")
         }
     }
@@ -622,6 +652,14 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val at = Geo.project(next.location, route.polyline)
         if (at.offset >= 150 || p.alongMeters < at.along - 40) return
         stops = stops.drop(1)
+        // A stop passed while its itinerary was open invalidates that draft instead of silently
+        // dropping the edit or applying it to a trip that has moved on.
+        if (itinerary != null && !itineraryApplying) {
+            itineraryRequest++
+            itinerary = null
+            itineraryError = null
+            onItineraryChanged?.invoke()
+        }
         speak("You've reached ${next.name}. Continuing to ${stops.firstOrNull()?.name ?: destination.name}.")
     }
 
@@ -1342,13 +1380,22 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
      */
     fun requestAlternatives() {
         if (quiet || route.mode != TravelMode.DRIVE || stopped || arrived) return
-        // The automatic card and the explicit panel must never compete for the same decision.
+        // The automatic card, the itinerary editor and the explicit panel must never compete.
+        if (itinerary != null) {
+            itineraryRequest++
+            itinerary = null
+            itineraryApplying = false
+            itineraryError = null
+            onItineraryChanged?.invoke()
+        }
         fasterOffer = null
         fasterRoute = null
         trafficAt = now() + 600_000
         alternativeCandidates = emptyList()
+        alternativePreviewIndex = null
         alternativeError = null
         alternativesOpen = true
+        onAlternativesChanged?.invoke()
         val p = progress
         val loc = lastFix
         val origin = loc?.let { AlternativeOrigin.snapshot(it.coord, heading(it), it.accuracy, it.ageMs) }
@@ -1360,6 +1407,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             alternativeReferenceSeconds = null
             alternativeReferenceMeters = null
             alternativeError = "Waiting for a current GPS fix. Try again in a moment."
+            onAlternativesChanged?.invoke()
             return
         }
         val startGeneration = routeGeneration
@@ -1400,6 +1448,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 alternativeCandidates = emptyList()
                 alternativeReferenceSeconds = null
                 alternativeReferenceMeters = null
+                alternativePreviewIndex = null
+                onAlternativesChanged?.invoke()
                 return@launch
             }
             alternativeLoading = false
@@ -1407,6 +1457,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 alternativeError = Connectivity.explain(
                     "Couldn't get alternative routes. Check your connection and try again.",
                 )
+                onAlternativesChanged?.invoke()
                 return@launch
             }
             val routes = result.routes.filter { r ->
@@ -1427,6 +1478,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 AlternativeOutcome.NoAlternatives -> alternativeError = null
                 is AlternativeOutcome.Failed -> alternativeError = outcome.message
             }
+            onAlternativesChanged?.invoke()
         }
     }
 
@@ -1435,13 +1487,21 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         clearAlternatives()
     }
 
+    /** Tapping a comparison row only previews it; the live route, voice and progress keep running. */
+    fun previewAlternative(index: Int) {
+        if (!alternativesOpen || alternativeLoading) return
+        if (NavAlternatives.preview(alternativeCandidates, index) == null) return
+        alternativePreviewIndex = index
+        onAlternativesChanged?.invoke()
+    }
+
     /**
-     * Explicit choice from the comparison list. [NavAlternatives.select] re-checks the same
-     * request/route/waypoint generation before the validated [adopt] path replaces the route.
+     * Explicit confirmation of the previewed row. [NavAlternatives.confirm] re-checks the request,
+     * route generation and waypoint sequence before the validated [adopt] path replaces the route.
      */
-    fun selectAlternative(index: Int) {
+    fun confirmAlternative() {
         val request = activeAlternative ?: return
-        val picked = NavAlternatives.select(
+        val picked = NavAlternatives.confirm(
             request = request,
             currentId = alternativeRequest,
             currentGeneration = routeGeneration,
@@ -1449,7 +1509,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             stopped = stopped,
             arrived = arrived,
             candidates = alternativeCandidates,
-            index = index,
+            previewIndex = alternativePreviewIndex,
         )
         if (picked == null) {
             clearAlternatives()
@@ -1459,14 +1519,144 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     private fun clearAlternatives() {
+        val wasOpen = alternativesOpen
         alternativeRequest++
         activeAlternative = null
         alternativesOpen = false
         alternativeLoading = false
         alternativeCandidates = emptyList()
+        alternativePreviewIndex = null
         alternativeError = null
         alternativeReferenceSeconds = null
         alternativeReferenceMeters = null
+        if (wasOpen) onAlternativesChanged?.invoke()
+    }
+
+    /**
+     * Stage D: open the ordered itinerary. It is a copy of the remaining stops only; the accepted
+     * route, destination and voice keep running until [applyItinerary] succeeds.
+     */
+    fun openItinerary() {
+        if (stopped || arrived || stopAdding || itinerary != null) return
+        clearAlternatives()
+        itineraryRequest++
+        itinerary = ItineraryDraft(
+            stops = stops,
+            destination = destination,
+            baseStops = stops,
+            routeGeneration = routeGeneration,
+            requestId = itineraryRequest,
+        )
+        itineraryApplying = false
+        itineraryError = null
+        onItineraryChanged?.invoke()
+    }
+
+    /** Reorder a pending draft stop. No provider request is made until an explicit apply. */
+    fun moveItineraryStop(from: Int, to: Int) {
+        if (itineraryApplying) return
+        val next = itinerary?.move(from, to) ?: return
+        itinerary = next
+        onItineraryChanged?.invoke()
+    }
+
+    /** Remove a pending draft stop. Passed stops are already out of this list. */
+    fun removeItineraryStop(index: Int) {
+        if (itineraryApplying) return
+        val next = itinerary?.remove(index) ?: return
+        itinerary = next
+        onItineraryChanged?.invoke()
+    }
+
+    /**
+     * Apply the draft with one provider request. The current route remains authoritative while it
+     * loads; a failure, stale response or route/waypoint change leaves it and the voice untouched.
+     */
+    fun applyItinerary() {
+        val draft = itinerary ?: return
+        if (itineraryApplying) return
+        if (!draft.changed) {
+            cancelItinerary()
+            return
+        }
+        val originFix = lastFix?.takeIf { it.ageMs <= 15_000 }
+        val from = originFix?.coord ?: progress?.snapped ?: route.polyline.firstOrNull()
+        if (from == null) {
+            itineraryError = StopAddError.ROUTING_FAILED
+            onItineraryChanged?.invoke()
+            return
+        }
+        itineraryRequest++
+        val req = itineraryRequest
+        val requestDraft = draft.copy(requestId = req)
+        itinerary = requestDraft
+        itineraryApplying = true
+        itineraryError = null
+        onItineraryChanged?.invoke()
+        val mode = route.mode
+        val course = originFix?.let { if (mode == TravelMode.DRIVE) heading(it) else null }
+        val avoid = if (mode == TravelMode.DRIVE) this.avoid else emptyList()
+        val proposed = requestDraft.stops
+        val baseStops = requestDraft.baseStops
+        val startGeneration = requestDraft.routeGeneration
+        scope.launch {
+            var r = runCatching {
+                Directions.routes(
+                    from, destination.location, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    proposed.map { it.location }, course, router = AppSettings.routeProvider,
+                    preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
+                    allowApple = appleBasemap,
+                )
+            }.getOrNull()
+            if (req == itineraryRequest) {
+                val first = r?.routes?.firstOrNull()
+                val avoided = if (avoid.isNotEmpty() && first != null &&
+                    Directions.touches(first.polyline, avoid)
+                ) {
+                    runCatching {
+                        Directions.avoiding(from, destination.location, proposed.map { it.location }, avoid)
+                    }.getOrNull()
+                } else null
+                // A touching first answer is only replaced by a genuinely clear avoiding route.
+                // A missing retry is a rejection, never a silent fallback that adopts the avoided road.
+                val chosen = NavItinerary.routeFor(r?.routes.orEmpty(), avoid, avoided)
+                r = if (chosen == null) null else r?.copy(routes = listOf(chosen))
+            }
+            if (stopped || req != itineraryRequest || itinerary?.requestId != req) return@launch
+            // A reroute or an actual stop pass while the answer was in flight makes it stale.
+            if (!requestDraft.isCurrent(req, routeGeneration, stops, stopped, arrived)) {
+                itineraryApplying = false
+                itineraryError = StopAddError.ROUTE_CHANGED
+                onItineraryChanged?.invoke()
+                return@launch
+            }
+            val fresh = r?.routes?.firstOrNull()
+            if (fresh == null) {
+                itineraryApplying = false
+                itineraryError = StopAddError.ROUTING_FAILED
+                speak("Couldn't update the stops. Your route is unchanged.")
+                onItineraryChanged?.invoke()
+                return@launch
+            }
+            stops = proposed
+            itinerary = null
+            itineraryApplying = false
+            itineraryError = null
+            adopt(fresh)
+            onItineraryChanged?.invoke()
+            val next = stops.firstOrNull()?.name ?: destination.name
+            speak("Stops updated. Next, $next.")
+        }
+    }
+
+    /** Discard only the draft; the accepted route and every live waypoint stay as they were. */
+    fun cancelItinerary() {
+        val wasOpen = itinerary != null
+        itineraryRequest++
+        itinerary = null
+        itineraryApplying = false
+        itineraryError = null
+        if (wasOpen) onItineraryChanged?.invoke()
     }
 
     /** For the build's screenshots: the faster route card. */

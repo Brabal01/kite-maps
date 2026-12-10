@@ -282,6 +282,11 @@ class AppModel {
     private var fitGeneration = 0
     /** Explicit owner/ticket for camera intents beyond the renderer's own animation. */
     private val cameraIntents = CameraIntentGate()
+    /** The alternatives planning overview owns the camera until the panel closes. */
+    private var alternativesOverview = false
+    /** One explicit tap may fit even if the user had panned an earlier planning view. */
+    private var alternativesFitAllowed = false
+    private var itineraryFitAllowed = false
     /** Moves the nav arrow and camera every frame between GPS fixes. */
     val glide = NavGlide()
     private val routeRequests = LatestRequest()
@@ -791,6 +796,9 @@ class AppModel {
         val n = nav ?: return
         val selection = navPlace ?: return
         if (n.stopAdding) return
+        // The successful add opens the ordered itinerary; that explicit action may fit even after
+        // the user had moved the map while choosing the stop.
+        itineraryFitAllowed = true
         n.addStop(selection.place)
     }
 
@@ -2097,6 +2105,7 @@ class AppModel {
         // Roads tapped away on the plan stay avoided when the way is worked out again on the drive.
         if (d.mode == TravelMode.DRIVE) n.avoid = d.avoid
         nav = n
+        alternativesOverview = false
         n.onStopAdded = {
             if (nav === n) {
                 navPlace = null
@@ -2112,6 +2121,38 @@ class AppModel {
                 if (previewIndex != null &&
                     (previewRouteId != n.route.id || previewRouteGeneration != n.routeGeneration)
                 ) clearPreview()
+            }
+        }
+        n.onAlternativesChanged = {
+            if (nav === n) {
+                if (n.alternativesOpen) {
+                    alternativesOverview = true
+                    // The explicit tap always fits once. A later candidate answer may refit only
+                    // while the user has not taken manual camera ownership.
+                    if (alternativesFitAllowed) {
+                        alternativesFitAllowed = false
+                        fitAlternativesOverview(n)
+                    } else if (cameraIntents.owner == CameraOwner.OVERVIEW) {
+                        fitAlternativesOverview(n)
+                    }
+                } else if (alternativesOverview) {
+                    alternativesOverview = false
+                    recenterNav()
+                }
+            }
+        }
+        n.onItineraryChanged = {
+            if (nav === n) {
+                if (n.itinerary != null) {
+                    if (itineraryFitAllowed) {
+                        itineraryFitAllowed = false
+                        fitItineraryOverview(n)
+                    } else if (cameraIntents.owner == CameraOwner.OVERVIEW) {
+                        fitItineraryOverview(n)
+                    }
+                } else {
+                    recenterNav()
+                }
             }
         }
         // In a tunnel the Navigator carries on along the route by itself: move the arrow with it.
@@ -2131,15 +2172,86 @@ class AppModel {
     }
 
     fun requestAlternativeRoutes() {
-        nav?.requestAlternatives()
+        val n = nav ?: return
+        alternativesFitAllowed = true
+        n.requestAlternatives()
+        alternativesFitAllowed = false
     }
 
-    fun selectAlternativeRoute(index: Int) {
-        nav?.selectAlternative(index)
+    /** Row tap = preview only. The accepted route keeps running until an explicit confirm. */
+    fun previewAlternativeRoute(index: Int) {
+        val n = nav ?: return
+        alternativesFitAllowed = true
+        n.previewAlternative(index)
+        alternativesFitAllowed = false
+    }
+
+    fun confirmAlternativeRoute() {
+        nav?.confirmAlternative()
     }
 
     fun dismissAlternativeRoutes() {
         nav?.dismissAlternatives()
+    }
+
+    /** Open the ordered itinerary from the guidance card; this copies only remaining stops. */
+    fun openItinerary() {
+        val n = nav ?: return
+        itineraryFitAllowed = true
+        n.openItinerary()
+        itineraryFitAllowed = false
+    }
+
+    fun moveItineraryStop(from: Int, to: Int) {
+        nav?.moveItineraryStop(from, to)
+    }
+
+    fun removeItineraryStop(index: Int) {
+        nav?.removeItineraryStop(index)
+    }
+
+    fun applyItinerary() {
+        nav?.applyItinerary()
+    }
+
+    fun cancelItinerary() {
+        nav?.cancelItinerary()
+    }
+
+    /**
+     * Re-fit once the sheet's measured expanded height is known. Skipped after a manual pan so a
+     * late panel measurement or candidate answer never steals the driver's camera gesture.
+     */
+    fun refitPlanningOverviewAfterLayout() {
+        val n = nav ?: return
+        // Only the overview we opened may be refreshed. A hand pan or an explicit follow/preview
+        // has taken camera ownership and must not be pulled back by a late layout measurement.
+        if (cameraIntents.owner != CameraOwner.OVERVIEW) return
+        when {
+            n.alternativesOpen -> fitAlternativesOverview(n)
+            n.itinerary != null -> fitItineraryOverview(n)
+        }
+    }
+
+    /** Locate one itinerary row on the map without closing the draft or changing the route. */
+    fun focusItineraryStop(index: Int) {
+        val n = nav ?: return
+        val place = n.itinerary?.rows?.getOrNull(index)?.place ?: return
+        val m = map ?: return
+        n.following = false
+        cameraIntents.request(CameraOwner.OVERVIEW)
+        MapCam.animate(
+            m,
+            CameraPosition.Builder(m.cameraPosition)
+                .target(place.location)
+                .zoom(maxOf(m.cameraPosition.zoom, 15.0))
+                .tilt(0.0)
+                .bearing(0.0)
+                .padding(0.0, (navHeaderHeightDp + 12f).toDouble(), 0.0, (navPanelHeightDp + 24f).toDouble())
+                .build(),
+            ms = 400,
+        )
+        mapTick++
     }
 
     fun endNavigation() {
@@ -2151,6 +2263,7 @@ class AppModel {
         nav?.cancelStopAdd()
         navPlace = null
         navPlaceToken++
+        alternativesOverview = false
         nav?.stop()
         glide.stop()
         nav = null
@@ -2346,6 +2459,46 @@ class AppModel {
         cameraIntents.request(CameraOwner.OVERVIEW)
         val line = n.progress?.let { Geo.slice(n.route.polyline, it.alongMeters, Geo.length(n.route.polyline)) } ?: n.route.polyline
         frame(line, bottomFraction = 0.25f, top = 200)
+    }
+
+    /**
+     * Stage D planning overview: the accepted remaining line plus every viable candidate in the
+     * free map area. It never adopts a route or starts another session.
+     */
+    private fun fitAlternativesOverview(n: Navigator) {
+        if (nav !== n) return
+        val total = Geo.length(n.route.polyline)
+        val remaining = n.progress?.let { Geo.slice(n.route.polyline, it.alongMeters, total) } ?: n.route.polyline
+        // Every viable candidate stays in the planning overview; preview only changes emphasis.
+        val points = remaining + n.alternativeCandidates.flatMap { it.route.polyline }
+        if (points.isEmpty()) return
+        n.following = false
+        frame(
+            points,
+            top = (navHeaderHeightDp + 12f).toInt(),
+            bottom = (navPanelHeightDp + 24f).toInt(),
+            left = 36,
+            right = 36,
+        )
+    }
+
+    /** Ordered next stops plus the retained final destination, fitted behind the itinerary card. */
+    private fun fitItineraryOverview(n: Navigator) {
+        val draft = n.itinerary ?: return
+        val points = buildList {
+            (location.last?.coord ?: n.progress?.snapped)?.let(::add)
+            draft.stops.forEach { add(it.location) }
+            add(draft.destination.location)
+        }
+        if (points.isEmpty()) return
+        n.following = false
+        frame(
+            points,
+            top = (navHeaderHeightDp + 12f).toInt(),
+            bottom = (navPanelHeightDp + 24f).toInt(),
+            left = 36,
+            right = 36,
+        )
     }
 
     private fun locationChanged(f: Fix) {

@@ -60,13 +60,14 @@ object MapLineStyle {
     const val DONE_ALPHA = 0.45
     const val ALT_WIDTH = 4.8
     const val ALT_ALPHA = 0.72
-    /** Distinct explicit alternatives: readable against the blue accepted route in both themes. */
-    private val ALTERNATIVE_LIGHT = longArrayOf(0x0EA5E9L, 0xF59E0BL, 0x8B5CF6L, 0x14B8A6L)
-    private val ALTERNATIVE_DARK = longArrayOf(0x38BDF8L, 0xFBBF24L, 0xA78BFAL, 0x2DD4BFL)
-    fun alternativeColor(index: Int, dark: Boolean): Long {
-        val palette = if (dark) ALTERNATIVE_DARK else ALTERNATIVE_LIGHT
-        return palette[((index % palette.size) + palette.size) % palette.size]
-    }
+    /**
+     * Explicit alternatives are deliberately gray so the one accepted, remaining drive stays the
+     * blue reference. The previewed row is darker for selection, never a second blue route.
+     */
+    fun alternativeColor(@Suppress("UNUSED_PARAMETER") index: Int, dark: Boolean): Long =
+        if (dark) 0x94A3B8L else 0x8B97ADL
+
+    fun alternativePreviewColor(dark: Boolean): Long = if (dark) 0xE2E8F0L else 0x475569L
     const val HIGHLIGHT_COLOR = 0x009FF5L
     const val HIGHLIGHT_WIDTH = 8.6
     const val CASING_TOTAL = 2.0
@@ -362,11 +363,18 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 if (r.id == mainRoute?.id) null else PreviewAlternative(idx, r, altColor, explicit = false)
             }
         } else {
+            val preview = nav?.alternativePreviewIndex
             NavAlternatives.visibleRoutes(
                 open = nav?.alternativesOpen == true,
                 candidates = nav?.alternativeCandidates.orEmpty(),
             ).mapIndexed { idx, route ->
-                PreviewAlternative(idx, route, MapLineStyle.alternativeColor(idx, dark), explicit = true)
+                val selected = preview == idx
+                PreviewAlternative(
+                    idx, route,
+                    if (selected) MapLineStyle.alternativePreviewColor(dark)
+                    else MapLineStyle.alternativeColor(idx, dark),
+                    explicit = true,
+                )
             }
         }
 
@@ -377,12 +385,16 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     id = if (alt.explicit) "alt-nav-${route.id}" else "alt-${route.id}",
                     coords = route.polyline,
                     colorHex = alt.color,
-                    width = if (alt.explicit) MapLineStyle.ALT_WIDTH + 1.2 else MapLineStyle.ALT_WIDTH,
+                    width = when {
+                        alt.explicit && nav?.alternativePreviewIndex == alt.index -> MapLineStyle.ALT_WIDTH + 1.6
+                        alt.explicit -> MapLineStyle.ALT_WIDTH + 1.2
+                        else -> MapLineStyle.ALT_WIDTH
+                    },
                     dashed = false,
                     isAlternative = true,
                     routeIndex = if (alt.explicit) -1 else alt.index,
                     revision = Geo.revision(route.polyline),
-                    alpha = MapLineStyle.ALT_ALPHA,
+                    alpha = if (alt.explicit && nav?.alternativePreviewIndex == alt.index) 0.98 else MapLineStyle.ALT_ALPHA,
                 )
             }
         }
@@ -636,7 +648,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     // 2. Selected / destination pin + stops + origin pin.
     val target = nav?.destination ?: dir?.destination ?: model.selected
-    val stops = nav?.stops ?: dir?.stops ?: emptyList()
+    // While editing, the numbered pins preview the draft order immediately; guidance still uses
+    // the accepted Navigator route and stops until Apply succeeds.
+    val stops = nav?.itinerary?.stops ?: nav?.stops ?: dir?.stops ?: emptyList()
     val previewing = nav != null && model.previewIndex != null &&
         model.previewRouteId == nav.route.id && model.previewRouteGeneration == nav.routeGeneration
 
@@ -658,7 +672,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 lng = stop.location.lng,
                 title = stop.name,
                 subtitle = "Stop ${idx + 1}",
-                kind = "stop",
+                // The numeric suffix makes the native and MapLibre markers visibly numbered while
+                // the pin keeps the stop's real name.
+                kind = "stop-${idx + 1}",
                 colorHex = 0x5430EBL,
                 selected = false,
             )

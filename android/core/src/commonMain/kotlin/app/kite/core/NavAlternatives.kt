@@ -1,6 +1,7 @@
 package app.kite.core
 
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * The position captured when the driver explicitly asks for alternative routes. A later fix is
@@ -63,6 +64,9 @@ data class AlternativeRoute(
 ) {
     val faster: Boolean get() = deltaSeconds < -FasterRoutes.BAND
     val sameTime: Boolean get() = abs(deltaSeconds) <= FasterRoutes.BAND
+
+    /** Signed minutes against the current remaining ETA at the same instant. */
+    val deltaLabel: String get() = NavAlternatives.deltaLabel(deltaSeconds)
 
     val signature: String
         get() = FasterRoutes.signature(
@@ -129,6 +133,40 @@ object NavAlternatives {
     /** What both renderers draw: nothing after dismissal, otherwise the same candidates as the list. */
     fun visibleRoutes(open: Boolean, candidates: List<AlternativeRoute>): List<Route> =
         if (open) candidates.map { it.route } else emptyList()
+
+    /**
+     * A chosen row is only a preview. It never changes guidance; the map can emphasise it while
+     * the accepted remaining route keeps its own blue line and progress.
+     */
+    fun preview(candidates: List<AlternativeRoute>, index: Int): AlternativeRoute? =
+        candidates.getOrNull(index)
+
+    /** Signed minutes, neutral for a tie, and an explicit unavailable state rather than a fake ETA. */
+    fun deltaLabel(deltaSeconds: Double): String {
+        if (!deltaSeconds.isFinite()) return "ETA unavailable"
+        val minutes = (deltaSeconds / 60.0).roundToInt()
+        return when {
+            minutes < 0 -> "-${-minutes} min"
+            minutes > 0 -> "+$minutes min"
+            else -> "±0 min"
+        }
+    }
+
+    /** Explicit confirmation of the previewed row; a missing preview cannot adopt anything. */
+    fun confirm(
+        request: AlternativeRequest,
+        currentId: Int,
+        currentGeneration: Long,
+        currentStops: List<Place>,
+        stopped: Boolean,
+        arrived: Boolean,
+        candidates: List<AlternativeRoute>,
+        previewIndex: Int?,
+    ): Route? {
+        val index = previewIndex ?: return null
+        if (preview(candidates, index) == null) return null
+        return select(request, currentId, currentGeneration, currentStops, stopped, arrived, candidates, index)
+    }
 
     /** The only route the UI may adopt, after the request and navigation session both still match. */
     fun select(

@@ -146,6 +146,14 @@ object MapIcons {
         style.addImage("turn-head", turnHead())
         style.addImage("route-chevron", routeChevron())
         style.addImage("pin-stop", dot(Icons.Filled.RadioButtonChecked, c(0x5F6368)))
+        // Numbered stop pins share the name and order used by the Apple native markers.
+        val stopDigits = listOf(
+            Icons.Filled.LooksOne, Icons.Filled.LooksTwo, Icons.Filled.Looks3, Icons.Filled.Looks4,
+            Icons.Filled.Looks5, Icons.Filled.Looks6, Icons.Filled.Filter7, Icons.Filled.Filter8,
+        )
+        stopDigits.forEachIndexed { i, icon ->
+            style.addImage("pin-stop-${i + 1}", dot(icon, c(0x5430EB)))
+        }
         // One readable mode glyph per physical stop; a multi-mode station gets its own compact hub.
         style.addImage("transit-stop", dot(Icons.Filled.DirectionsTransit, c(0x0F766E)))
         style.addImage("transit-stop-tram", dot(Icons.Filled.Tram, c(0xC2410C)))

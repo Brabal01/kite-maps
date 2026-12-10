@@ -429,6 +429,12 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.nav?.routeSignals
             model.nav?.arrived
             model.nav?.fasterOffer
+            model.nav?.alternativesOpen
+            model.nav?.alternativeCandidates
+            model.nav?.alternativePreviewIndex
+            model.nav?.itinerary
+            model.nav?.itineraryApplying
+            model.nav?.stops
             model.previewIndex
             model.previewRouteId
             model.previewRouteGeneration

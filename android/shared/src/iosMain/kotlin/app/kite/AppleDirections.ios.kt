@@ -83,44 +83,30 @@ private object AppleNativeRoutes : NativeRouteProvider {
         // MKDirections is point-to-point: chain the real legs and join only when the provider's ends
         // really meet. A mismatch is reported, never bridged with an invented straight line.
         val points = listOf(a) + via + listOf(b)
-        val legs = mutableListOf<AppleDirectionsRoute>()
+        val candidatesByLeg = mutableListOf<List<Route>>()
         for (i in 0 until points.size - 1) {
-            val response = request(points[i], points[i + 1], mode, alternatives = false)
-            val leg = response.routes.firstOrNull()
-                ?: return Directions.Result(
+            // Only the first leg is varied. Later legs start at the same fixed stop and therefore
+            // stay valid for every first-leg candidate; each combination remains a real provider path.
+            val response = request(points[i], points[i + 1], mode, alternatives = alternatives && i == 0)
+            val routes = response.routes.mapNotNull { toRoute(it, mode) }
+            if (routes.isEmpty()) {
+                return Directions.Result(
                     emptyList(),
                     "Apple Maps couldn't plan one leg of this trip.",
                     response.error ?: "Apple Maps returned no usable route for a waypoint leg.",
                 )
-            legs += leg
+            }
+            candidatesByLeg += routes
         }
-        val line = RouteGeometry.joinLegs(legs.map { it.polyline })
-            ?: return Directions.Result(
+        val joined = AppleViaLegs.variants(candidatesByLeg).mapNotNull { AppleViaLegs.join(it) }
+        if (joined.isEmpty()) {
+            return Directions.Result(
                 emptyList(),
                 "Apple Maps legs don't join cleanly.",
                 "Apple Maps returned disconnected waypoint legs. Choose Automatic, Valhalla or OSRM, or remove a stop.",
             )
-        var distance = 0.0
-        var seconds = 0.0
-        val legRoutes = legs.map { leg ->
-            val legRoute = toRoute(leg, mode)
-                ?: return Directions.Result(emptyList(), "Apple Maps couldn't read a waypoint leg.")
-            distance += leg.distanceMeters
-            seconds += leg.seconds
-            legRoute
         }
-        val maneuvers = AppleViaLegs.maneuvers(line, legRoutes)
-            ?: return Directions.Result(emptyList(), "Apple Maps couldn't join the waypoint steps.")
-        return Directions.Result(listOf(Route(
-            mode = mode,
-            polyline = line,
-            distanceMeters = distance,
-            typicalSeconds = seconds,
-            trafficSeconds = null,
-            summary = null,
-            maneuvers = maneuvers,
-            source = "apple",
-        )))
+        return Directions.Result(joined)
     }
 
     private suspend fun request(
