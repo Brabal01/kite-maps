@@ -1195,9 +1195,9 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
                     .tap { toggleSteps() }
                     .semantics {
                         contentDescription = "In ${Fmt.distance(distance)}, $head"
-                        stateDescription = if (stepsExpanded) "Upcoming steps expanded" else "Upcoming steps collapsed"
+                        stateDescription = if (stepsExpanded) NavText.upcomingStepsExpanded else NavText.upcomingStepsCollapsed
                         customActions = listOf(
-                            CustomAccessibilityAction(if (stepsExpanded) "Hide upcoming steps" else "Show upcoming steps") {
+                            CustomAccessibilityAction(if (stepsExpanded) NavText.hideUpcomingSteps else NavText.showUpcomingSteps) {
                                 toggleSteps(); true
                             },
                         )
@@ -1245,9 +1245,9 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
             .fillMaxWidth()
             .maneuverSwipe(model, nav, previewIndex, swipeThreshold)
             .semantics {
-                stateDescription = if (stepsExpanded) "Upcoming steps expanded" else "Upcoming steps collapsed"
+                stateDescription = if (stepsExpanded) NavText.upcomingStepsExpanded else NavText.upcomingStepsCollapsed
                 customActions = listOf(
-                    CustomAccessibilityAction(if (stepsExpanded) "Hide upcoming steps" else "Show upcoming steps") {
+                    CustomAccessibilityAction(if (stepsExpanded) NavText.hideUpcomingSteps else NavText.showUpcomingSteps) {
                         toggleSteps(); true
                     },
                     CustomAccessibilityAction("Next instruction") { model.previewManeuver(1); true },
@@ -1400,9 +1400,9 @@ private fun StraightLaneBanner(
                     append("In ${Fmt.distance(ahead.distanceMeters)}, ${NavText.continueStraight}")
                     adviceText?.let { append(", $it") }
                 }
-                stateDescription = if (stepsExpanded) "Upcoming steps expanded" else "Upcoming steps collapsed"
+                stateDescription = if (stepsExpanded) NavText.upcomingStepsExpanded else NavText.upcomingStepsCollapsed
                 customActions = listOf(
-                    CustomAccessibilityAction(if (stepsExpanded) "Hide upcoming steps" else "Show upcoming steps") {
+                    CustomAccessibilityAction(if (stepsExpanded) NavText.hideUpcomingSteps else NavText.showUpcomingSteps) {
                         onToggleSteps(); true
                     },
                 )
@@ -1506,25 +1506,28 @@ private fun UpcomingStepsPanel(steps: List<UpcomingStep>, maxHeight: Dp) {
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Upcoming steps", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
-                color = primaryText, modifier = Modifier.weight(1f))
-            Text("${steps.size}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = secondaryText)
+            Text(NavText.upcomingSteps, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
+                color = primaryText)
         }
         steps.forEach { step ->
             val headline = Banner.headline(step.maneuver)
             val distance = Fmt.distance(step.distanceMeters)
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
-                    .semantics { contentDescription = "In $distance, $headline" },
+                    .semantics { contentDescription = NavText.upcomingStep(distance, headline) },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (step.maneuver.type == ManeuverType.ROUNDABOUT) {
+                val shape = step.maneuver.roundabout
+                val exit = step.maneuver.exit
+                if (shape != null && exit != null && UpcomingSteps.verifiedRoundabout(step.maneuver)) {
                     RoundaboutDiagram(
-                        step.maneuver.roundabout, step.maneuver.exit ?: 1,
-                        Geo.drivesOnLeft(step.maneuver.location), Modifier.size(30.dp), number = false,
+                        shape, exit, Geo.drivesOnLeft(step.maneuver.location),
+                        Modifier.size(30.dp), number = false,
                     )
                 } else {
+                    // Unknown exit or unverified layout: a neutral roundabout glyph, never a guessed
+                    // first-exit diagram.
                     Icon(maneuverIcon(step.maneuver.type), null, tint = primaryText,
                         modifier = Modifier.size(28.dp))
                 }

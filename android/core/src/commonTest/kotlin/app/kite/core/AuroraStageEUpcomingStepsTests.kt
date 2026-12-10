@@ -2,6 +2,7 @@ package app.kite.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** Stage E: the expandable banner list and the collapsed-card alignment seam. */
@@ -57,6 +58,20 @@ class AuroraStageEUpcomingStepsTests {
         assertEquals(listOf(5), after.map { it.index })
         assertEquals(240.0, after[0].distanceMeters, 0.001)
         assertEquals(1, UpcomingSteps.after(route, primaryIndex = 1, alongMeters = 120.0, maxRows = 1).size)
+    }
+
+    @Test
+    fun anUnknownExitOrUnverifiedLayoutNeverDrawsAFirstExitDiagram() {
+        val line = listOf(a, b, c)
+        val shape = RoundaboutShape(
+            exits = listOf(180.0, 270.0, 0.0), taken = 1,
+            clockwise = true, complete = true,
+        )
+        val base = maneuver(line, ManeuverType.ROUNDABOUT, 120.0)
+        assertFalse(UpcomingSteps.verifiedRoundabout(base))
+        assertFalse(UpcomingSteps.verifiedRoundabout(base.copy(roundabout = shape, exit = null)))
+        assertFalse(UpcomingSteps.verifiedRoundabout(base.copy(roundabout = null, exit = 2)))
+        assertTrue(UpcomingSteps.verifiedRoundabout(base.copy(roundabout = shape, exit = 2)))
     }
 
     @Test

@@ -32,6 +32,15 @@ object NavText {
     val then: String get() = pick("Poté", "Then")
     fun after(distance: String): String = pick("za $distance", "after $distance")
 
+    // Stage E's expandable upcoming instructions.
+    val upcomingSteps: String get() = pick("Nadcházející kroky", "Upcoming steps")
+    val upcomingStepsExpanded: String get() = pick("Nadcházející kroky rozbaleny", "Upcoming steps expanded")
+    val upcomingStepsCollapsed: String get() = pick("Nadcházející kroky sbaleny", "Upcoming steps collapsed")
+    val showUpcomingSteps: String get() = pick("Zobrazit nadcházející kroky", "Show upcoming steps")
+    val hideUpcomingSteps: String get() = pick("Skrýt nadcházející kroky", "Hide upcoming steps")
+    fun upcomingStep(distance: String, instruction: String): String =
+        pick("Za $distance, $instruction", "In $distance, $instruction")
+
     /** Localized "Use left/right/middle lane(s)" only when [advice] is genuinely distinguishing. */
     fun useLaneAdvice(advice: LaneAdvice?): String? = LaneGuidance.useLaneText(advice, czech)
 

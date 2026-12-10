@@ -16,6 +16,10 @@ data class UpcomingStep(
 object UpcomingSteps {
     const val MAX_ROWS = 8
 
+    /** A roundabout diagram is only drawn when both its layout and its exit are provider-verified. */
+    fun verifiedRoundabout(maneuver: Maneuver): Boolean =
+        maneuver.type == ManeuverType.ROUNDABOUT && maneuver.roundabout != null && maneuver.exit != null
+
     fun after(
         route: Route,
         primaryIndex: Int?,
