@@ -24,6 +24,10 @@ object NavText {
         "Couldn't add the stop. Your route is unchanged.")
     val routeChanged: String get() = pick("Trasa se mezitím změnila. Zkuste zastávku přidat znovu.",
         "The route changed. Add the stop again.")
+    val positionChanged: String get() = pick(
+        "Od tohoto bodu už jste dál. Trasa zůstala beze změny; zkuste to znovu z aktuální polohy.",
+        "You've moved past this point. Your route is unchanged; try again from your current position.",
+    )
     val continueStraight: String get() = pick("Pokračujte rovně", "Continue straight")
     val then: String get() = pick("Poté", "Then")
     fun after(distance: String): String = pick("za $distance", "after $distance")

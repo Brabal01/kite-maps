@@ -141,6 +141,70 @@ class AuroraStageDItineraryTests {
     }
 
     @Test
+    fun adoptionFollowsTheCommonApproachAndTheCandidatesOwnBranchButNotAnotherBranch() {
+        val corner = Geo.destination(a, 90.0, 80.0)
+        val candidateNorth = Geo.destination(corner, 0.0, 240.0)
+        val candidate = route(listOf(a, corner, candidateNorth))
+        val commonFix = Geo.destination(a, 90.0, 40.0)
+        val ownBranchFix = Geo.destination(corner, 0.0, 100.0)
+        val otherBranchFix = Geo.destination(corner, 90.0, 100.0)
+
+        assertTrue(
+            NavAdoption.stillOnEarlyApproach(
+                candidate,
+                AdoptionFix(commonFix, heading = 90.0, accuracyMeters = 6.0, ageMs = 800),
+                expectedAlongMeters = 40.0,
+                fallbackBearing = null,
+            ),
+            "continuing on the shared measured approach stays adoptable",
+        )
+        assertTrue(
+            NavAdoption.stillOnEarlyApproach(
+                candidate,
+                AdoptionFix(ownBranchFix, heading = 0.0, accuracyMeters = 6.0, ageMs = 800),
+                expectedAlongMeters = 180.0,
+                fallbackBearing = null,
+            ),
+            "the candidate's own branch is still that candidate",
+        )
+        assertFalse(
+            NavAdoption.stillOnEarlyApproach(
+                candidate,
+                AdoptionFix(otherBranchFix, heading = 90.0, accuracyMeters = 6.0, ageMs = 800),
+                expectedAlongMeters = 180.0,
+                fallbackBearing = null,
+            ),
+            "a different branch at the same progress is not the candidate",
+        )
+        assertFalse(
+            NavAdoption.stillOnEarlyApproach(
+                candidate,
+                AdoptionFix(commonFix, heading = 270.0, accuracyMeters = 6.0, ageMs = 800),
+                expectedAlongMeters = 40.0,
+                fallbackBearing = null,
+            ),
+            "the same road in the opposite direction is not a safe adoption",
+        )
+        assertFalse(
+            NavAdoption.stillOnEarlyApproach(
+                candidate,
+                AdoptionFix(commonFix, heading = 90.0, accuracyMeters = 6.0, ageMs = NavAdoption.MAX_AGE_MS + 1),
+                expectedAlongMeters = 40.0,
+                fallbackBearing = null,
+            ),
+            "a stale fix cannot authorise adoption",
+        )
+        assertFalse(
+            NavAdoption.stillOnEarlyApproach(candidate, fix = null, expectedAlongMeters = 40.0, fallbackBearing = 90.0),
+            "no current credible fix is a rejection",
+        )
+
+        assertEquals(0.0, NavAdoption.expectedAlongMeters(a, 500.0, 500.0, fix = null, candidateMeters = 900.0), 0.001)
+        assertEquals(100.0, NavAdoption.expectedAlongMeters(a, 500.0, 400.0, fix = null, candidateMeters = 900.0), 0.001)
+        assertEquals(40.0, NavAdoption.expectedAlongMeters(a, null, null, commonFix, candidateMeters = 900.0), 0.5)
+    }
+
+    @Test
     fun appleMultiLegAlternativesVaryTheFirstLegReuseTheTailAndJoinRealPaths() {
         val firstA = route(
             listOf(a, LatLng(49.6000, 17.2500), mid), seconds = 180.0, source = "apple",

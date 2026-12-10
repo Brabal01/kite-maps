@@ -1027,6 +1027,7 @@ private fun NavPlaceCard(model: AppModel, nav: Navigator) {
             when (nav.stopError) {
                 StopAddError.ROUTE_CHANGED -> Text(NavText.routeChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
                 StopAddError.ROUTING_FAILED -> Text(NavText.couldNotAddStop, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
+                StopAddError.POSITION_CHANGED -> Text(NavText.positionChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
                 null -> {}
             }
         }
@@ -1853,6 +1854,7 @@ private fun ItineraryCard(
         when (nav.itineraryError) {
             StopAddError.ROUTE_CHANGED -> Text(NavText.routeChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
             StopAddError.ROUTING_FAILED -> Text(NavText.couldNotAddStop, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
+            StopAddError.POSITION_CHANGED -> Text(NavText.positionChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
             null -> {}
         }
         if (!nav.itineraryApplying) {

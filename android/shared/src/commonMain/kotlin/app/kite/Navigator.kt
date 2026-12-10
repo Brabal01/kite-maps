@@ -30,8 +30,8 @@ class FasterOffer(
 /** A lower speed limit coming up: what it is, and how far. */
 data class LimitDrop(val kmh: Double, val meters: Double)
 
-/** Why an explicit Add stop did not change the route. */
-enum class StopAddError { ROUTE_CHANGED, ROUTING_FAILED }
+/** Why an explicit Add stop or itinerary edit did not change the route. */
+enum class StopAddError { ROUTE_CHANGED, ROUTING_FAILED, POSITION_CHANGED }
 
 /** How long the alternative card stays before it expires without changing the route. */
 const val FASTER_WAIT_MS = 20_000L
@@ -1515,7 +1515,29 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             clearAlternatives()
             return
         }
+        val fix = currentAdoptionFix()
+        val expected = NavAdoption.expectedAlongMeters(
+            start = request.origin.location,
+            startRemainingMeters = request.referenceMeters,
+            currentRemainingMeters = progress?.remainingMeters,
+            fix = fix?.location,
+            candidateMeters = Geo.length(picked.polyline),
+        )
+        if (!NavAdoption.stillOnEarlyApproach(picked, fix, expected, progress?.routeBearing)) {
+            // The tap snapshot is now behind the driver (or the fix is stale). Keep the accepted
+            // route and explain; a refresh must build candidates from the current position.
+            alternativeLoading = false
+            alternativePreviewIndex = null
+            alternativeCandidates = emptyList()
+            alternativeError = "You've moved past this option. Refresh alternatives from your current position."
+            onAlternativesChanged?.invoke()
+            return
+        }
         adopt(picked)
+    }
+
+    private fun currentAdoptionFix(): AdoptionFix? = lastFix?.let {
+        AdoptionFix(it.coord, heading(it), it.accuracy, it.ageMs)
     }
 
     private fun clearAlternatives() {
@@ -1599,6 +1621,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val proposed = requestDraft.stops
         val baseStops = requestDraft.baseStops
         val startGeneration = requestDraft.routeGeneration
+        val startMeters = progress?.remainingMeters
         scope.launch {
             var r = runCatching {
                 Directions.routes(
@@ -1635,6 +1658,23 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 itineraryApplying = false
                 itineraryError = StopAddError.ROUTING_FAILED
                 speak("Couldn't update the stops. Your route is unchanged.")
+                onItineraryChanged?.invoke()
+                return@launch
+            }
+            val fix = currentAdoptionFix()
+            val expected = NavAdoption.expectedAlongMeters(
+                start = from,
+                startRemainingMeters = startMeters,
+                currentRemainingMeters = progress?.remainingMeters,
+                fix = fix?.location,
+                candidateMeters = Geo.length(fresh.polyline),
+            )
+            if (!NavAdoption.stillOnEarlyApproach(fresh, fix, expected, progress?.routeBearing)) {
+                // The answer started behind the driver, or the fix is no longer credible. Keep the
+                // current navigation and the editable draft; a retry uses the current position.
+                itineraryApplying = false
+                itineraryError = StopAddError.POSITION_CHANGED
+                speak("You've moved past the point where this edit could apply. Your route is unchanged.")
                 onItineraryChanged?.invoke()
                 return@launch
             }
