@@ -1228,7 +1228,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
                 enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
                 exit = if (reduceMotion) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
             ) {
-                UpcomingStepsPanel(steps, maxStepsHeight)
+                UpcomingStepsPanel(model, steps, maxStepsHeight)
             }
         }
         return
@@ -1351,7 +1351,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
             enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
         ) {
-            UpcomingStepsPanel(steps, maxStepsHeight)
+            UpcomingStepsPanel(model, steps, maxStepsHeight)
         }
 
         // Secondary "Then" frosted pill (R03/R08/R09). Hidden while previewing another junction:
@@ -1459,7 +1459,7 @@ private fun StraightLaneBanner(
             enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
             exit = if (reduceMotion) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
         ) {
-            UpcomingStepsPanel(steps, maxStepsHeight)
+            UpcomingStepsPanel(model, steps, maxStepsHeight)
         }
         if (then != null && !(stepsExpanded && canExpand)) {
             Row(
@@ -1488,9 +1488,13 @@ private fun StraightLaneBanner(
 }
 
 
-/** Animated, scrollable subsequent instructions immediately under the primary maneuver. */
+/**
+ * Animated, scrollable subsequent instructions immediately under the primary maneuver.
+ * Stage D: each row is directly tappable — it focuses that exact maneuver (its real
+ * route index) with the existing direction-aware preview; guidance itself never moves.
+ */
 @Composable
-private fun UpcomingStepsPanel(steps: List<UpcomingStep>, maxHeight: Dp) {
+private fun UpcomingStepsPanel(model: AppModel, steps: List<UpcomingStep>, maxHeight: Dp) {
     val dark = LocalDark.current
     Column(
         Modifier.fillMaxWidth()
@@ -1513,7 +1517,9 @@ private fun UpcomingStepsPanel(steps: List<UpcomingStep>, maxHeight: Dp) {
             val headline = Banner.headline(step.maneuver)
             val distance = Fmt.distance(step.distanceMeters)
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+                Modifier.fillMaxWidth()
+                    .tap { model.previewManeuverAt(step.index) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
                     .semantics { contentDescription = NavText.upcomingStep(distance, headline) },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

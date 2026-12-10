@@ -289,6 +289,8 @@ class AppModel {
     private var itineraryFitAllowed = false
     /** Moves the nav arrow and camera every frame between GPS fixes. */
     val glide = NavGlide()
+    /** Stage D adaptive follow zoom (hysteresis bands); advanced only while follow owns the camera. */
+    private val driveCameraPolicy = DriveCameraPolicy()
     private val routeRequests = LatestRequest()
     private var transitRequest = 0
     private var transitLoadedAt = 0L
@@ -2321,6 +2323,33 @@ class AppModel {
         framePreview(n, steps[next])
     }
 
+    /**
+     * Stage D: tap an actual upcoming-step row to focus **that** maneuver directly —
+     * by its real route index, never by advancing a guessed number of rows from the
+     * current preview. Stale rows (reroute/generation change, already passed, or not
+     * in the shown set) are dropped without touching guidance: progress, voice and
+     * alerts continue on the live route, and tapping never advances it. The existing
+     * return-to-guidance paths (recenter, back past the live step, gesture) apply.
+     */
+    fun previewManeuverAt(index: Int) {
+        val n = nav ?: return
+        if (previewRouteId != null &&
+            (previewRouteId != n.route.id || previewRouteGeneration != n.routeGeneration)
+        ) {
+            clearPreview()
+        }
+        val steps = shownSteps(n)
+        val live = liveStep(n, steps)
+        val target = UpcomingSteps.previewTarget(steps, live, index) ?: return
+        previewIndex = target
+        previewRouteId = n.route.id
+        previewRouteGeneration = n.routeGeneration
+        previewManual = false
+        cameraIntents.request(CameraOwner.PREVIEW)
+        n.following = false
+        framePreview(n, target)
+    }
+
     /** Recenter the previewed junction without leaving the preview. */
     fun recenterPreview() {
         val n = nav ?: return
@@ -2412,7 +2441,8 @@ class AppModel {
                 .tilt(0.0)
                 .padding(0.0, top.toDouble(), 0.0, bottom.toDouble())
                 .build(),
-            ms = 600,
+            // Reduce Motion: the same direction-aware framing, applied without travel.
+            ms = if (reduceMotionEnabled()) 0 else 600,
         )
     }
 
@@ -2618,12 +2648,52 @@ class AppModel {
         }
     }
 
+    /**
+     * The next maneuver that changes anything for the driver (turn/ramp/roundabout/U-turn),
+     * from the tracker's next index. Straight-through road-name steps, departures and the
+     * arrival itself are not camera actions. Returns (index, maneuver) or null.
+     */
+    private fun nextActionable(n: Navigator, alongMeters: Double?): Pair<Int, Maneuver>? {
+        val from = n.progress?.nextIndex ?: 0
+        val list = n.route.maneuvers
+        for (i in from until list.size) {
+            val m = list[i]
+            if (m.silent) continue
+            if (m.type == ManeuverType.STRAIGHT || m.type == ManeuverType.DEPART ||
+                m.type == ManeuverType.ARRIVE || m.type == ManeuverType.UNKNOWN
+            ) continue
+            return i to m
+        }
+        return null
+    }
+
     private fun followCamera(n: Navigator, f: Fix, animated: Boolean) {
         val p = n.progress
-        // Further out on long stretches, closer in and flatter just before a turn (see NavZoom).
-        // Then the zoom setting (Closer, Normal, Wider) and the 3D, 2D or north-up button.
-        val view = NavZoom.view(f.speed, p?.distanceToNext, n.nextManeuver?.type, n.route.mode)
-            .applying(settings.mapZoom, settings.driveLook)
+        // Stage D: while follow owns the camera, driving uses the hysteresis band policy
+        // keyed by route+generation+next-action identity (a passed step or reroute
+        // reclassifies cleanly; jitter inside a band cannot pump the zoom). Manual pan,
+        // overview, alternatives/itinerary and maneuver preview all hold other camera
+        // owners and never advance the policy — the plain NavZoom curve applies there,
+        // exactly as before. Walking/cycling keep their continuous profiles.
+        val followOwned = n.following && cameraIntents.owner == CameraOwner.FOLLOW &&
+            previewIndex == null
+        val view = if (followOwned && n.route.mode == TravelMode.DRIVE) {
+            val action = nextActionable(n, p?.alongMeters)
+            val policyKey = "${n.route.id}:${n.routeGeneration}:${action?.first ?: -1}:" +
+                (action?.second?.alongMeters?.toInt() ?: 0)
+            driveCameraPolicy.view(
+                key = policyKey,
+                speed = f.speed,
+                toNextAction = action?.let { max(0.0, it.second.alongMeters - (p?.alongMeters ?: 0.0)) },
+                nextType = action?.second?.type,
+                reduceMotion = reduceMotionEnabled(),
+            ).applying(settings.mapZoom, settings.driveLook)
+        } else {
+            // Further out on long stretches, closer in and flatter just before a turn (see NavZoom).
+            // Then the zoom setting (Closer, Normal, Wider) and the 3D, 2D or north-up button.
+            NavZoom.view(f.speed, p?.distanceToNext, n.nextManeuver?.type, n.route.mode)
+                .applying(settings.mapZoom, settings.driveLook)
+        }
         glide.look = settings.driveLook
         glide.fix(n, f, view.across, view.pitch, jump = !animated)
     }

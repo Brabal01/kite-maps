@@ -95,6 +95,109 @@ object NavZoom {
     fun limitHeadsUp(speed: Double): Double = min(600.0, max(200.0, max(0.0, speed) * 15))
 }
 
+/** Adaptive follow-camera band for driving (Stage D). */
+enum class NavCameraBand { FAR, APPROACH, CLOSE }
+
+/**
+ * Stage D adaptive driving camera: widen a little while the next **actionable** maneuver
+ * is kilometers away, then settle smoothly into the junction view on approach.
+ *
+ * Bands are distance-to-next-action driven with hysteresis (enter CLOSE below
+ * [ENTER_CLOSE] m, leave it only above [EXIT_CLOSE] m; enter FAR above [ENTER_FAR] m,
+ * leave it below [EXIT_FAR] m), so GPS jitter around a boundary cannot pump the camera.
+ * A changing [key] (route + generation + next-action identity) reclassifies without
+ * hysteresis, which is how a passed step, a reroute or a new drive starts cleanly;
+ * within a key the band is sticky and the target inside CLOSE blends continuously, so
+ * far → approach → pass is monotonic. The caller (AppModel) only advances this policy
+ * while it owns the camera in follow mode — manual pan, overview, alternatives,
+ * itinerary and step preview never move it — and NavGlide's existing easing/rate limit
+ * turns each target into motion. Reduce Motion returns the plain speed-only view (no
+ * distance-driven zoom change at all). Bounds are the long-established ones: the view
+ * never goes wider than 1800 m across (status-quo far zoom, signals stay in their
+ * supported zoom range) nor closer than the existing junction views.
+ */
+class DriveCameraPolicy {
+    var band: NavCameraBand = NavCameraBand.APPROACH
+        private set
+
+    private var key: String? = null
+
+    fun reset() {
+        key = null
+        band = NavCameraBand.APPROACH
+    }
+
+    fun update(key: String, toNextAction: Double?): NavCameraBand {
+        if (this.key != key) {
+            this.key = key
+            band = classify(toNextAction)
+            return band
+        }
+        val d = toNextAction
+        band = when {
+            d == null -> NavCameraBand.FAR
+            band == NavCameraBand.CLOSE && d <= EXIT_CLOSE -> NavCameraBand.CLOSE
+            band == NavCameraBand.FAR && d > EXIT_FAR -> NavCameraBand.FAR
+            else -> classify(d)
+        }
+        return band
+    }
+
+    private fun classify(d: Double?): NavCameraBand = when {
+        d == null -> NavCameraBand.FAR
+        d < ENTER_CLOSE -> NavCameraBand.CLOSE
+        d > ENTER_FAR -> NavCameraBand.FAR
+        else -> NavCameraBand.APPROACH
+    }
+
+    fun view(
+        key: String,
+        speed: Double,
+        toNextAction: Double?,
+        nextType: ManeuverType?,
+        reduceMotion: Boolean = false,
+    ): NavZoom.View {
+        if (reduceMotion) {
+            // No distance-driven zoom motion at all: speed-only framing, band untouched.
+            return NavZoom.view(speed, null, null, TravelMode.DRIVE)
+        }
+        val current = update(key, toNextAction)
+        val base = NavZoom.view(speed, toNextAction, nextType, TravelMode.DRIVE)
+        val v = max(0.0, speed)
+        val wide = min(1400.0, max(450.0, 300 + v * 30))
+        val close = max(330.0, v * 14)
+        return when (current) {
+            NavCameraBand.FAR -> NavZoom.View(
+                across = min(1800.0, max(base.across, wide * 1.25)),
+                pitch = base.pitch,
+            )
+            NavCameraBand.APPROACH -> base
+            NavCameraBand.CLOSE -> {
+                val d = toNextAction ?: 0.0
+                val f = ((d - NEAR_END_METERS) / (EXIT_CLOSE - NEAR_END_METERS)).coerceIn(0.0, 1.0)
+                var across = close + (wide - close) * f
+                if (nextType == ManeuverType.ROUNDABOUT) {
+                    across = min(across, max(380.0, close))
+                }
+                NavZoom.View(
+                    across = across.coerceIn(MIN_ACROSS, MAX_ACROSS),
+                    pitch = 35.0 + 15.0 * f,
+                )
+            }
+        }
+    }
+
+    companion object {
+        const val ENTER_CLOSE = 320.0
+        const val EXIT_CLOSE = 430.0
+        const val EXIT_FAR = 1100.0
+        const val ENTER_FAR = 1400.0
+        const val NEAR_END_METERS = 60.0
+        const val MIN_ACROSS = 300.0
+        const val MAX_ACROSS = 1800.0
+    }
+}
+
 /** How close the driving map sits, picked in Settings. Normal is the zoom Kite always had. */
 enum class MapZoom(val title: String, val scale: Double) {
     CLOSER("Closer", 0.7), NORMAL("Normal", 1.0), WIDER("Wider", 1.4);

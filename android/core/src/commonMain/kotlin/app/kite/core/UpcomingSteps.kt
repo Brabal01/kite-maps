@@ -20,6 +20,20 @@ object UpcomingSteps {
     fun verifiedRoundabout(maneuver: Maneuver): Boolean =
         maneuver.type == ManeuverType.ROUNDABOUT && maneuver.roundabout != null && maneuver.exit != null
 
+    /**
+     * Stage D exact-row tap target. [shownSteps] are the route maneuver indices the banner
+     * shows (silent/roundabout-exit steps excluded), [livePos] is the live instruction's
+     * position in that list, [tappedIndex] is the tapped row's real route index. Returns
+     * the index to preview, or null when the tap must not preview anything: the row is
+     * not shown (stale composition), is the live step itself, or is already passed.
+     * Guidance itself is never advanced by a tap — the caller only moves the camera.
+     */
+    fun previewTarget(shownSteps: List<Int>, livePos: Int, tappedIndex: Int): Int? {
+        val pos = shownSteps.indexOf(tappedIndex)
+        if (pos < 0 || pos <= livePos) return null
+        return tappedIndex
+    }
+
     fun after(
         route: Route,
         primaryIndex: Int?,
