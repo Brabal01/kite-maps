@@ -1,21 +1,21 @@
 # Aurora Kite iOS — navigation and transit report
 
 Branch: `feature/aurora-ios`
-Current code HEAD: **`7ef210c`** (`Stage E final correction: neutral unknown roundabouts and localized upcoming steps`)
-Remote baseline: **`8141dfe`**; **10 commits ahead**, un-pushed. Stage F verifies the local tree; it does not push or dispatch CI.
+Current code HEAD: **`d5fdbc9`** (Stage D), plus the Stage E verification/docs commit on top.
+Baseline for this cycle: **`ce311c4`**. Nothing in this cycle is pushed; Stage E dispatches no CI.
+Per-stage evidence lives in `docs/AURORA_MUSE_STAGE_A…D…md`; the consolidated physical-device checklist is in `docs/AURORA_KITE_PROGRESS.md`.
 
 This report separates **implemented**, **verified locally or against recorded provider evidence**, **Xcode CI (pending push)**, and **pending physical iPhone 14**. It does not claim a device result that was not run.
 
-## Current follow-up cycle
+## Current cycle (Muse A–E)
 
-| Stage | Commit | Navigation / transit outcome |
+| Stage | Commit(s) | Navigation / transit outcome |
 |---|---|---|
-| **A** | `0ba8cd7` | Transit lines on Apple, independent vehicle modes and stop coverage. |
-| **B** | `fad1630`, `d16e041` | Apple automatic driving routes, measured Brno flow and per-observation expiry. |
-| **C** | `292fa0c` | Mapped Apple lane enrichment and signal fast path. |
-| **C.1** | `959de7a`, `e5536fd` | Ordered Apple steps, localized guidance and release-safe diagnostics. |
-| **D** | `a0f7c8e`, `3ce3cf4` | Alternatives preview/confirm, editable itinerary, numbered pins and current-fix adoption guards. |
-| **E** | `30c756b`, `7ef210c` | Expandable upcoming steps, EN/CZ strings, Reduce Motion and icon/time/ETA alignment. |
+| **A** | `ac6581d` | One zoom-aware transit policy in both engines (thin lines, trunk labels from z11, city dots from route-owned identity, priority stop labels, legible colours). |
+| **B** | `c38799d`, `0052e1b` | Explicit-Apple Valhalla guidance mode: whole-corridor/ordered/maneuver-verified instruction adoption on Apple's geometry, fail-closed visible Apple fallback; explicit Valhalla untouched. |
+| **C** | `0bfa967`, `0864831` | Quantized traveled seam in both engines; planning-visible verified traffic lights + periodic foreground flow refresh; Brno-only measured congestion with honest Apple-native fallback elsewhere. |
+| **D** | `d5fdbc9` | Hysteresis adaptive follow camera (ownership-gated) and exact-index tappable upcoming steps. |
+| **E** | this commit | Local verification only (678 tests, iOS compiles, Swift/YAML/bash checks) + integrated-transition test; no push/CI/IPA. |
 
 ## Navigation behaviour
 
@@ -34,6 +34,7 @@ This report separates **implemented**, **verified locally or against recorded pr
 - Traffic OFF clears route spans and Apple basemap traffic in both preview and guidance.
 - Severity-only/freshness-only refreshes change the MapLibre rebuild key and Apple interval revision even when span count and bounds stay the same.
 - Valhalla/Apple Directions have no measured per-segment route data. During guidance with Traffic ON, public Apple MapKit surrounding-road traffic is the fallback; MapLibre stays blue. Ordinary blue is explicitly not presented as proof of free flow (Layers scope note).
+- **Unavailable regions are explicit:** independently measured route spans exist only inside the Brno coverage box (Waze for Cities municipal feed, CC BY). D35, Vienna and worldwide elsewere are `NOT_COVERED` — Apple renderer falls back to native basemap traffic, MapLibre stays blue, and no span colour is ever invented. There is no Google/Apple traffic selector: no verified entitlement exists for one, and none was added (no scraping, no paid service/billing). Live Stage C probe: 2 fresh features in the 5 min window, newest 2.7 min old.
 - Directed-flow matching is pure and test-covered: source geometry, endpoint coverage, median offset, heading, confidence and observation age. Opposite carriageways, frontage roads, off-route ramps, stale and low-confidence data are rejected. No production flow adapter is active because no authorized feed/credential is configured.
 
 ### Lanes and speed-limit HUD
@@ -82,14 +83,14 @@ This report separates **implemented**, **verified locally or against recorded pr
 
 **Verified locally (Windows host):**
 
-- 59 suites / 639 core JVM tests, 0 failures, 0 errors, 0 skipped.
+- 65 suites / 678 core JVM tests, 0 failures, 0 errors, 0 skipped (`--rerun-tasks`, Stage E).
 - `:shared:compileKotlinIosSimulatorArm64` and `:shared:compileKotlinIosArm64` BUILD SUCCESSFUL.
 - `swiftc -parse` on all five `App/Sources/*.swift` files exit 0 (syntax only).
-- `bash -n .github/ios/shared-app.sh`, YAML parse of `fast-ipa.yml`, `git diff --check` clean (LF/CRLF notices only).
-- Device-only Gradle/framework command inspection: single `ios-arm64` Release slice.
-- Recorded Oběhy/Valhalla/Waze provider probes above.
+- `bash -n .github/ios/shared-app.sh` exit 0, YAML parse of `fast-ipa.yml` OK (single job, macos-26-intel, 360 min), `git diff --check` clean (LF/CRLF notices only).
+- Device-only Gradle/framework command inspection: single `ios-arm64` Release slice (`shared-app.sh device`).
+- Recorded Oběhy/Valhalla/Waze probes above, plus Stage A Transitous counts and the Stage C live Brno flow probe.
 
-**Verified by Xcode CI:** pending the single final push. No CI artifact or Xcode Release run exists yet for `7ef210c` or the Stage F metadata commit.
+**Verified by Xcode CI:** pending a future single push. No CI artifact or Xcode Release run exists yet for this cycle. The only workflow remains `.github/workflows/fast-ipa.yml`; Stage E dispatched nothing.
 
 **Pending physical iPhone 14:**
 
@@ -120,6 +121,6 @@ This report separates **implemented**, **verified locally or against recorded pr
 - a `plistlib` check asserts one `ios-arm64` device slice, no simulator variant, and the framework binary;
 - core JVM tests, XcodeGen, unsigned iOS arm64 Release, widget `.appex` check, ad-hoc deep strict signing, IPA integrity, `DEVICE-TEST-BUILD.txt` and `Aurora-Kite-iOS-Fast` upload remain.
 
-The generated `DEVICE-TEST-BUILD.txt` no longer hardcodes a stale test count or stage label; it reports the run's actual SHA, branch, Xcode version, version/build number, executed checks and the PENDING physical-device state. The authoritative local suite here is 639 tests.
+The generated `DEVICE-TEST-BUILD.txt` reports the run's actual SHA, branch, Xcode version, version/build number, executed checks and the PENDING physical-device state (no hardcoded counts). The authoritative local suite here is **678 tests**.
 
-Push `feature/aurora-ios` once for the exact final SHA. No Android workflow, Full Verification or merge is requested.
+No push has been made for this cycle. A future push must be a single reviewed push of the exact final SHA, after which Codex monitors the run; no Android workflow, Full Verification or merge is requested.

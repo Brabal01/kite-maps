@@ -1,59 +1,72 @@
-# Aurora Kite iOS — final working state (Stages A–E)
+# Aurora Kite iOS — working state (Muse cycle Stages A–E, local verification)
 
 Branch: `feature/aurora-ios`
-Current code HEAD: **`7ef210c`** (`Stage E final correction: neutral unknown roundabouts and localized upcoming steps`)
-Remote baseline: **`8141dfe`**; this branch is **10 commits ahead** and un-pushed.
-Stage F verifies this local tree only; it does **not** push, dispatch CI or claim a physical-device result.
+Current code HEAD: **`d5fdbc9`** (Stage D), plus this Stage E verification/docs commit on top.
+Baseline for this cycle: **`ce311c4`** (previous cycle's Stage F docs). Nothing in this cycle is pushed.
+Stage E verifies this local tree only; it does **not** push, dispatch CI or claim a physical-device result.
 
-This file separates **implemented**, **verified locally or against a recorded provider probe**, **verified by Xcode CI (pending push)**, and **pending on a physical iPhone 14**. No device result is claimed without a device run.
+This file separates **implemented**, **verified locally or against a recorded provider probe**, **verified by Xcode CI (pending push)**, and **pending on a physical iPhone 14**. No device result is claimed without a device run. Source-level tests prove state machines and seams, never rendered frames.
 
-## Current follow-up cycle
+## Current follow-up cycle (Muse, one session, stages A–E)
 
-| Stage | Commit | Verified outcome |
+| Stage | Commit(s) | Outcome |
 |---|---|---|
-| **A** | `0ba8cd7` | Transit lines on Apple, independent vehicle modes and stop coverage. |
-| **B** | `fad1630`, `d16e041` | Apple automatic driving routes, measured Brno flow and per-observation expiry. |
-| **C** | `292fa0c` | Mapped Apple lane enrichment and signal fast path. |
-| **C.1** | `959de7a`, `e5536fd` | Ordered Apple steps, localized guidance and redacted diagnostics. |
-| **D** | `a0f7c8e`, `3ce3cf4` | Alternatives preview/confirm, editable itinerary and current-fix adoption guards. |
-| **E** | `30c756b`, `7ef210c` | Expandable upcoming steps, Reduce Motion, localized strings and collapsed-card alignment. |
+| **A** | `ac6581d` | One zoom-aware transit-map policy for both engines: thin per-mode lines, trunk labels from z11, city station dots from route-owned identity, priority-ranked stop labels, shared-corridor ids/names retained, legible provider/fallback colours. |
+| **B** | `c38799d`, `0052e1b` | Explicit Apple driving only: independent Valhalla instructions installed atomically on Apple's own geometry/identity/ETA only after bidirectional ordered-corridor, waypoint-order, per-maneuver bearing/branch, roundabout-exit and turn-coverage verification (no short-route exemption); any doubt fails closed to complete Apple steps with a visible card label. |
+| **C** | `0bfa967`, `0864831` | Stable traveled stroke (shared 5 m quantized hold in both engines; no Swift order-enforcement churn on progress ticks); verified traffic lights shown in planning and shared into Start/reroute (read-only renderer peek, owner invalidation kept; periodic 60 s foreground flow refresh through the shared gate); Brno directed measured flow with per-observation expiry and honest Apple-native fallback outside coverage. No Google/Apple traffic switch is offered — no verified entitlement exists for one. |
+| **D** | `d5fdbc9` | Hysteresis-banded adaptive follow camera (only while follow owns the camera; Reduce Motion respected) and directly tappable upcoming-step rows by exact route index with generation guards. |
+| **E** | this commit | Local verification only: full checks below + integrated-transition test; status docs updated. No push/CI/IPA yet. |
 
-All ten code commits are local on `feature/aurora-ios`. A separate Stage F metadata commit records the truthful workflow labels and this status document.
+Per-stage evidence: `docs/AURORA_MUSE_STAGE_A_TRANSIT_MAP.md`, `…_STAGE_B_APPLE_VALHALLA_GUIDANCE.md` (incl. B-correction), `…_STAGE_C_STROKE_SIGNALS_TRAFFIC.md`, `…_STAGE_D_CAMERA_UPCOMING.md`.
 
 ## Verified locally on this Windows host
 
 | Check | Result |
 |---|---|
-| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **59 suites, 639 tests, 0 failures, 0 errors, 0 skipped** |
+| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` (from `android/`) | **65 suites, 678 tests, 0 failures, 0 errors, 0 skipped** |
 | `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64 :shared:compileKotlinIosArm64` | **BUILD SUCCESSFUL** |
-| `swiftc -parse` on all five `App/Sources/*.swift` files | **exit 0** (syntax only) |
-| `bash -n .github/ios/shared-app.sh` | **OK** |
-| `.github/workflows/fast-ipa.yml` YAML parse | **OK** |
+| `swiftc -parse` on all five `App/Sources/*.swift` files | **exit 0 each** (syntax only) |
+| `bash -n .github/ios/shared-app.sh` (Git Bash) | **exit 0** |
+| `.github/workflows/fast-ipa.yml` YAML parse (PyYAML) | **OK** — one job, `macos-26-intel`, 360 min |
 | `git diff --check` | **clean** (only Git LF/CRLF notices) |
 | Xcode Release / MapKit runtime | not available on this Windows host |
-| Android SDK build | not run; this branch targets iOS |
+| Android SDK build | not run; this branch targets iOS; no CI dispatched |
 
 ### Recorded provider probes
 
 - **Oběhy:** one aligned Brno cell (`16.5,49,16.75,49.25`) returned HTTP 200 from `/api/v1/vehicles`; headers were `cache-control: no-cache`, `cdn-cache-control: max-age=5`, with no `Retry-After`. The public OpenAPI documents only a 200 response for `/vehicles`; no rate-limit or cache contract is documented. The app’s stationary-cell path is 15 s check / 25 s revalidation, producing about 30 s between real refreshes.
 - **Valhalla:** public FOSSGIS `/route` with top-level `turn_lanes: true` returned real lane arrays for Prague (7 maneuvers, 4 with lanes), Munich (11/4) and Vienna (15/10). Fields were integer `directions` masks, optional `active`/`valid`; most unranked lanes omitted `valid`. This evidence is recorded, not a device render.
 - **Waze:** the official Waze Data Feed is a Partner Hub polygon feed updated every 2 minutes. Kite has no partner credentials/feed URL, so the current live-map/WazeLive endpoints remain on their existing 90 s guided / 120 s same-area windows. Polling speed-up is **blocked**; the scheduler/coalescing/Retry-After/foreground/setting contract is covered by fixtures.
+- **Brno/Waze route flow (Stage C, 2026-12-10):** the production municipal query returned **2 features** inside the 5-minute freshness window (both provider level 3 → app severity 2), newest observation **2.7 min** old, no transfer-limit truncation. Coverage is Brno only (lat 49.10–49.32, lng 16.35–16.75); D35, Vienna and the rest of the world are `NOT_COVERED` by design (Apple-native basemap traffic on the Apple renderer, plain blue on MapLibre — never invented spans).
+- **Transitous routes (Stage A, 2026-12-10):** Olomouc z11 box returned 1,014 polylines, Vienna z11 5,136 — the density the Stage A caps/label tiers exist for; one Olomouc tram route-details returned 11 stops (the owned-stop source for city dots).
 - Historical Oběhy Prague/Olomouc probe from the previous cycle remains in the earlier evidence below; it is not re-labelled as a current device result.
 
 ## Verified by Xcode CI — PENDING PUSH
 
-No CI run has happened for `7ef210c` or the Stage F metadata commit. The one expected workflow is `.github/workflows/fast-ipa.yml`:
+No CI run has happened for this cycle (Stage E dispatches nothing). The one expected workflow is `.github/workflows/fast-ipa.yml` (re-inspected in Stage E: YAML parses, single job):
 
 - runner **`macos-26-intel`**, **`timeout-minutes: 360`**;
 - `.github/ios/shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` into a single-slice **`ios-arm64`** Release `KiteShared.xcframework`;
 - core JVM tests, unsigned generic iOS arm64 Release, widget `.appex` embedding, ad-hoc deep strict signing, IPA integrity checks and upload of **`Aurora-Kite-iOS-Fast`**;
 - no Android workflow, simulator build, Full Verification or merge.
 
-The generated `DEVICE-TEST-BUILD.txt` no longer hardcodes an old test count or stage label. It records the run's actual SHA, branch, Xcode version, version/build number, checks and the physical-device PENDING state. The authoritative local suite for this checkpoint is 639 tests.
+The generated `DEVICE-TEST-BUILD.txt` records the run's actual SHA, branch, Xcode version, version/build number, checks and the physical-device PENDING state (no hardcoded counts). The authoritative local suite for this checkpoint is **678 tests / 65 suites**.
 
-## Pending physical iPhone 14 checklist
+## Pending physical iPhone 14 checklist (consolidated A–E)
 
-1. Install the final `Aurora-Kite-iOS-Fast.ipa`; compare `DEVICE-TEST-BUILD.txt` SHA with the pushed commit and run ID.
+Host tests prove state machines and seams, never rendered frames; everything below is unverified on device until run.
+
+**New this cycle — check first:**
+- **Transit map (A):** Olomouc and Vienna, tram+bus together/separately, Apple + MapLibre, light/dark: thin network, numbered trunks at city zoom, dots on interchange/termini, glyphs+labels at street zoom; pan/rapid pinch across z11/12.5/13/14.5; tap shared-corridor line/label and a city dot.
+- **Apple+Valhalla guidance (B):** explicit Apple provider where Apple steps are wrong but shape is right — card reads “Apple Maps · Valhalla guidance” with Apple line/ETA/progress; parallel/different-branch drives fall back visibly to complete Apple steps (“Apple Maps · Apple guidance”), never mixed; multi-stop order, late reroute, alternatives, renderer switch.
+- **Traveled stroke (C1):** frame replay under the puck — stopped/creeping/jitter, traffic refresh, reroute, renderer switch, several zooms, both engines.
+- **Signals (C2):** planning shows verified traffic lights at overview/street zoom in both engines; STOP/crossings only after Start; passed lights drop; reroute near lights prompt; opposite/side/overpass objects never appear.
+- **Congestion (C3):** Brno live jams before/after Start, severity-only repaint, Traffic OFF clears, 60 s refresh at rest and moving. Outside Brno incl. D35: Apple-native basemap traffic on Apple Maps only, plain blue on MapLibre, no invented spans. There is **no Google/Apple traffic switch** — none offered, no verified entitlement.
+- **Adaptive camera (D1):** km-ahead widening then smooth settle; jitter/stale/stop/pass/reroute/panel drags must not pump; manual/overview/alternatives/itinerary/preview ownership respected; Reduce Motion = no zoom travel; arrow stays clear of the panel.
+- **Upcoming rows (D2):** tap rows in standard/compact/straight-lane banners (scrolled, large text, VoiceOver, EN/CZ): exact junction preview, guidance uninterrupted, single clean return after passing.
+
+**Carried over:**
+1. Install the eventual `Aurora-Kite-iOS-Fast.ipa` built from the exact pushed SHA; compare `DEVICE-TEST-BUILD.txt` SHA/run ID.
 2. Olomouc field walk: **Pavlovická** and **Autobusové nádraží** stops, live vehicles, boards, source/age detail and stale/empty/error/outside-coverage states.
 3. Reproduce **Fotka 1/2/3/4** at the same locations/zoom: route line, transit overlays, preview/guidance HUD and collapsed trip panel.
 4. Record video of the stopped vehicle/puck and check for jitter, camera wobble, progress-step smoothness and atomic gray/blue seam.
