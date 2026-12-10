@@ -24,13 +24,16 @@ private fun transitNetworkPolylines(
             out += MapPolylineItem(
                 id = TransitLayers.partKey(line, partIndex, part),
                 coords = part,
-                colorHex = TransitStyle.mapColor(line.color, line.vehicle, dark),
-                width = 2.2,
+                // One policy for both engines: per-mode reference width (the native host scales
+                // it by the shared RouteLineScale on zoom, so no overlay is rebuilt to zoom) and
+                // the legibility-floored provider/per-mode colour for this theme.
+                colorHex = TransitStyle.mapLineColor(line, dark),
+                width = TransitLayers.lineBaseWidth(line),
                 dashed = false,
                 isAlternative = false,
                 routeIndex = -1,
                 revision = TransitLayers.partRevision(line, partIndex, part),
-                alpha = 0.86,
+                alpha = TransitLayers.BACKGROUND_LINE_ALPHA,
                 // Background network context is one native stroke per part. Casing is reserved for
                 // active/selected/inspected rides and navigation routes, not 188 duplicated buses.
                 casing = TransitLayers.BACKGROUND_LINE_CASING,
@@ -281,23 +284,43 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         val cacheKey = "${model.kiteMap?.transitLinesVersion ?: 0}:" +
             "${model.kiteMap?.transitLineViewKey().orEmpty()}:${lines.size}:$dark"
         polylines += transitNetworkPolylines(lines, dark, cacheKey)
-        // Line names only once the view is close enough; one label per line name, capped.
-        if (cameraZoom >= 13.0) {
-            val labels = mutableSetOf<String>()
-            for (line in lines) {
-                val name = line.names.firstOrNull()?.takeIf { it.isNotBlank() }?.take(24) ?: continue
-                val part = TransitLayers.parts(line).firstOrNull() ?: continue
-                if (!labels.add(name) || labels.size > 40) continue
-                val mid = part[part.size / 2]
-                pins += MapPinItem(
-                    id = "transit-line-label:${TransitLayers.lineKey(line)}:$name",
-                    lat = mid.lat, lng = mid.lng,
-                    title = name, subtitle = "",
-                    kind = "transit-line-label",
-                    colorHex = TransitStyle.baseColor(line.color, line.vehicle),
-                    selected = false,
-                )
-            }
+        // Line names from the one policy: trunk labels at city overview, every capped label
+        // from street zoom, one pin per real name on a shared corridor, anchored by arc length.
+        // The plan is a pure function of the settled line list + zoom band, so pans reuse it.
+        for (label in TransitLayers.lineLabelPlan(lines, cameraZoom)) {
+            val line = label.line
+            pins += MapPinItem(
+                id = "transit-line-label:${TransitLayers.lineKey(line)}:${label.name}",
+                lat = label.anchor.lat, lng = label.anchor.lng,
+                title = label.name.take(24),
+                subtitle = TransitLayers.lineModesLabel(line),
+                kind = "transit-line-label",
+                colorHex = TransitStyle.mapLineColor(line, dark),
+                selected = false,
+            )
+        }
+        // City overview: high-priority stations (interchange/endpoint on a drawn line) as small
+        // dots on their own lines, from stops already held (route-owned identity first). The
+        // native host renders these as plain dots; tapping one opens the same stop board.
+        if (TransitLayers.dotsAllowed(cameraZoom, s.transitLines)) {
+            val byKey = lines.associateBy { TransitLayers.lineKey(it) }
+            model.kiteMap?.lineDotItems().orEmpty()
+                .filter { inside(viewport, it.stop.location) }
+                .forEach { marker ->
+                    val stop = marker.stop
+                    val color = marker.primaryLineKey?.let { byKey[it] }
+                        ?.let { TransitStyle.mapLineColor(it, dark) }
+                        ?: TransitLayers.stopGlyph(stop.modes).color
+                    pins += MapPinItem(
+                        id = stop.pinId,
+                        lat = stop.location.lat, lng = stop.location.lng,
+                        title = stop.name,
+                        subtitle = listOf(stop.provider.label, TransitLayers.stopModesLabel(stop.modes)).joinToString(" · "),
+                        kind = "transit-stop-dot",
+                        colorHex = color,
+                        selected = false,
+                    )
+                }
         }
         // Exact line-owned stops are part of Lines when the standalone Stops switch is off.
         if (!s.transitStops && model.transitLine == null) {

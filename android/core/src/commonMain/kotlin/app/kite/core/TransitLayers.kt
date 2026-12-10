@@ -81,6 +81,37 @@ enum class TransitStopGlyph(val key: String, val color: Long) {
     UNKNOWN("transit-stop-other", 0x0F766EL),
 }
 
+/** Zoom bands of the one transit-map policy: city overview, district, street. */
+enum class TransitZoomBand { CITY, DISTRICT, STREET }
+
+/**
+ * One stop classified against the visible network. [ownedLineKeys] is real route-details
+ * identity; [onLine] also accepts measured shape proximity. Nothing here invents a stop:
+ * markers are only ever built from provider stops the caller already holds.
+ */
+data class TransitStopMarker(
+    val stop: TransitStopPlace,
+    val ownedLineKeys: Set<String> = emptySet(),
+    val nearbyLineCount: Int = 0,
+    val onLine: Boolean = false,
+    val interchange: Boolean = false,
+    val endpoint: Boolean = false,
+    /** Key of the most specific line serving this stop, for its dot/line colour. */
+    val primaryLineKey: String? = null,
+) {
+    val pinId: String get() = stop.pinId
+    val isPriority: Boolean get() = interchange || endpoint
+}
+
+/** One numbered line label on its own line, anchored by arc length on the longest part. */
+data class TransitLineLabel(
+    val line: Transitous.Line,
+    val name: String,
+    val anchor: LatLng,
+    /** 1 = trunk label allowed at city zoom; 2 = label only from [TransitLayers.LINE_LABEL_ZOOM]. */
+    val tier: Int,
+)
+
 /**
  * Pure filtering, density and geometry rules shared by the Layers sheet, MapLibre and MapKit.
  * Lines are explicitly opt-in: an empty mode selection shows no lines and no mode chip selected.
@@ -93,6 +124,190 @@ object TransitLayers {
     const val STOP_MIN_ZOOM = 12.5
     const val STOP_LABEL_ZOOM = 14.5
     const val LINE_OWNED_STOP_MIN_ZOOM = 13.0
+
+    // --- Stage A: one zoom-aware styling/visibility policy for both engines. ---
+    // Widths below are reference-zoom (14) bases; each engine scales them by the shared
+    // RouteLineScale curve itself (MapLibre zoom expression, MapKit renderer width), so a
+    // zoom change never rebuilds geometry/overlays in either renderer.
+    /** Trunk labels (metro/tram/train) become orderly at city overview. */
+    const val TRUNK_LABEL_ZOOM = 11.0
+    /** Every labelled line may carry a name from here (the long-standing street threshold). */
+    const val LINE_LABEL_ZOOM = 13.0
+    /** High-priority station dots are a city-overview device, below the glyph threshold. */
+    const val CITY_DOT_ZOOM = 11.0
+    const val CITY_TRUNK_LABEL_LIMIT = 24
+    const val LINE_LABEL_LIMIT = 48
+    const val CITY_DOT_LIMIT = 24
+    /** One alpha for the whole background network in every band; width carries the zoom change. */
+    const val BACKGROUND_LINE_ALPHA = 0.88
+    /** A stop this far from a drawn shape is on that line for dot/label purposes. */
+    const val STOP_ON_LINE_METERS = 60.0
+    /** A stop this far from a line's first/last drawn point is that line's endpoint stop. */
+    const val STOP_ENDPOINT_METERS = 80.0
+
+    fun bandFor(zoom: Double): TransitZoomBand = when {
+        zoom < STOP_MIN_ZOOM -> TransitZoomBand.CITY
+        zoom < STOP_LABEL_ZOOM -> TransitZoomBand.DISTRICT
+        else -> TransitZoomBand.STREET
+    }
+
+    /** Metro/tram/train form the labelled trunk network at city overview; bus/coach stay local. */
+    fun isTrunk(line: Transitous.Line): Boolean {
+        val modes = modesOf(line)
+        return TransitFilterMode.METRO in modes || TransitFilterMode.TRAM in modes ||
+            TransitFilterMode.TRAIN in modes
+    }
+
+    /** Thin, consistent reference width by the line's most specific mode. */
+    fun lineBaseWidth(line: Transitous.Line): Double = when (TransitStyle.primaryMode(modesOf(line), line.vehicle)) {
+        TransitFilterMode.METRO -> 2.6
+        TransitFilterMode.TRAM -> 2.5
+        TransitFilterMode.TRAIN -> 2.3
+        TransitFilterMode.TROLLEYBUS -> 2.1
+        TransitFilterMode.BUS -> 2.0
+        TransitFilterMode.COACH, TransitFilterMode.FERRY -> 1.8
+        null -> 2.0
+    }
+
+    /** Screen width at [zoom] under the shared curve — the value both engines converge on. */
+    fun lineWidthAt(line: Transitous.Line, zoom: Double): Double =
+        RouteLineScale.width(lineBaseWidth(line), zoom)
+
+    /** City dots replace glyphs only in the city band; street keeps the existing type glyphs. */
+    fun dotsAllowed(zoom: Double, linesOn: Boolean): Boolean =
+        linesOn && zoom >= CITY_DOT_ZOOM && zoom < STOP_MIN_ZOOM
+
+    /**
+     * The labels both engines may draw at [zoom], in draw order. Trunks are numbered from
+     * [TRUNK_LABEL_ZOOM] (capped at [CITY_TRUNK_LABEL_LIMIT]); all lines join at
+     * [LINE_LABEL_ZOOM] under the shared [LINE_LABEL_LIMIT]. A shared corridor emits one
+     * label per real name (max three) spread along its longest part, so no service is hidden
+     * behind another's number. Anchors are by arc length, never vertex index.
+     */
+    fun lineLabelPlan(lines: List<Transitous.Line>, zoom: Double): List<TransitLineLabel> {
+        if (zoom < TRUNK_LABEL_ZOOM) return emptyList()
+        val ordered = lines.sortedWith(compareBy<Transitous.Line> { importance(it) }.thenBy { lineKey(it) })
+        val out = mutableListOf<TransitLineLabel>()
+        var trunkLabels = 0
+        for (line in ordered) {
+            if (out.size >= LINE_LABEL_LIMIT) break
+            val names = line.names.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(3)
+            if (names.isEmpty()) continue
+            val part = parts(line).maxByOrNull { Geo.length(it) } ?: continue
+            // Trunks past the city cap still earn their name at street zoom, as tier 2.
+            var tier = if (isTrunk(line)) 1 else 2
+            if (tier == 1 && trunkLabels >= CITY_TRUNK_LABEL_LIMIT) tier = 2
+            if (tier == 2 && zoom < LINE_LABEL_ZOOM) continue
+            val fractions = when (names.size) {
+                1 -> listOf(0.5)
+                2 -> listOf(0.38, 0.62)
+                else -> listOf(0.3, 0.5, 0.7)
+            }
+            for ((i, name) in names.withIndex()) {
+                if (out.size >= LINE_LABEL_LIMIT) break
+                if (tier == 1 && trunkLabels >= CITY_TRUNK_LABEL_LIMIT) break
+                val total = Geo.length(part)
+                out += TransitLineLabel(line, name, Geo.point(part, total * fractions[i]), tier)
+                if (tier == 1) trunkLabels++
+            }
+        }
+        return out
+    }
+
+    /**
+     * Classify held provider stops against the visible lines. Route-details ownership
+     * ([ownedLineKeysByPin], pinId -> line keys) is identity; shape proximity within
+     * [STOP_ON_LINE_METERS] is evidence a standalone stop sits on a line. Endpoints are
+     * measured only to a line's overall first/last drawn points, never to a split gap.
+     */
+    fun markStops(
+        stops: List<TransitStopPlace>,
+        lines: List<Transitous.Line>,
+        ownedLineKeysByPin: Map<String, Set<String>> = emptyMap(),
+        maxOffsetMeters: Double = STOP_ON_LINE_METERS,
+        endpointMeters: Double = STOP_ENDPOINT_METERS,
+    ): List<TransitStopMarker> {
+        if (stops.isEmpty()) return emptyList()
+        val prepared = lines.mapNotNull { line ->
+            val lineParts = parts(line)
+            if (lineParts.isEmpty()) null else Triple(
+                line,
+                lineParts.map { part -> part to Geo.cumulative(part) },
+                listOfNotNull(lineParts.first().firstOrNull(), lineParts.last().lastOrNull()),
+            )
+        }
+        val byKey = prepared.associateBy { lineKey(it.first) }
+        return stops.map { stop ->
+            val at = stop.location
+            val dLat = maxOffsetMeters / 110_540.0
+            val dLng = maxOffsetMeters / (111_320.0 * cos(at.lat * PI / 180.0)).coerceAtLeast(1.0)
+            var nearbyCount = 0
+            var primary: Transitous.Line? = null
+            for ((line, lineParts, _) in prepared) {
+                val b = line.bounds ?: continue
+                if (at.lat !in (b.south - dLat)..(b.north + dLat) || at.lng !in (b.west - dLng)..(b.east + dLng)) {
+                    continue
+                }
+                if (lineParts.any { (part, cum) -> Geo.project(at, part, cum).offset <= maxOffsetMeters }) {
+                    nearbyCount++
+                    if (primary == null || importance(line) < importance(primary)) primary = line
+                }
+            }
+            val ownedKeys = ownedLineKeysByPin[stop.pinId].orEmpty()
+            if (ownedKeys.isNotEmpty()) {
+                val ownedPrimary = ownedKeys.mapNotNull { byKey[it]?.first }
+                    .minWithOrNull(compareBy<Transitous.Line> { importance(it) }.thenBy { lineKey(it) })
+                if (ownedPrimary != null) primary = ownedPrimary
+            }
+            val endpoint = prepared.any { (_, _, ends) -> ends.any { at.distanceTo(it) <= endpointMeters } }
+            TransitStopMarker(
+                stop = stop,
+                ownedLineKeys = ownedKeys,
+                nearbyLineCount = nearbyCount,
+                onLine = nearbyCount > 0 || ownedKeys.isNotEmpty(),
+                interchange = ownedKeys.size >= 2 || nearbyCount >= 2 || modesOf(stop).size >= 2,
+                endpoint = endpoint,
+                primaryLineKey = primary?.let { lineKey(it) },
+            )
+        }
+    }
+
+    /**
+     * Dense-view order shared by glyph caps and label selection: interchange, then endpoint,
+     * then on-line, then most modes, then nearest, then stable pin id. Deterministic always.
+     */
+    fun rankStops(markers: List<TransitStopMarker>, center: LatLng? = null): List<TransitStopMarker> =
+        markers.sortedWith(
+            compareByDescending<TransitStopMarker> { it.interchange }
+                .thenByDescending { it.endpoint }
+                .thenByDescending { it.onLine }
+                .thenByDescending { modesOf(it.stop).size }
+                .thenBy { center?.let { c -> it.stop.location.distanceTo(c) } ?: 0.0 }
+                .thenBy { it.pinId },
+        )
+
+    /**
+     * High-priority stations as city dots: interchange/endpoint stops that really sit on a
+     * visible line (by ownership or proximity), ranked, capped. Never invents a stop and
+     * never promotes a far-off standalone pin into a line station.
+     */
+    fun dotPlan(
+        stops: List<TransitStopPlace>,
+        lines: List<Transitous.Line>,
+        ownedLineKeysByPin: Map<String, Set<String>> = emptyMap(),
+        limit: Int = CITY_DOT_LIMIT,
+    ): List<TransitStopMarker> {
+        if (limit <= 0 || lines.isEmpty() || stops.isEmpty()) return emptyList()
+        return rankStops(markStops(stops, lines, ownedLineKeysByPin))
+            .filter { it.isPriority && it.onLine }
+            .take(limit)
+    }
+
+    /** Human mode list for a tapped background line, from its real provider modes. */
+    fun lineModesLabel(line: Transitous.Line): String {
+        val known = modesOf(line).sortedBy { it.ordinal }
+        return if (known.isEmpty()) line.vehicle.label else known.joinToString(", ") { it.label }
+    }
 
     private fun stopLimit(zoom: Double): Int = when {
         zoom < 13.0 -> 40

@@ -123,6 +123,10 @@ open class Layer internal constructor(val id: String, val type: String, source: 
         get() = (root["minzoom"] as? Number)?.toFloat() ?: 0f
         set(v) { root["minzoom"] = Expression.plain(v); style?.liveRoot(this, "minzoom", root["minzoom"]) }
 
+    var maxZoom: Float
+        get() = (root["maxzoom"] as? Number)?.toFloat() ?: 24f
+        set(v) { root["maxzoom"] = Expression.plain(v); style?.liveRoot(this, "maxzoom", root["maxzoom"]) }
+
     fun setFilter(e: Expression) { root["filter"] = e.json; style?.liveRoot(this, "filter", e.json) }
 
     fun setProperties(vararg props: PropertyValue<*>) {

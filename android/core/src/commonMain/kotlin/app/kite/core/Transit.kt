@@ -354,10 +354,13 @@ object Transitous {
      */
     data class Line(
         val points: List<LatLng>,
+        /** Provider colour when present; otherwise the light semantic fallback (see [colorIsFallback]). */
         val color: Long,
         val metro: Boolean,
         val names: List<String>,
         val vehicle: TransitLeg.Vehicle = if (metro) TransitLeg.Vehicle.TRAM else TransitLeg.Vehicle.TRAIN,
+        /** True when [color] is Kite's mode fallback, not a provider colour, so dark can re-pick it. */
+        val colorIsFallback: Boolean = false,
         /** Every provider mode on this shared geometry, including coach when it is really tagged so. */
         val modes: Set<TransitFilterMode> = emptySet(),
         /** ROUTED, TIMETABLE or NONE: decides whether sparse jumps are a shape or a connector. */
@@ -365,6 +368,8 @@ object Transitous {
         /** Provider route instance used by route-details for exact line-owned stops. */
         val routeIdx: Long? = null,
         val routeId: String? = null,
+        /** Every provider route id sharing this geometry (a shared corridor keeps each real id). */
+        val routeIds: List<String> = emptyList(),
         /** Stable provider/line/part identity, never the viewport index. */
         val key: String = "",
         /** Already split and simplified drawable parts; empty means derive them from [points]. */
@@ -478,6 +483,11 @@ object Transitous {
             val primary = rs.minByOrNull { routePriority(it) } ?: continue
             val routeIdx = primary["routeIdx"].long()
             val routeId = primary["transitRoutes"].asMaps()?.firstOrNull()?.get("id") as? String
+            // A shared corridor is one drawn stroke but several real services: keep every route
+            // id (in the same priority order as the modes) so labels/taps never claim only one.
+            val routeIds = rs.flatMap { r ->
+                r["transitRoutes"].asMaps().orEmpty().mapNotNull { it["id"] as? String }
+            }.distinct()
             val precision = (enc["precision"].int() ?: 6).coerceIn(5, 7)
             val line = Geo.decodePolyline(pts, 10.0.pow(precision))
             if (line.size < 2) continue
@@ -490,10 +500,16 @@ object Transitous {
                 line.maxOf { it.lat }, line.maxOf { it.lng },
                 line.minOf { it.lat }, line.minOf { it.lng },
             )
-            val key = "transitous:${routeId ?: names.firstOrNull() ?: "route"}:${routeIdx ?: 0}:$shapeRevision"
+            // Single-service keys are unchanged; a shared corridor joins every real id so one
+            // overlay/label can never masquerade as only the primary service.
+            val idSegment = routeIds.joinToString("+")
+                .ifEmpty { routeId ?: names.firstOrNull() ?: "route" }
+            val key = "transitous:$idSegment:${routeIdx ?: 0}:$shapeRevision"
             val shape = Line(
-                line, color ?: TransitStyle.fallbackColor(vehicle), metro, names.distinct().sorted(), vehicle,
-                modes = modes, pathSource = pathSource, routeIdx = routeIdx, routeId = routeId, key = key,
+                line, color ?: TransitStyle.fallbackColor(modes, vehicle), metro, names.distinct().sorted(), vehicle,
+                colorIsFallback = color == null,
+                modes = modes, pathSource = pathSource, routeIdx = routeIdx, routeId = routeId,
+                routeIds = routeIds, key = key,
                 shapeRevision = shapeRevision, reverseShapeRevision = Geo.revision(line.asReversed()), bounds = bounds,
             )
             // A provider line can survive with no drawable part (a huge timetable gap); both

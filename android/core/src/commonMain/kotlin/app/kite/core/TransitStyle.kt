@@ -55,6 +55,76 @@ object TransitStyle {
         TransitLeg.Vehicle.OTHER -> 0x94A3B8L
     }
 
+    /**
+     * Semantic fallback per real filter mode. A coach is deliberately not the city-bus blue:
+     * the provider tags it distinctly and the stop glyph already does the same.
+     */
+    fun fallbackColor(mode: TransitFilterMode, dark: Boolean = false): Long = when (mode) {
+        TransitFilterMode.METRO -> if (dark) 0x2DD4BFL else 0x0F766EL
+        TransitFilterMode.TRAM -> if (dark) 0xFB923CL else 0xC2410CL
+        TransitFilterMode.TRAIN -> if (dark) 0x94A3B8L else 0x475569L
+        TransitFilterMode.TROLLEYBUS -> if (dark) 0xA78BFAL else 0x7C3AEDL
+        TransitFilterMode.BUS -> if (dark) 0x60A5FAL else 0x1F6FEBL
+        TransitFilterMode.COACH -> if (dark) 0x38BDF8L else 0x0369A1L
+        TransitFilterMode.FERRY -> if (dark) 0x22D3EEL else 0x0E7490L
+    }
+
+    /** The most specific known mode of a service, in the same priority the line layer draws in. */
+    fun primaryMode(modes: Set<TransitFilterMode>, vehicle: TransitLeg.Vehicle): TransitFilterMode? =
+        listOf(
+            TransitFilterMode.METRO, TransitFilterMode.TRAM, TransitFilterMode.TRAIN,
+            TransitFilterMode.TROLLEYBUS, TransitFilterMode.BUS, TransitFilterMode.COACH,
+            TransitFilterMode.FERRY,
+        ).firstOrNull { it in modes } ?: TransitFilterMode.fromVehicle(vehicle)
+
+    /** Light fallback for a parsed line with no provider colour, chosen by its best real mode. */
+    fun fallbackColor(modes: Set<TransitFilterMode>, vehicle: TransitLeg.Vehicle): Long =
+        primaryMode(modes, vehicle)?.let { fallbackColor(it, dark = false) } ?: fallbackColor(vehicle)
+
+    /** Basemap ground each theme's background network is drawn on (approx. Liberty/MapKit ground). */
+    const val LIGHT_GROUND = 0xF1F5F9L
+    const val DARK_GROUND = 0x0F172AL
+    /** A background stroke under this contrast can vanish into its basemap in either theme. */
+    const val MIN_LINE_CONTRAST = 2.2
+
+    /**
+     * The provider colour, hue preserved, lifted/darkened only until it is legible on the theme
+     * ground. A colour that already reads (the common case) is returned exactly, never recoloured.
+     */
+    fun legibleColor(color: Long, dark: Boolean): Long {
+        val ground = if (dark) DARK_GROUND else LIGHT_GROUND
+        if (contrast(color, ground) >= MIN_LINE_CONTRAST) return color
+        val target = if (dark) WHITE else BLACK
+        for (t in listOf(0.2, 0.4, 0.55, 0.7, 0.85)) {
+            val mixed = blend(color, target, t)
+            if (contrast(mixed, ground) >= MIN_LINE_CONTRAST) return mixed
+        }
+        return blend(color, target, 0.85)
+    }
+
+    private fun blend(a: Long, b: Long, t: Double): Long {
+        fun ch(shift: Int): Long {
+            val x = ((a shr shift) and 0xFF).toInt()
+            val y = ((b shr shift) and 0xFF).toInt()
+            return kotlin.math.round(x + (y - x) * t).toLong().coerceIn(0, 255)
+        }
+        return (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /**
+     * Background-network paint shared by both engines: a real provider colour (legibility-floored)
+     * or, when the provider sent none, the deterministic per-mode fallback for this theme.
+     */
+    fun mapLineColor(line: Transitous.Line, dark: Boolean): Long {
+        val themed = if (line.colorIsFallback) {
+            primaryMode(line.modes, line.vehicle)?.let { fallbackColor(it, dark) }
+                ?: if (dark) darkFallbackColor(line.vehicle) else fallbackColor(line.vehicle)
+        } else {
+            line.color
+        }
+        return legibleColor(themed, dark)
+    }
+
     fun baseColor(leg: TransitLeg): Long = leg.color ?: fallbackColor(leg.vehicle)
 
     fun baseColor(color: Long?, vehicle: TransitLeg.Vehicle): Long = color ?: fallbackColor(vehicle)

@@ -473,11 +473,19 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private func debugOverlays(_ snapshot: MapRenderSnapshot) {
         #if DEBUG
         let active = snapshot.polylines.first { $0.id.hasPrefix("route-main-") }
-        let signature = "\(snapshot.polylines.count)/\(active?.coords.count ?? 0)/\(snapshot.navigating)/\(snapshot.polylines.count)"
+        var transitKindCounts: [String: Int] = [:]
+        for p in snapshot.pins where p.kind.hasPrefix("transit-") || p.kind == "transit-stop-dot" {
+            transitKindCounts[p.kind, default: 0] += 1
+        }
+        let transitSignature = transitKindCounts.keys.sorted().map { "\($0)=\(transitKindCounts[$0]!)" }.joined(separator: ",")
+        let transitLines = snapshot.polylines.filter { !$0.id.hasPrefix("route-") && !$0.id.hasPrefix("alt-") &&
+            !$0.id.hasPrefix("traffic-") && !$0.id.hasPrefix("preview-") && $0.id != "measure-line" }.count
+        let signature = "\(snapshot.polylines.count)/\(active?.coords.count ?? 0)/\(snapshot.navigating)/\(transitSignature)/\(transitLines)"
         if signature != lastOverlayDebug {
             lastOverlayDebug = signature
             NSLog("KiteApple lines=\(snapshot.polylines.count) active=\(active != nil) " +
-                  "points=\(active?.coords.count ?? 0) overlays=\(mapView.overlays.count) " +
+                  "points=\(active?.coords.count ?? 0) overlays=\(mapView.overlays.count) transitLines=\(transitLines) " +
+                  "transitKinds=\(transitSignature) " +
                   "annotations=\(mapView.annotations.count) pitch=\(Int(mapView.camera.pitch)) " +
                   "distance=\(Int(mapView.camera.centerCoordinateDistance))")
         }
@@ -838,6 +846,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     /** Marker appearance from its stable annotation, used both on create and on a style-only update. */
     private func configureMarker(_ view: MKAnnotationView, ann: AuroraAnnotation) {
+        if ann.kind == "transit-stop-dot" {
+            view.image = makeTransitStopDotImage(colorHex: ann.colorHex)
+            view.accessibilityLabel = accessibilityTransitLabel(ann)
+            view.centerOffset = .zero
+            view.displayPriority = .defaultHigh
+            view.zPriority = .defaultUnselected
+            return
+        }
         if isTransitStopGlyphKind(ann.kind) {
             view.image = makeTransitStopImage(kind: ann.kind, colorHex: ann.colorHex, selected: ann.isSelectedPin)
             view.accessibilityLabel = accessibilityTransitLabel(ann)
@@ -1471,9 +1487,24 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let id = "aurora.transit-label"
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
             v.annotation = ann
-            v.canShowCallout = false
+            // A line label's callout names its modes (shared corridors stay transparent);
+            // a stop label remains a plain label above its glyph.
+            v.canShowCallout = ann.kind == "transit-line-label"
             v.image = makeTransitLineLabelImage(text: String((ann.title ?? "").prefix(24)))
             v.displayPriority = .defaultLow
+            v.zPriority = .defaultUnselected
+            return v
+        }
+
+        if ann.kind == "transit-stop-dot" {
+            let id = "aurora.transit-stop-dot"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            v.annotation = ann
+            v.canShowCallout = false
+            v.image = makeTransitStopDotImage(colorHex: ann.colorHex)
+            v.accessibilityLabel = accessibilityTransitLabel(ann)
+            v.centerOffset = .zero
+            v.displayPriority = .defaultHigh
             v.zPriority = .defaultUnselected
             return v
         }
@@ -1529,8 +1560,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             // Keep the native callout selected: its title and source stay readable without a log.
             return
         }
-        if ann.kind == "transit-line-label" || ann.kind == "transit-stop-label" {
+        if ann.kind == "transit-stop-label" {
             mapView.deselectAnnotation(ann, animated: false)
+            return
+        }
+        if ann.kind == "transit-line-label" {
+            // Keep the callout: title is the line name, subtitle its real modes.
             return
         }
         mapView.deselectAnnotation(ann, animated: false)
@@ -1861,6 +1896,20 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         let image = build()
         transitImageCache[key] = image
         return image
+    }
+
+    /** City-overview station dot: the serving line's colour disc with a white ring. Cached. */
+    private func makeTransitStopDotImage(colorHex: Int64) -> UIImage {
+        cachedTransitImage("dot|\(colorHex)") {
+            let size = CGSize(width: 16, height: 16)
+            return UIGraphicsImageRenderer(size: size).image { ctx in
+                let cg = ctx.cgContext
+                UIColor.white.setFill()
+                cg.fillEllipse(in: CGRect(x: 1, y: 1, width: 14, height: 14))
+                uiColor(colorHex).setFill()
+                cg.fillEllipse(in: CGRect(x: 3.5, y: 3.5, width: 9, height: 9))
+            }
+        }
     }
 
     /** A mode glyph; the selected one is a filled marker, not a hidden state. */
