@@ -187,9 +187,9 @@ private object AppleNativeRoutes : NativeRouteProvider {
                 distanceMeters = step.distanceMeters.coerceAtLeast(0.0),
                 exit = AppleStepInstruction.exitNumber(instruction),
             )
-            // Targeted device diagnostic: source text, assigned arrow and anchor only, never
-            // coordinates or the user's location.
-            klog("KiteApple", "step type=${type.name} anchor=${at.toInt()}m instruction=${instruction.take(100)}")
+            // Targeted release-safe diagnostic: typed arrow, anchor and text shape only. Street
+            // and destination identifiers are deliberately redacted.
+            klog("KiteApple", "step type=${type.name} anchor=${at.toInt()}m chars=${instruction.length}")
             previousAt = at
             along = (at + step.distanceMeters.coerceAtLeast(0.0)).coerceAtMost(total)
         }

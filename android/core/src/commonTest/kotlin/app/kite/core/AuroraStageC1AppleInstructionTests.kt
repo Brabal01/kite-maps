@@ -28,16 +28,45 @@ class AuroraStageC1AppleInstructionTests {
             AppleStepInstruction.maneuverType("At the roundabout, take the 2nd exit", 0.0, 90.0, false),
         )
         assertEquals(2, AppleStepInstruction.exitNumber("At the roundabout, take the 2nd exit"))
+        assertEquals(2, AppleStepInstruction.exitNumber("Take the second exit onto the ring road"))
         assertEquals(2, AppleStepInstruction.exitNumber("Na kruhovém objezdu použijte 2. výjezd"))
         assertEquals(3, AppleStepInstruction.exitNumber("použijte třetí výjezd"))
+        assertEquals(null, AppleStepInstruction.exitNumber("Turn right onto 2nd Exit Road"))
 
         assertEquals(ManeuverType.UNKNOWN,
             AppleStepInstruction.maneuverType("Bitte links abbiegen", 0.0, 90.0, geometryConfident = false),
             "an unrecognized provider language is not guessed from one geometry window")
         assertEquals(ManeuverType.TURN_RIGHT,
-            AppleStepInstruction.maneuverType("Continue", 0.0, 90.0, geometryConfident = true))
+            AppleStepInstruction.maneuverType("Weiter", 0.0, 90.0, geometryConfident = true))
         assertEquals(ManeuverType.UNKNOWN,
-            AppleStepInstruction.maneuverType("Continue", 0.0, 90.0, geometryConfident = false))
+            AppleStepInstruction.maneuverType("Weiter", 0.0, 90.0, geometryConfident = false))
+    }
+
+    @Test
+    fun destinationWordsDoNotOverrideTheActionOrTheRealArrival() {
+        assertEquals(ManeuverType.TURN_LEFT,
+            AppleStepInstruction.maneuverType("Turn left toward your destination", 0.0, 90.0, false))
+        assertEquals(ManeuverType.TURN_RIGHT,
+            AppleStepInstruction.maneuverType("Turn right onto Destination Road", 0.0, 270.0, false))
+        assertEquals(ManeuverType.TURN_LEFT,
+            AppleStepInstruction.maneuverType("Odbočte vlevo na Cílovou", 0.0, 90.0, false))
+        assertEquals(ManeuverType.TURN_RIGHT,
+            AppleStepInstruction.maneuverType("Odbočte vpravo směrem k cíli", 0.0, 270.0, false))
+        assertEquals(ManeuverType.TURN_RIGHT,
+            AppleStepInstruction.maneuverType("Turn right onto Left Lane", 0.0, 270.0, false),
+            "a street name must not invert the turn")
+        assertEquals(ManeuverType.TURN_LEFT,
+            AppleStepInstruction.maneuverType("Turn left onto Right Street", 0.0, 90.0, false))
+        assertEquals(ManeuverType.STRAIGHT,
+            AppleStepInstruction.maneuverType("Continue to your destination", 0.0, 90.0, false))
+        assertEquals(ManeuverType.ARRIVE,
+            AppleStepInstruction.maneuverType("Arrive at your destination", 0.0, 90.0, false))
+        assertEquals(ManeuverType.ARRIVE,
+            AppleStepInstruction.maneuverType("Your destination is on the right", 0.0, 90.0, false))
+        assertEquals(ManeuverType.ARRIVE,
+            AppleStepInstruction.maneuverType("Dorazili jste do cíle", 0.0, 90.0, false))
+        assertEquals(ManeuverType.TURN_RIGHT,
+            AppleStepInstruction.maneuverType("Turn right at Destination Road", 0.0, 90.0, false))
     }
 
     @Test

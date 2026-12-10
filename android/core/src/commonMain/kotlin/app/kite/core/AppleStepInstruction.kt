@@ -12,6 +12,38 @@ object AppleStepInstruction {
         "první" to 1, "druhý" to 2, "třetí" to 3, "čtvrtý" to 4, "pátý" to 5,
         "šestý" to 6, "sedmý" to 7, "osmý" to 8,
     )
+    private val englishOrdinals = mapOf(
+        "first" to 1, "second" to 2, "third" to 3, "fourth" to 4,
+        "fifth" to 5, "sixth" to 6, "seventh" to 7, "eighth" to 8,
+    )
+
+    private val arrivalPrefixes = listOf(
+        "arrive", "arriving", "arrival", "you have arrived", "you have reached",
+        "destination is", "destination will be", "the destination is", "the destination will be",
+        "your destination is", "your destination will be",
+        "cíl je", "cíl bude", "cíl na", "jste v cíli", "jste na místě",
+        "dorazili", "dorazil", "přijeli jste", "prijeli jste",
+    )
+
+    /**
+     * The actionable part of a provider instruction, before the road/destination identifier.
+     * "Turn right onto Left Lane" must read as a right turn, not be overridden by the street name.
+     */
+    private fun actionClause(text: String): String {
+        val t = text.lowercase()
+        var cut = t.length
+        for (delimiter in listOf(
+            " onto ", " toward ", " towards ", " to ", " na ", " směrem ", " smerem ",
+            " k ", " do ", " via ", " přes ", " pres ",
+        )) {
+            val i = t.indexOf(delimiter)
+            if (i in 0 until cut) cut = i
+        }
+        return t.substring(0, cut).trim()
+    }
+
+    private fun firstIndex(text: String, words: List<String>): Int =
+        words.map { text.indexOf(it) }.filter { it >= 0 }.minOrNull() ?: -1
 
     fun maneuverType(
         instruction: String,
@@ -19,18 +51,29 @@ object AppleStepInstruction {
         outgoingBearing: Double?,
         geometryConfident: Boolean = true,
     ): ManeuverType {
-        val t = instruction.lowercase()
-        if (t.contains("arrive") || t.contains("destination") || t.contains("cíl")) return ManeuverType.ARRIVE
-        if (t.contains("roundabout") || t.contains("kruhov") || t.contains("kruž")) return ManeuverType.ROUNDABOUT
-        if (t.contains("u-turn") || t.contains("uturn") || t.contains("otočte")) return ManeuverType.UTURN
+        val full = instruction.lowercase().trim()
+        val action = actionClause(full)
+        // An arrival is the instruction's own action or a phrase that begins with the final
+        // destination wording. "Turn left toward your destination" is still a left turn.
+        if (arrivalPrefixes.any { full.startsWith(it) || action.startsWith(it) }) {
+            return ManeuverType.ARRIVE
+        }
+        if (action.contains("roundabout") || action.contains("kruhov") || action.contains("kruž")) {
+            return ManeuverType.ROUNDABOUT
+        }
+        if (action.contains("u-turn") || action.contains("uturn") || action.contains("otočte")) {
+            return ManeuverType.UTURN
+        }
 
-        val left = t.contains("left") || t.contains("vlevo") || t.contains("doleva")
-        val right = t.contains("right") || t.contains("vpravo") || t.contains("doprava")
-        val slight = t.contains("slight") || t.contains("mírně") || t.contains("mirne")
-        val sharp = t.contains("sharp") || t.contains("ostře") || t.contains("ostre")
-        val keep = t.contains("keep") || t.contains("držte") || t.contains("drzte")
-        val ramp = t.contains("ramp") || t.contains("sjezd")
-        val merge = t.contains("merge") || t.contains("připoj") || t.contains("pripoj")
+        val leftAt = firstIndex(action, listOf("left", "vlevo", "doleva"))
+        val rightAt = firstIndex(action, listOf("right", "vpravo", "doprava"))
+        val left = leftAt >= 0 && (rightAt < 0 || leftAt < rightAt)
+        val right = rightAt >= 0 && (leftAt < 0 || rightAt < leftAt)
+        val slight = action.contains("slight") || action.contains("mírně") || action.contains("mirne")
+        val sharp = action.contains("sharp") || action.contains("ostře") || action.contains("ostre")
+        val keep = action.contains("keep") || action.contains("držte") || action.contains("drzte")
+        val ramp = action.contains("ramp") || action.contains("sjezd")
+        val merge = action.contains("merge") || action.contains("připoj") || action.contains("pripoj")
 
         if (keep && left) return ManeuverType.KEEP_LEFT
         if (keep && right) return ManeuverType.KEEP_RIGHT
@@ -47,8 +90,9 @@ object AppleStepInstruction {
             sharp -> ManeuverType.SHARP_RIGHT
             else -> ManeuverType.TURN_RIGHT
         }
-        if (t.contains("straight") || t.contains("head ") ||
-            t.contains("rovně") || t.contains("rovne")
+        if (action.contains("straight") || action.contains("continue") ||
+            action.contains("proceed") || action.contains("head ") ||
+            action.contains("rovně") || action.contains("rovne")
         ) return ManeuverType.STRAIGHT
 
         // An unrecognized provider language is preserved verbatim. Geometry may supply the arrow
@@ -66,13 +110,16 @@ object AppleStepInstruction {
     }
 
     fun exitNumber(instruction: String): Int? {
-        val t = instruction.lowercase()
+        val t = actionClause(instruction)
         Regex("""(\d+)\s*(?:\.\s*)?(?:exit|výjezd|vyjezd)""", RegexOption.IGNORE_CASE).find(t)
             ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         Regex("""(\d+)(?:st|nd|rd|th)\s+exit""", RegexOption.IGNORE_CASE).find(t)
             ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         for ((word, value) in czechOrdinals) {
             if (t.contains("$word výjezd") || t.contains("$word vyjezd")) return value
+        }
+        for ((word, value) in englishOrdinals) {
+            if (t.contains("$word exit")) return value
         }
         return null
     }
