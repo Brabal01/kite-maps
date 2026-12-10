@@ -189,8 +189,8 @@ jobs:
           Branch: ${{ github.ref_name }}
           Runner: xcode-27 (${{ steps.xcode.outputs.xcode_version }})
           Checks executed:
-            - Kite core JVM unit tests (:core:jvmTest, 509 incl. Stages A–G field QA fixes): PASSED
-            - New core tests (geometry revisions, Valhalla lanes/roundabout/multi-leg): PASSED
+            - Kite core JVM unit tests (:core:jvmTest, full core suite): PASSED
+            - Route, lane, transit, alternatives and itinerary regressions: PASSED
             - iOS arm64 device-only Release XCFramework + Compose resources: PASSED
             - Single-slice XCFramework check (ios-arm64, no simulator variant): PASSED
             - XcodeGen + Release arm64 iphoneos build: PASSED

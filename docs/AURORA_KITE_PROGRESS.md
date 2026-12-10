@@ -1,9 +1,9 @@
-# Aurora Kite iOS — final working state (Stage I)
+# Aurora Kite iOS — final working state (Stages A–E)
 
 Branch: `feature/aurora-ios`
-Current code HEAD: **`76fe95b`** (`Checkpoint H.2 visible maneuver lane strip and compact 56dp NextLimitTile`)
-Remote baseline: **`997ab7c`**; this branch is **12 commits ahead** and un-pushed.
-Stage I updates these status documents and runs the final local checks; it does **not** commit or push.
+Current code HEAD: **`7ef210c`** (`Stage E final correction: neutral unknown roundabouts and localized upcoming steps`)
+Remote baseline: **`8141dfe`**; this branch is **10 commits ahead** and un-pushed.
+Stage F verifies this local tree only; it does **not** push, dispatch CI or claim a physical-device result.
 
 This file separates **implemented**, **verified locally or against a recorded provider probe**, **verified by Xcode CI (pending push)**, and **pending on a physical iPhone 14**. No device result is claimed without a device run.
 
@@ -11,28 +11,22 @@ This file separates **implemented**, **verified locally or against a recorded pr
 
 | Stage | Commit | Verified outcome |
 |---|---|---|
-| **A** | `7bb8683` | Auto departure dedupe, regional bus-terminal hubs and coach map discovery. |
-| **J1** | `e202f67` | Stable stopped follow, live panel anchor and MapKit projection calibration. |
-| **J2+F** | `bdc1b7f` | Atomic traveled-overlay swap, progress hold, 6.7 pt core route width, Hodolanská/17. listopadu audit. |
-| **J3+E** | `79ea97a` | Active-guidance-only signals/STOP/crossings, same-direction 17. listopadu light, evidence-based “Use lane”. |
-| **B** | `edfe010` | Tram rendering, off-main 9 m simplification (−88.1% bus points), zero-casing background transit; Apple fast path unchanged. |
-| **C** | `2d3e0bb` | Cached vehicle/stop SF Symbols, native `.publicTransport` POI filter, dotted planned walks. |
-| **B.3** | `13b9907` | Cross-city transit lines Olomouc → Brno → Vienna → Olomouc; LRU window cache and per-window backoff. |
-| **D** | `a417e2d` | One-tap collapsed driving alternatives and full bottom-cover measurement. |
-| **G** | `3e96342` | Collapsed trip-panel alignment (Photo 4) and semantic category POI markers. |
-| **H** | `866b384` | Oběhy 15 s tick / 25 s cell revalidation / 45 s position freshness; Waze polling speed-up **blocked** with a tested policy gate. |
-| **H.1** | `d1feabe` | Full-width route-traffic intervals, directed-flow matching (CZ + cross-border), native Apple basemap traffic fallback. |
-| **H.2** | `76fe95b` | Visible Valhalla lane strip (omitted `valid` tolerated, decoupled from advice) and compact 56 dp upcoming-limit tile while the 66 dp current sign stays unchanged. |
+| **A** | `0ba8cd7` | Transit lines on Apple, independent vehicle modes and stop coverage. |
+| **B** | `fad1630`, `d16e041` | Apple automatic driving routes, measured Brno flow and per-observation expiry. |
+| **C** | `292fa0c` | Mapped Apple lane enrichment and signal fast path. |
+| **C.1** | `959de7a`, `e5536fd` | Ordered Apple steps, localized guidance and redacted diagnostics. |
+| **D** | `a0f7c8e`, `3ce3cf4` | Alternatives preview/confirm, editable itinerary and current-fix adoption guards. |
+| **E** | `30c756b`, `7ef210c` | Expandable upcoming steps, Reduce Motion, localized strings and collapsed-card alignment. |
 
-All twelve commits are local on `feature/aurora-ios`. Stage I documentation is uncommitted pending Neon’s audit.
+All ten code commits are local on `feature/aurora-ios`. A separate Stage F metadata commit records the truthful workflow labels and this status document.
 
 ## Verified locally on this Windows host
 
 | Check | Result |
 |---|---|
-| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **54 suites, 599 tests, 0 failures** |
-| `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64` | **BUILD SUCCESSFUL** |
-| `swiftc -parse App/Sources/AppleMapHost.swift App/Sources/AppleDirectionsHost.swift App/Sources/KiteApp.swift` | **exit 0** (syntax only) |
+| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` | **59 suites, 639 tests, 0 failures, 0 errors, 0 skipped** |
+| `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64 :shared:compileKotlinIosArm64` | **BUILD SUCCESSFUL** |
+| `swiftc -parse` on all five `App/Sources/*.swift` files | **exit 0** (syntax only) |
 | `bash -n .github/ios/shared-app.sh` | **OK** |
 | `.github/workflows/fast-ipa.yml` YAML parse | **OK** |
 | `git diff --check` | **clean** (only Git LF/CRLF notices) |
@@ -48,14 +42,14 @@ All twelve commits are local on `feature/aurora-ios`. Stage I documentation is u
 
 ## Verified by Xcode CI — PENDING PUSH
 
-No CI run has happened for the final SHA. The one expected workflow is `.github/workflows/fast-ipa.yml`:
+No CI run has happened for `7ef210c` or the Stage F metadata commit. The one expected workflow is `.github/workflows/fast-ipa.yml`:
 
 - runner **`macos-26-intel`**, **`timeout-minutes: 360`**;
 - `.github/ios/shared-app.sh device` links only `:shared:linkReleaseFrameworkIosArm64` into a single-slice **`ios-arm64`** Release `KiteShared.xcframework`;
 - core JVM tests, unsigned generic iOS arm64 Release, widget `.appex` embedding, ad-hoc deep strict signing, IPA integrity checks and upload of **`Aurora-Kite-iOS-Fast`**;
 - no Android workflow, simulator build, Full Verification or merge.
 
-The generated `DEVICE-TEST-BUILD.txt` still carries an older “509 incl. Stages A–G” label from the previous cycle. The workflow was left untouched in Stage I as instructed; the actual local suite is now 599 tests.
+The generated `DEVICE-TEST-BUILD.txt` no longer hardcodes an old test count or stage label. It records the run's actual SHA, branch, Xcode version, version/build number, checks and the physical-device PENDING state. The authoritative local suite for this checkpoint is 639 tests.
 
 ## Pending physical iPhone 14 checklist
 
@@ -73,6 +67,9 @@ The generated `DEVICE-TEST-BUILD.txt` still carries an older “509 incl. Stages
 12. **Waze blocked status:** confirm no partner feed is configured and no polling interval was shortened; map/cruise/guidance report contexts remain on their existing safe windows.
 13. Apple Maps **and** MapLibre, light/dark, standard/satellite where supported, large Dynamic Type, safe areas, VoiceOver and iPad/landscape if supported.
 14. Capture actual render-frame/dropped-frame and request counts for the dense transit, Search/Browse, route and guidance surfaces.
+15. **D alternatives:** open from a moving car, verify the remaining blue line plus gray alternatives and signed minutes; preview then confirm; move onto another branch before confirming and confirm the stale answer is rejected; check Back, failure and no-candidate states.
+16. **D itinerary:** add two intermediate stops, verify named numbered pins and fit; move/remove in the draft, apply and cancel; simulate a slow answer after movement; verify the accepted route, voice and final destination are unchanged until success.
+17. **E upcoming steps:** tap the primary banner to expand/collapse, scroll the list, pass a maneuver and reroute; check lanes/alerts stay legible, EN/CZ strings, VoiceOver and Reduce Motion; verify an unknown roundabout exit shows a neutral icon. Check the collapsed trip card icon optical centre against time/distance and ETA at iPhone 14 width, safe areas, light/dark and large Dynamic Type.
 
 ## Historical context
 

@@ -1,8 +1,8 @@
 # Aurora Kite iOS — navigation and transit report
 
 Branch: `feature/aurora-ios`
-Current code HEAD: **`76fe95b`** (`Checkpoint H.2 visible maneuver lane strip and compact 56dp NextLimitTile`)
-Remote baseline: **`997ab7c`**; **12 commits ahead**, un-pushed. Stage I updates these status documents and runs final local checks; it does not commit or push.
+Current code HEAD: **`7ef210c`** (`Stage E final correction: neutral unknown roundabouts and localized upcoming steps`)
+Remote baseline: **`8141dfe`**; **10 commits ahead**, un-pushed. Stage F verifies the local tree; it does not push or dispatch CI.
 
 This report separates **implemented**, **verified locally or against recorded provider evidence**, **Xcode CI (pending push)**, and **pending physical iPhone 14**. It does not claim a device result that was not run.
 
@@ -10,18 +10,12 @@ This report separates **implemented**, **verified locally or against recorded pr
 
 | Stage | Commit | Navigation / transit outcome |
 |---|---|---|
-| **A** | `7bb8683` | Auto departure dedupe, regional bus-terminal hubs and coach map discovery. |
-| **J1** | `e202f67` | Stable stopped follow, live panel anchor and MapKit projection calibration. |
-| **J2+F** | `bdc1b7f` | Atomic traveled-overlay swap, progress hold, 6.7 pt navigation core, Hodolanská/17. listopadu audit. |
-| **J3+E** | `79ea97a` | Active-guidance-only signals/STOP/crossings, same-direction 17. listopadu light, evidence-based “Use lane”. |
-| **B** | `edfe010` | Tram rendering, off-main 9 m simplification (−88.1% bus points), background transit without casing; Apple fast path untouched. |
-| **C** | `2d3e0bb` | Cached live-vehicle/stop SF Symbols, native `.publicTransport` POI filter, dotted planned walks. |
-| **B.3** | `13b9907` | Olomouc → Brno → Vienna → Olomouc cross-city line loading, LRU window cache, per-window backoff. |
-| **D** | `a417e2d` | One-tap collapsed driving alternatives and full bottom-cover measurement. |
-| **G** | `3e96342` | Photo 4 collapsed trip-panel alignment and semantic category POI markers. |
-| **H** | `866b384` | Oběhy 15 s tick / 25 s revalidation / 45 s provider freshness; Waze polling blocked with a tested scheduler policy. |
-| **H.1** | `d1feabe` | Full-width route-traffic intervals, directed-flow matcher (Czech + cross-border), native Apple traffic fallback. |
-| **H.2** | `76fe95b` | Valhalla lane strip (omitted `valid`, decoupled from advice) and compact 56 dp upcoming speed tile. |
+| **A** | `0ba8cd7` | Transit lines on Apple, independent vehicle modes and stop coverage. |
+| **B** | `fad1630`, `d16e041` | Apple automatic driving routes, measured Brno flow and per-observation expiry. |
+| **C** | `292fa0c` | Mapped Apple lane enrichment and signal fast path. |
+| **C.1** | `959de7a`, `e5536fd` | Ordered Apple steps, localized guidance and release-safe diagnostics. |
+| **D** | `a0f7c8e`, `3ce3cf4` | Alternatives preview/confirm, editable itinerary, numbered pins and current-fix adoption guards. |
+| **E** | `30c756b`, `7ef210c` | Expandable upcoming steps, EN/CZ strings, Reduce Motion and icon/time/ETA alignment. |
 
 ## Navigation behaviour
 
@@ -88,14 +82,14 @@ This report separates **implemented**, **verified locally or against recorded pr
 
 **Verified locally (Windows host):**
 
-- 54 suites / 599 core JVM tests, 0 failures.
-- `:shared:compileKotlinIosSimulatorArm64` BUILD SUCCESSFUL.
-- `swiftc -parse` exit 0 (syntax only).
+- 59 suites / 639 core JVM tests, 0 failures, 0 errors, 0 skipped.
+- `:shared:compileKotlinIosSimulatorArm64` and `:shared:compileKotlinIosArm64` BUILD SUCCESSFUL.
+- `swiftc -parse` on all five `App/Sources/*.swift` files exit 0 (syntax only).
 - `bash -n .github/ios/shared-app.sh`, YAML parse of `fast-ipa.yml`, `git diff --check` clean (LF/CRLF notices only).
 - Device-only Gradle/framework command inspection: single `ios-arm64` Release slice.
 - Recorded Oběhy/Valhalla/Waze provider probes above.
 
-**Verified by Xcode CI:** pending the single final push. No CI artifact or Xcode Release run exists yet for `76fe95b`.
+**Verified by Xcode CI:** pending the single final push. No CI artifact or Xcode Release run exists yet for `7ef210c` or the Stage F metadata commit.
 
 **Pending physical iPhone 14:**
 
@@ -112,6 +106,9 @@ This report separates **implemented**, **verified locally or against recorded pr
 - Oběhy ~30 s real refresh over three or more timestamps; stale positions never live.
 - Waze blocked status: no partner feed configured, no shortened polling.
 - Apple/MapLibre, standard/satellite, dark/light, Dynamic Type, safe areas, VoiceOver, iPad/landscape where supported.
+- **D alternatives:** moving planning overview, current blue plus gray alternatives, signed minutes, preview/confirm, stale branch guard, Back/failure/no candidates.
+- **D itinerary:** two stops, numbered pins, draft reorder/remove, apply/cancel/failure, retained destination and voice.
+- **E upcoming steps:** expand/collapse, scroll, pass/reroute refresh, lanes/alerts, EN/CZ, VoiceOver, Reduce Motion, neutral unknown roundabout icon, collapsed icon/time/ETA optical alignment at iPhone 14 width and large text.
 - Physical frame-time/dropped-frame and request-count capture.
 
 ## Fast IPA workflow
@@ -123,6 +120,6 @@ This report separates **implemented**, **verified locally or against recorded pr
 - a `plistlib` check asserts one `ios-arm64` device slice, no simulator variant, and the framework binary;
 - core JVM tests, XcodeGen, unsigned iOS arm64 Release, widget `.appex` check, ad-hoc deep strict signing, IPA integrity, `DEVICE-TEST-BUILD.txt` and `Aurora-Kite-iOS-Fast` upload remain.
 
-The generated `DEVICE-TEST-BUILD.txt` still says “509 incl. Stages A–G” from the previous cycle. The workflow was not modified in Stage I; the authoritative local suite is 599 tests.
+The generated `DEVICE-TEST-BUILD.txt` no longer hardcodes a stale test count or stage label; it reports the run's actual SHA, branch, Xcode version, version/build number, executed checks and the PENDING physical-device state. The authoritative local suite here is 639 tests.
 
 Push `feature/aurora-ios` once for the exact final SHA. No Android workflow, Full Verification or merge is requested.
