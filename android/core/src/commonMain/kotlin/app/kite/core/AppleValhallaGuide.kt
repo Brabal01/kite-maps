@@ -60,10 +60,12 @@ object AppleValhallaGuide {
 
     /** A candidate maneuver must sit this close to the Apple line. */
     const val MAX_MANEUVER_OFFSET = 25.0
-    /** Corridor agreement, sampled every 50 m with the first/last 100 m aside. */
+    /** Corridor agreement over ordered samples (see [corridorCheck]). */
     const val MAX_MEDIAN_OFFSET = 12.0
     const val MAX_SAMPLE_OFFSET = 60.0
     const val MIN_FRACTION_WITHIN_30M = 0.99
+    /** Travel-bearing agreement away from bends; bends are judged by progress/offset. */
+    const val MAX_TANGENT_DIFF = 50.0
     /** Endpoints and via points may snap to different nearby roads; beyond this they diverge. */
     const val MAX_ENDPOINT_OFFSET = 150.0
     const val MAX_LENGTH_DIFF_FRACTION = 0.08
@@ -127,8 +129,14 @@ object AppleValhallaGuide {
         ) {
             return reject(AppleGuideRejection.CORRIDOR_OFFSET)
         }
-        corridorCheck(candLine, candCum, line, cum)?.let { return reject(it) }
-        corridorCheck(line, cum, candLine, candCum)?.let { return reject(it) }
+        corridorCheck(
+            candLine, candCum, line, cum,
+            branchAlong = candidate.maneuvers.map { it.alongMeters },
+        )?.let { return reject(it) }
+        corridorCheck(
+            line, cum, candLine, candCum,
+            branchAlong = apple.maneuvers.map { it.alongMeters },
+        )?.let { return reject(it) }
 
         // Same legs, same order: every user via sits on both lines, in strictly
         // increasing order, at (within tolerance) the same fraction of the trip.
@@ -189,16 +197,21 @@ object AppleValhallaGuide {
             val bearingLimit = if (roundabout) MAX_ROUNDABOUT_BEARING_DIFF else MAX_BEARING_DIFF
             val appleBefore = bearingAt(line, cum, p.along, before = true)
             val candBefore = bearingAt(candLine, candCum, m.alongMeters, before = true)
-            if (appleBefore != null && candBefore != null &&
-                Geo.diff(appleBefore, candBefore) > bearingLimit
-            ) {
+            // (B-correction) Actionable guidance needs both bearings on both routes:
+            // a maneuver whose local approach/departure evidence is unavailable or
+            // degenerate is unverifiable here and fails closed to Apple steps.
+            if (appleBefore == null || candBefore == null) {
+                return reject(AppleGuideRejection.MANEUVER_UNMATCHED)
+            }
+            if (Geo.diff(appleBefore, candBefore) > bearingLimit) {
                 return reject(AppleGuideRejection.MANEUVER_BRANCH)
             }
             val appleAfter = bearingAt(line, cum, p.along, before = false)
             val candAfter = bearingAt(candLine, candCum, m.alongMeters, before = false)
-            if (appleAfter != null && candAfter != null &&
-                Geo.diff(appleAfter, candAfter) > bearingLimit
-            ) {
+            if (appleAfter == null || candAfter == null) {
+                return reject(AppleGuideRejection.MANEUVER_UNMATCHED)
+            }
+            if (Geo.diff(appleAfter, candAfter) > bearingLimit) {
                 return reject(AppleGuideRejection.MANEUVER_BRANCH)
             }
             // Same side of the road: a left instruction on right-bending Apple geometry
@@ -297,22 +310,66 @@ object AppleValhallaGuide {
         mapped.firstOrNull { it.first === target }?.second
 
     /**
-     * Bidirectional corridor sample: every 50 m of [route] must stay on [line] — median
-     * offset small, (almost) every sample within 30 m, nothing beyond [MAX_SAMPLE_OFFSET].
-     * The first/last 100 m are aside (routers snap origins/destinations differently).
+     * Bidirectional ordered corridor sampling (B-correction). Samples run from just after
+     * the endpoint snap zone through just before the destination — short routes included —
+     * at the route's vertices and maneuver branch points plus a bounded uniform stride.
+     * Each sample must satisfy three things, not unsigned distance alone: proximity
+     * (median/max/fraction stats as before), **ordered progress** (projected along-route
+     * position never runs backwards beyond projection jitter, so a reversed traversal of
+     * a shared segment or a loop rejoining out of order fails), and **tangent agreement**
+     * where both lines are locally straight (a nearby parallel carriageway travelled in
+     * the opposite direction, or an off-route departure leaving at an angle, fails even
+     * while its distance stats still look plausible). Near bends the tangent test stands
+     * down and progress/proximity carry the verdict. No length is exempt.
      */
     private fun corridorCheck(
         route: List<LatLng>, routeCum: DoubleArray, line: List<LatLng>, lineCum: DoubleArray,
+        branchAlong: List<Double> = emptyList(),
     ): AppleGuideRejection? {
         val total = routeCum.last()
-        if (total < 200.0) return null
-        val offsets = mutableListOf<Double>()
-        var at = 100.0
-        while (at < total - 100.0) {
-            offsets += Geo.project(Geo.point(route, at, routeCum), line, lineCum).offset
-            at += 50.0
+        if (total <= 0.0) return AppleGuideRejection.CORRIDOR_OFFSET
+        val edge = minOf(10.0, total * 0.1)
+        val step = maxOf(5.0, minOf(25.0, total / 240.0))
+        val raw = mutableListOf<Double>()
+        var at = edge
+        while (at <= total - edge) {
+            raw += at
+            at += step
         }
-        if (offsets.isEmpty()) return null
+        raw += total - edge
+        // Vertices (bounded stride) and maneuver branch points are sampled explicitly:
+        // a divergence that only exists between uniform samples still has to show here.
+        val stride = maxOf(1, routeCum.size / 900)
+        var vi = 0
+        while (vi < routeCum.size) {
+            val vertexAt = routeCum[vi]
+            if (vertexAt in edge..(total - edge)) raw += vertexAt
+            vi += stride
+        }
+        for (b in branchAlong) if (b in edge..(total - edge)) raw += b
+        val positions = mutableListOf<Double>()
+        for (v in raw.sorted()) {
+            if (positions.isEmpty() || v - positions.last() > 1.0) positions += v
+        }
+        if (positions.isEmpty()) return AppleGuideRejection.CORRIDOR_OFFSET
+
+        val backTol = maxOf(10.0, step * 0.75)
+        val offsets = mutableListOf<Double>()
+        var prevAlong = 0.0
+        for (sampleAt in positions) {
+            val p = Geo.project(Geo.point(route, sampleAt, routeCum), line, lineCum)
+            offsets += p.offset
+            if (p.along < prevAlong - backTol) return AppleGuideRejection.CORRIDOR_OFFSET
+            prevAlong = maxOf(prevAlong, p.along)
+            val routeBearing = localBearing(route, routeCum, sampleAt)
+            val lineBearing = localBearing(line, lineCum, p.along)
+            if (routeBearing != null && lineBearing != null &&
+                !bendNear(route, routeCum, sampleAt) && !bendNear(line, lineCum, p.along) &&
+                Geo.diff(routeBearing, lineBearing) > MAX_TANGENT_DIFF
+            ) {
+                return AppleGuideRejection.CORRIDOR_OFFSET
+            }
+        }
         val sorted = offsets.sorted()
         val median = sorted[sorted.size / 2]
         val within = offsets.count { it <= 30.0 }.toDouble() / offsets.size
@@ -321,6 +378,25 @@ object AppleValhallaGuide {
         ) {
             AppleGuideRejection.CORRIDOR_OFFSET
         } else null
+    }
+
+    /** Travel bearing in a ±15 m window around [along]; null when degenerate. */
+    private fun localBearing(line: List<LatLng>, cum: DoubleArray, along: Double): Double? {
+        val total = cum.last()
+        val a = maxOf(0.0, along - 15.0)
+        val b = minOf(total, along + 15.0)
+        if (b - a < 5.0) return null
+        val p = Geo.point(line, a, cum)
+        val q = Geo.point(line, b, cum)
+        if (p.distanceTo(q) < 3.0) return null
+        return Geo.bearing(p, q)
+    }
+
+    /** True when travel direction changes materially within ±50 m of [along]. */
+    private fun bendNear(line: List<LatLng>, cum: DoubleArray, along: Double): Boolean {
+        val before = bearingAt(line, cum, along, before = true) ?: return false
+        val after = bearingAt(line, cum, along, before = false) ?: return false
+        return Geo.diff(before, after) > 25.0
     }
 
     /** Bearing of travel just before/after [along]: a 50 m window, null when unusable. */

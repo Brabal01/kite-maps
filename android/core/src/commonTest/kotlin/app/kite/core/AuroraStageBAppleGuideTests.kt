@@ -288,6 +288,101 @@ class AuroraStageBAppleGuideTests {
         assertEquals(AppleGuideRejection.WAYPOINT_ORDER, reordered.reason)
     }
 
+    // --- B-correction regressions: ordered corridor sampling, no length exemptions. ---
+
+    @Test
+    fun shortDistinctPathsSharingEndpointsAreRejected() {
+        // 160 m total, same endpoints, opposite legs of the same corner: previously the
+        // <200 m corridor exemption accepted this with only DEPART/ARRIVE guidance.
+        val applePts = listOf(p(0, 0), p(90, 0), p(90, 70))
+        val candPts = listOf(p(0, 0), p(0, 70), p(90, 70))
+        val specs = listOf(
+            Spec(ManeuverType.DEPART, "Head out", 0),
+            Spec(ManeuverType.ARRIVE, "You have arrived", 2),
+        )
+        val verdict = AppleValhallaGuide.verify(
+            route("apple", specs, pts = applePts),
+            candidateRoute(specs = specs, pts = candPts),
+        )
+        assertFalse(verdict.accepted)
+        assertEquals(AppleGuideRejection.CORRIDOR_OFFSET, verdict.reason)
+    }
+
+    @Test
+    fun smoothAlignedShortRouteStillAccepted() {
+        val pts = listOf(p(0, 0), p(90, 0), p(90, 70))
+        val specs = listOf(
+            Spec(ManeuverType.DEPART, "Head out", 0),
+            Spec(ManeuverType.ARRIVE, "You have arrived", 2),
+        )
+        val verdict = AppleValhallaGuide.verify(
+            route("apple", specs, pts = pts),
+            candidateRoute(specs = specs, pts = pts),
+        )
+        assertTrue(verdict.accepted, "reason=${verdict.reason}")
+    }
+
+    @Test
+    fun divergentFirst80MetersRejectedDespiteMatchingRemainder() {
+        val applePts = listOf(p(0, 0), p(2000, 0), p(2000, 600))
+        val candPts = listOf(p(0, 0), p(0, 80), p(120, 80), p(120, 0), p(2000, 0), p(2000, 600))
+        val apple = route("apple", listOf(
+            Spec(ManeuverType.DEPART, "Head east", 0),
+            Spec(ManeuverType.TURN_LEFT, "Turn left", 1),
+            Spec(ManeuverType.ARRIVE, "You have arrived", 2),
+        ), pts = applePts)
+        val cand = candidateRoute(specs = listOf(
+            Spec(ManeuverType.DEPART, "Head north", 0),
+            Spec(ManeuverType.TURN_LEFT, "Turn left onto the highway", 4),
+            Spec(ManeuverType.ARRIVE, "You have arrived", 5),
+        ), pts = candPts)
+        val verdict = AppleValhallaGuide.verify(apple, cand)
+        assertFalse(verdict.accepted)
+        assertEquals(AppleGuideRejection.CORRIDOR_OFFSET, verdict.reason)
+    }
+
+    @Test
+    fun reversedLoopTraversalFailsOrderedProgress() {
+        // Candidate loops 30 m out, drives 30 m west against Apple's eastbound line,
+        // then rejoins: proximity stats alone would pass; ordered progress must not.
+        val applePts = listOf(p(0, 0), p(4000, 0), p(4000, 500))
+        val candPts = listOf(
+            p(0, 0), p(2000, 0), p(2000, 30), p(1970, 30), p(1970, 0), p(4000, 0), p(4000, 500),
+        )
+        val apple = route("apple", listOf(
+            Spec(ManeuverType.DEPART, "Head east", 0),
+            Spec(ManeuverType.TURN_LEFT, "Turn left", 1),
+            Spec(ManeuverType.ARRIVE, "You have arrived", 2),
+        ), pts = applePts)
+        val cand = candidateRoute(specs = listOf(
+            Spec(ManeuverType.DEPART, "Head east", 0),
+            Spec(ManeuverType.TURN_LEFT, "Turn left", 5),
+            Spec(ManeuverType.ARRIVE, "You have arrived", 6),
+        ), pts = candPts)
+        val verdict = AppleValhallaGuide.verify(apple, cand)
+        assertFalse(verdict.accepted)
+        assertEquals(AppleGuideRejection.CORRIDOR_OFFSET, verdict.reason)
+    }
+
+    @Test
+    fun weakBearingEvidenceForActionableManeuverFailsClosed() {
+        // A turn 3 m after departure has no usable approach window on either route:
+        // unverifiable local evidence must not install Valhalla words.
+        val pts = listOf(p(0, 0), p(3, 0), p(3, 600), p(603, 600))
+        val specs = listOf(
+            Spec(ManeuverType.DEPART, "Head east", 0),
+            Spec(ManeuverType.TURN_LEFT, "Turn left", 1),
+            Spec(ManeuverType.TURN_RIGHT, "Turn right", 2),
+            Spec(ManeuverType.ARRIVE, "You have arrived", 3),
+        )
+        val verdict = AppleValhallaGuide.verify(
+            route("apple", specs, pts = pts),
+            candidateRoute(specs = specs, pts = pts),
+        )
+        assertFalse(verdict.accepted)
+        assertEquals(AppleGuideRejection.MANEUVER_UNMATCHED, verdict.reason)
+    }
+
     @Test
     fun fallbackIsCompleteAppleStepsWithVisibleReason() {
         val apple = appleRoute()
@@ -300,6 +395,9 @@ class AuroraStageBAppleGuideTests {
         assertEquals(apple.maneuvers.map { it.instruction }, kept.maneuvers.map { it.instruction })
         assertEquals(AppleGuideRejection.CORRIDOR_OFFSET.name, kept.guidanceFallbackReason)
         assertNotEquals("valhalla", kept.guidanceSource)
+        // The visible fallback marker is a bare reason token: never raw locations.
+        val marker = kept.guidanceFallbackReason!!
+        assertTrue(marker.none { it == ',' || it == '.' || it.isDigit() }, marker)
     }
 
     private fun ll(lat: Double, lng: Double) = LatLng(lat, lng)

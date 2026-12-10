@@ -87,6 +87,28 @@ beyond the bound and never a mixed overlay.
 4. Native MKDirections validation on device (step polylines/anchors this verifier
    consumes) and real Valhalla candidate latency/timeout behaviour on cellular.
 
+## B-correction (Codex review of `c38799d`)
+
+The first corridor check exempted routes <200 m, skipped the first/last 100 m, and
+tested only unsigned distance — a short different branch, a reversed traversal, a
+nearby parallel carriageway, or an off-route departure with only DEPART/ARRIVE could
+pass. It is replaced by bounded **bidirectional ordered sampling**: uniform stride
+(≤25 m, ≥~10 samples even on short routes) from just after the endpoint snap zone
+through just before the destination, plus sampled vertices (bounded stride) and
+maneuver branch points. Every sample must satisfy proximity (same median/max/fraction
+stats), **ordered progress** (projected along-route position never runs backwards
+beyond jitter tolerance), and **tangent agreement** (≤50° where both lines are locally
+straight; near bends tangent stands down and progress/proximity carry). Actionable
+maneuvers now also require non-null approach **and** departure bearings on both
+routes — unavailable/degenerate local evidence fails closed as
+`MANEUVER_UNMATCHED`. Regressions added: shared-endpoint <200 m opposite paths
+rejected, smooth aligned <200 m control accepted, divergent first 80 m on a >200 m
+route rejected, reversed-loop ordered-progress rejection, weak-bearing turn
+rejected; the visible fallback marker is asserted to be a bare reason token with no
+raw locations. Full core suite after correction: **61 suites, 660 tests, 0 failures**;
+iOS Kotlin simulator+arm64 compile **BUILD SUCCESSFUL**. Still no push/IPA; physical
+device validation remains pending as above.
+
 ## Source limits
 
 No private MapKit APIs, no simulated production routing data, no trace uploads.
