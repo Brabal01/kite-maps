@@ -277,6 +277,23 @@ object Signals {
         else selection(route, viewport, bounds, zoom, center, traveledMeters, limit)
 
     /**
+     * Stage C planning visibility: only verified route-attached **traffic lights** (the
+     * exact-route prefetch evidence, already same-approach/topology checked upstream),
+     * through the same bounds/zoom/cap selection as guidance. No viewport objects, no
+     * traveled filtering, and no STOP/crossing kinds — those stay guidance-only.
+     */
+    fun planningLights(
+        route: List<RoadSignal>,
+        bounds: SignalBounds?,
+        zoom: Double,
+        center: LatLng? = null,
+        limit: Int = MAX_MARKERS,
+    ): SignalSelection = selection(
+        route.filter { it.kind == RoadSignalKind.TRAFFIC_SIGNALS },
+        emptyList(), bounds, zoom, center, traveledMeters = null, limit = limit,
+    )
+
+    /**
      * The puck and the next maneuver win over a mapped signal. Both renderers apply this same
      * filter, so a signal that would sit on the navigation point is hidden in both.
      */

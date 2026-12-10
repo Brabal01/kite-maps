@@ -62,6 +62,11 @@ class KiteMap(private val model: AppModel) {
     private var roadQuery: Job? = null
     private var lastResultsKey = ""
     private var lastRouteKey = ""
+    /** Stage C: same traveled-boundary hold+quantum as the Apple contract (was raw progress). */
+    private val routeProgressHold = RouteProgressHold(quantumMeters = 5.0)
+    private var routeHoldCacheId = ""
+    private var routeHoldCacheHash = 0L
+    private var routeHoldCacheTotal = 0.0
     private var trafficDimmed: Boolean? = null
     private var lastMineKey = ""
     private var lastPuckKey = ""
@@ -1132,16 +1137,26 @@ class KiteMap(private val model: AppModel) {
         val m = map
         val zoom = m?.cameraPosition?.zoom ?: 0.0
         val bounds = m?.visibleBounds?.let { SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest) }
-        val selection = Signals.guidance(
+        val nav = model.nav
+        val selection = if (nav != null) Signals.guidance(
             // A route editor opened over a running drive is still a planning surface: no overlay.
-            active = Signals.guidanceActive(model.nav?.signalsActive == true, model.directions != null),
-            route = model.nav?.routeSignals.orEmpty(),
+            active = Signals.guidanceActive(nav.signalsActive, model.directions != null),
+            route = nav.routeSignals,
             viewport = viewportSignals.all(),
             bounds = bounds,
             zoom = zoom,
             center = m?.cameraPosition?.target,
-            traveledMeters = model.nav?.let { it.progress?.alongMeters ?: 0.0 },
-        )
+            traveledMeters = nav.progress?.alongMeters ?: 0.0,
+        ) else if (model.directions != null) {
+            // Stage C planning: verified route-attached traffic lights only, same selection
+            // as Apple Maps (exact-route prefetch for the selected route; no viewport set).
+            Signals.planningLights(
+                route = model.directions?.route?.let { RouteSignalPrefetch.take(it.id) }.orEmpty(),
+                bounds = bounds,
+                zoom = zoom,
+                center = m?.cameraPosition?.target,
+            )
+        } else SignalSelection(emptyList(), 0, 0, 0, 0L)
         val lights = if (model.searchActive) emptyList() else Signals.forMode(
             Signals.withoutNavigationOverlap(
                 selection.signals, model.glide.displayedCoord, model.nav?.nextManeuver?.location,
@@ -2171,8 +2186,25 @@ class KiteMap(private val model: AppModel) {
         var from = 0.0
         val n = model.nav
         val d = model.directions
-        if (n != null) { main = n.route; from = n.progress?.alongMeters ?: 0.0 }
-        else if (d != null) { main = d.route; alts = d.current.filter { it.id != main?.id } }
+        if (n != null) {
+            main = n.route
+            // Same atomic seam as Apple Maps: held+quantized cut keyed by route id and
+            // geometry revision, so GPS jitter/stop-start creep cannot move the gray/active
+            // boundary or rebuild the route sources between quantum crossings.
+            val r0 = n.route
+            if (r0.id != routeHoldCacheId) {
+                routeHoldCacheId = r0.id
+                routeHoldCacheHash = Geo.revision(r0.polyline)
+                routeHoldCacheTotal = Geo.length(r0.polyline)
+            }
+            from = routeProgressHold.update(
+                "${r0.id}:$routeHoldCacheHash", n.progress?.alongMeters ?: 0.0, routeHoldCacheTotal,
+            )
+        } else {
+            routeProgressHold.reset()
+            routeHoldCacheId = ""
+            if (d != null) { main = d.route; alts = d.current.filter { it.id != main?.id } }
+        }
         val lineTrip = if (n == null) model.transitLine?.shownTrip else null
         val trip = if (n == null) d?.pickedTrip ?: lineTrip else null
         // Apple Map Data belongs on the Apple map. While MapLibre is visible, an Apple route is

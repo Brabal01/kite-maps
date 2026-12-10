@@ -638,7 +638,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         if overlayMembershipChanged { overlayOrderDirty = true }
         lastAppliedPolylineSignature = signature
         let orderKey = normalized.map { $0.id }.joined(separator: "|")
-        if !overlayOrderDirty && orderKey == lastVerifiedOverlayOrderKey { return }
+        // Stage C: replacements above insert directly above their desired predecessor, so
+        // when the id order is the last verified one the level order is already correct.
+        // Skipping the detach/reinsert pass on progress-only ticks removes the one path
+        // that could present a missing stroke between removeOverlay and insertOverlay.
+        if orderKey == lastVerifiedOverlayOrderKey {
+            overlayOrderDirty = false
+            return
+        }
         enforceOverlayOrder(normalized.compactMap { renderedPolylines[$0.id] })
         lastVerifiedOverlayOrderKey = orderKey
         overlayOrderDirty = false

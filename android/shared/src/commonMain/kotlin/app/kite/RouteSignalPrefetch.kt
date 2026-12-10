@@ -10,24 +10,34 @@ import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 
 /**
- * Exact-route signal evidence fetched while the route is being planned, never drawn there.
+ * Exact-route signal evidence fetched as soon as a route is selected in planning.
  *
- * Photo 3's preview must stay free of lights/STOP/crossings, but the same route's validated
- * objects can be ready before Start so active guidance does not open with an empty overlay while
- * the full road query waits for speed-limit matching. Only the newest route identity is kept; a
- * replacement invalidates it, and browse/search never warms this with viewport objects.
+ * Stage C: verified traffic lights from this evidence are shown in planning (both
+ * renderers, via `Signals.planningLights`); STOP signs and crossings stay
+ * guidance-only. The same generation-scoped evidence is shared into Start/reroute
+ * (`take`/`await` in Navigator), so guidance does not open empty while the full road
+ * query waits for speed-limit matching. Only the newest route identity is kept; a
+ * replacement invalidates it, and browse/search never warms this with viewport
+ * objects. [warm]'s `onReady` fires on the caller's scope when this route's evidence
+ * lands, so planning can repaint the lights without waiting for another pan.
  */
 object RouteSignalPrefetch {
     private var key: String? = null
     private var loaded = false
     private var ready: List<RoadSignal> = emptyList()
     private var job: Job? = null
+    private var readyCallback: (() -> Unit)? = null
 
-    fun warm(scope: CoroutineScope, route: Route) {
-        if (key == route.id && (loaded || job != null)) return
+    fun warm(scope: CoroutineScope, route: Route, onReady: () -> Unit = {}) {
+        if (key == route.id && (loaded || job != null)) {
+            // Keep the newest repaint request for the in-flight/landed evidence.
+            if (job != null) readyCallback = onReady
+            return
+        }
         key = route.id
         loaded = false
         ready = emptyList()
+        readyCallback = onReady
         job?.cancel()
         job = scope.launch {
             val found = try {
@@ -40,6 +50,7 @@ object RouteSignalPrefetch {
             if (key == route.id && found != null) {
                 ready = found
                 loaded = true
+                readyCallback?.invoke()
             }
             if (job === coroutineContext[Job]) job = null
         }
@@ -68,6 +79,7 @@ object RouteSignalPrefetch {
         key = null
         loaded = false
         ready = emptyList()
+        readyCallback = null
         job?.cancel()
         job = null
     }

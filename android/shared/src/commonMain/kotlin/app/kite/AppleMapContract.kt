@@ -140,8 +140,12 @@ private class RouteGeometry(val routeId: String, val count: Int, val cum: Double
 }
 
 private var geometryCache: RouteGeometry? = null
-/** One stable traveled boundary across progress noise; reset by route/geometry identity. */
-private val traveledProgressHold = RouteProgressHold()
+/**
+ * One stable traveled boundary across progress noise; reset by route/geometry identity.
+ * Stage C: the rendered cut is quantized (5 m, the same quantum MapLibre uses), so a
+ * progress-only tick never changes either slice's revision identity between crossings.
+ */
+private val traveledProgressHold = RouteProgressHold(quantumMeters = 5.0)
 private var lastFeedLog: String? = null
 private var lastRouteLog: String? = null
 private var lastSignalLog: String? = null
@@ -840,16 +844,25 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     val signalBounds = viewport?.let {
         SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
     }
-    val signalSelection = Signals.guidance(
+    val signalSelection = if (nav != null) Signals.guidance(
         // A route editor opened over a running drive is still a planning surface: no overlay.
-        active = Signals.guidanceActive(nav?.signalsActive == true, dir != null),
-        route = nav?.routeSignals.orEmpty(),
+        active = Signals.guidanceActive(nav.signalsActive, dir != null),
+        route = nav.routeSignals,
         viewport = model.kiteMap?.knownSignals().orEmpty(),
         bounds = signalBounds,
         zoom = cameraZoom,
         center = center,
-        traveledMeters = nav?.let { it.progress?.alongMeters ?: 0.0 },
-    )
+        traveledMeters = nav.progress?.alongMeters ?: 0.0,
+    ) else if (dir != null) {
+        // Stage C planning: only verified route-attached traffic lights from the exact-route
+        // prefetch for the selected route — no viewport objects, no STOP/crossings here.
+        Signals.planningLights(
+            route = dir.route?.let { RouteSignalPrefetch.take(it.id) }.orEmpty(),
+            bounds = signalBounds,
+            zoom = cameraZoom,
+            center = center,
+        )
+    } else SignalSelection(emptyList(), 0, 0, 0, 0L)
     val puck = model.glide.displayedCoord
     val nextTurn = nav?.nextManeuver?.location
     val occupied = pins.filter {
