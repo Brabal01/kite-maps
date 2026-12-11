@@ -110,13 +110,22 @@ object RouteSignalPrefetch {
         RoadCache.shared.along(route.polyline).signals
     }
 
-    fun warm(scope: CoroutineScope, route: Route, onReady: () -> Unit = {}) {
+    fun warm(scope: CoroutineScope, route: Route, onReady: (() -> Unit)? = null) {
         if (key == route.id && job != null) {
             // Keep the newest repaint request and let the running batches honour it.
-            readyCallback = onReady
+            // A caller that passes no callback must not clobber one already registered
+            // (Navigator's merge callback was being replaced by a default no-op while
+            // standing at Start, delaying every window publish to batch end).
+            if (onReady != null) readyCallback = onReady
             return
         }
-        if (key == route.id && loaded) return
+        if (key == route.id && loaded) {
+            // Evidence is already here: hand it to the (possibly new) consumer now
+            // instead of dropping the registration until the next progress tick.
+            onReady?.invoke()
+            return
+        }
+        if (key != route.id) readyCallback = null
         key = route.id
         loaded = false
         ready = emptyList()
@@ -125,7 +134,7 @@ object RouteSignalPrefetch {
         retryAfterMeters = 0.0
         totalMeters = if (route.polyline.size >= 2) Geo.length(route.polyline) else 0.0
         status = Status.LOADING
-        readyCallback = onReady
+        if (onReady != null) readyCallback = onReady
         job?.cancel()
         job = scope.launch {
             try {
@@ -161,7 +170,7 @@ object RouteSignalPrefetch {
      * when already covered, exhausted, or in failure backoff it asks nothing.
      * A mismatched route id starts that route's generation instead.
      */
-    fun extend(scope: CoroutineScope, route: Route, nearMeters: Double, onReady: () -> Unit = {}) {
+    fun extend(scope: CoroutineScope, route: Route, nearMeters: Double, onReady: (() -> Unit)? = null) {
         val target = nearMeters + LOOKAHEAD_METERS
         if (key != route.id) {
             warm(scope, route, onReady)
@@ -169,13 +178,21 @@ object RouteSignalPrefetch {
             return
         }
         if (job != null) {
-            readyCallback = onReady
+            if (onReady != null) readyCallback = onReady
             pendingHorizon = maxOf(pendingHorizon, target)
             return
         }
-        if (totalMeters > 0.0 && coveredUntil >= totalMeters - 1.0) return
-        if (target <= coveredUntil || nearMeters < retryAfterMeters) return
-        readyCallback = onReady
+        if (totalMeters > 0.0 && coveredUntil >= totalMeters - 1.0) {
+            // Already exhausted: hand the current evidence to this consumer now
+            // instead of dropping its registration until progress moves again.
+            onReady?.invoke()
+            return
+        }
+        if (target <= coveredUntil || nearMeters < retryAfterMeters) {
+            onReady?.invoke()
+            return
+        }
+        if (onReady != null) readyCallback = onReady
         job = scope.launch {
             try {
                 runBatches(route, target)

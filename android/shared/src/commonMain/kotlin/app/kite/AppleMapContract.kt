@@ -845,8 +845,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
     }
     val signalSelection = if (nav != null) Signals.guidance(
-        // A route editor opened over a running drive is still a planning surface: no overlay.
-        active = Signals.guidanceActive(nav.signalsActive, dir != null),
+        // The in-drive itinerary editor open over a running drive is still a planning
+        // surface: no overlay. Retained planning state (dir) must not gate guidance:
+        // Start never clears it, so dir != null was permanently hiding every signal.
+        active = Signals.guidanceActive(nav.signalsActive, nav.itinerary != null),
         route = nav.routeSignals,
         viewport = model.kiteMap?.knownSignals().orEmpty(),
         bounds = signalBounds,

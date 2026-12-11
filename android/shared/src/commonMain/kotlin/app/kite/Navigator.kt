@@ -863,7 +863,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             // the near horizon — a 1000 km route never queues hundreds of windows at Start.
             var signals = prefetched ?: RouteSignalPrefetch.await(id)
             if (signals == null && route.id == id) {
-                RouteSignalPrefetch.warm(scope, route)
+                // Explicit merge callback: per-window publishes must reach guidance
+                // while standing at Start, not only at batch end.
+                RouteSignalPrefetch.warm(scope, route) {
+                    RouteSignalPrefetch.peek(route.id)?.let { mergeSignals(it) }
+                }
                 signals = RouteSignalPrefetch.await(id)
             }
             if (signals == null || route.id != id) return@launch
@@ -906,7 +910,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         scope.launch {
             var found = prefetched ?: RouteSignalPrefetch.await(id)
             if (found == null && route.id == id) {
-                RouteSignalPrefetch.warm(scope, route)
+                RouteSignalPrefetch.warm(scope, route) {
+                    RouteSignalPrefetch.peek(route.id)?.let { mergeSignals(crossings(it)) }
+                }
                 found = RouteSignalPrefetch.await(id)
             }
             if (found == null || route.id != id) return@launch

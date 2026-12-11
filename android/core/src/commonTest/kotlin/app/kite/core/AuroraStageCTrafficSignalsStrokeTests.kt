@@ -138,7 +138,7 @@ class AuroraStageCTrafficSignalsStrokeTests {
         // guidance floor; below the planning floor nothing shows.
         assertEquals(2, Signals.planningLights(route, bounds, zoom = 11.0).signals.size)
         assertEquals(2, Signals.planningLights(route, bounds, zoom = 12.0).signals.size)
-        assertTrue(Signals.planningLights(route, bounds, zoom = 10.9).signals.isEmpty())
+        assertTrue(Signals.planningLights(route, bounds, zoom = 9.9).signals.isEmpty())
         // Route order, not kind/distance order, in planning.
         assertEquals(listOf(300.0, 900.0), Signals.planningLights(route, bounds, zoom = 12.0).signals.map { it.alongMeters })
         // Guidance selection downstream still drops passed objects by kilometrage.

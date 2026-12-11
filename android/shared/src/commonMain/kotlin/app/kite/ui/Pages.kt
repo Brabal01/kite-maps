@@ -1250,6 +1250,7 @@ fun LayersSheet(
     val dark = LocalDark.current
     val lang = SettingsText.language
     var transitExpanded by rememberSaveable { mutableStateOf(s.transitLines || s.transitVehicles) }
+    var diagCopied by remember { mutableStateOf(false) }
     val selectedModes = s.transitFilterModes
     val vehicleModes = s.transitVehicleModes
     val liveStatus = when {
@@ -1500,6 +1501,33 @@ fun LayersSheet(
             }
             Text("Map data © OpenStreetMap contributors · Transit data © Transitous / Oběhy",
                 fontSize = KType.caption2, color = secondaryText)
+            // Stage B: the same redacted copy as Settings › Diagnostics, reachable over
+            // live guidance (the Settings tabs are suppressed while navigating). It
+            // recomputes the renderers' actual gated selection for the current camera.
+            Text(SettingsText.pick("Diagnostika mapy", "Map diagnostics", lang),
+                fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Vela.chip(dark))
+                    .tap {
+                        Phone.copy(buildMapDiagnosticsReport(model))
+                        diagCopied = true
+                    }
+                    .semantics { contentDescription = SettingsText.pick("Kopírovat souhrn mapy", "Copy map summary", lang) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                FeatureIconBox(FeatureRole.DIAGNOSTICS)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(SettingsText.pick("Kopírovat souhrn mapy", "Copy map summary", lang),
+                        fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                    Text(
+                        if (diagCopied) SettingsText.pick("Zkopírováno — jen počty a stavy, bez souřadnic.", "Copied — counts and states only, no coordinates.")
+                        else SettingsText.pick("Pro hlášení chyby: trasa, šipka a signály bez souřadnic.", "For a bug report: route, arrow and signals, no coordinates."),
+                        fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
         }
     }

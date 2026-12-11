@@ -64,11 +64,13 @@ class SignalTests {
 
     @Test
     fun aRouteEditorOrPreviewWinsOverARunningRouteGate() {
-        assertTrue(Signals.guidanceActive(navigatorActive = true, routeEditor = false))
-        assertTrue(!Signals.guidanceActive(navigatorActive = false, routeEditor = false))
-        assertTrue(!Signals.guidanceActive(navigatorActive = false, routeEditor = true))
-        assertTrue(!Signals.guidanceActive(navigatorActive = true, routeEditor = true),
-            "Photo 3 planning over a live drive still shows no signal overlay")
+        // The gate's second input is the in-drive itinerary editor actually open —
+        // not AppModel.directions, which Start deliberately retains for the drive.
+        assertTrue(Signals.guidanceActive(navigatorActive = true, itineraryOpen = false))
+        assertTrue(!Signals.guidanceActive(navigatorActive = false, itineraryOpen = false))
+        assertTrue(!Signals.guidanceActive(navigatorActive = false, itineraryOpen = true))
+        assertTrue(!Signals.guidanceActive(navigatorActive = true, itineraryOpen = true),
+            "the itinerary editor open over a live drive still shows no signal overlay")
     }
 
     @Test

@@ -109,8 +109,17 @@ data class SignalDiff(
  * for the same route, viewport and zoom.
  */
 object Signals {
-    /** Guidance symbols appear from this zoom in both renderers. */
+    /** Viewport/browse symbols appear from this zoom (legacy selection path). */
     const val MIN_ZOOM = 14.0
+
+    /**
+     * Active-guidance floor. Follow framing legitimately widens past zoom 14 on long
+     * fast straights (FAR band up to 1800 m across, ×1.4 with the Wider zoom setting
+     * ≈ zoom 12.9 at Czech latitudes): route-attached signals ahead must not vanish
+     * there. Guidance density stays bounded by the lookahead window, the viewport
+     * filter and [guidanceLimitForZoom], so the lower floor adds no clutter.
+     */
+    const val GUIDANCE_MIN_ZOOM = 12.5
     const val MAX_MARKERS = 120
     const val ROUTE_JUNCTION_METERS = 60.0
     const val ROUTE_OFFSET_METERS = 16.0
@@ -162,6 +171,15 @@ object Signals {
      */
     fun limitForZoom(zoom: Double): Int = when {
         zoom < MIN_ZOOM -> 0
+        zoom < 14.5 -> 60
+        zoom < 15.5 -> 90
+        else -> MAX_MARKERS
+    }
+
+    /** Guidance density by zoom, including the wide follow framings below [MIN_ZOOM]. */
+    fun guidanceLimitForZoom(zoom: Double): Int = when {
+        zoom < GUIDANCE_MIN_ZOOM -> 0
+        zoom < 13.5 -> 30
         zoom < 14.5 -> 60
         zoom < 15.5 -> 90
         else -> MAX_MARKERS
@@ -233,13 +251,18 @@ object Signals {
             for (s in viewport) if (!merged.containsKey(s.id)) merged[s.id] = s
         }
         val total = merged.size
-        if (zoom < MIN_ZOOM) return SignalSelection(emptyList(), total, 0, 0, 0L)
+        // Active guidance (traveledMeters set) follows the camera's own wide framings;
+        // the legacy viewport path keeps the stricter MIN_ZOOM floor.
+        val guidance = traveledMeters != null
+        if (zoom < if (guidance) GUIDANCE_MIN_ZOOM else MIN_ZOOM) {
+            return SignalSelection(emptyList(), total, 0, 0, 0L)
+        }
         val inView = if (bounds == null) merged.values.toList()
         else merged.values.filter { bounds.contains(it.location) }
         val sorted = inView.sortedWith(
             compareBy<RoadSignal>({ it.kind.priority }, { s -> center?.let { it.distanceTo(s.location) } ?: 0.0 }, { it.id }),
         )
-        val cap = min(limit, limitForZoom(zoom))
+        val cap = min(limit, if (guidance) guidanceLimitForZoom(zoom) else limitForZoom(zoom))
         val shown = if (cap <= 0) emptyList() else sorted.take(cap)
         return SignalSelection(shown, total, inView.size, inView.size - shown.size, revision(shown))
     }
@@ -259,9 +282,16 @@ object Signals {
      * warm their own signal layer from viewport objects; only a running Navigator route may show
      * route-validated objects.
      */
-    /** One shared gate for both renderers: a route editor/preview always wins over a live route. */
-    fun guidanceActive(navigatorActive: Boolean, routeEditor: Boolean): Boolean =
-        navigatorActive && !routeEditor
+    /**
+     * One shared gate for both renderers. [itineraryOpen] is the in-drive route/itinerary
+     * editor actually open over the running Navigator — NOT the retained planning state:
+     * `AppModel.directions` stays alive for the whole drive (Start does not clear it), so
+     * gating on it hid every signal on every real drive. The planner/warm layer is owned
+     * separately (`guidance()` is only called with a live Navigator; planning uses
+     * [planningLights] instead).
+     */
+    fun guidanceActive(navigatorActive: Boolean, itineraryOpen: Boolean): Boolean =
+        navigatorActive && !itineraryOpen
 
     fun guidance(
         active: Boolean,
@@ -276,11 +306,17 @@ object Signals {
         if (!active) SignalSelection(emptyList(), 0, 0, 0, 0L)
         else selection(route, viewport, bounds, zoom, center, traveledMeters, limit)
 
-    /** Planning route-overview zoom floor: lights stay readable on a whole-route fit. */
-    const val PLANNING_MIN_ZOOM = 11.0
+    /**
+     * Planning route-overview zoom floor: lights stay readable on a whole-route fit.
+     * A route ≳9 km fits below zoom 11 in portrait with panel insets, so the floor
+     * sits at the route-line scale's own minimum (10) with a tighter cap there;
+     * lights are already route-ordered and viewport-filtered before the cap.
+     */
+    const val PLANNING_MIN_ZOOM = 10.0
 
     fun planningLimitForZoom(zoom: Double): Int = when {
         zoom < PLANNING_MIN_ZOOM -> 0
+        zoom < 11.0 -> 16
         zoom < 13.0 -> 24
         zoom < 14.0 -> 40
         else -> limitForZoom(zoom)
@@ -290,7 +326,7 @@ object Signals {
      * Stage C planning visibility: only verified route-attached **traffic lights** (the
      * exact-route prefetch evidence, already same-approach/topology checked upstream).
      * No viewport objects, no traveled filtering, and no STOP/crossing kinds — those stay
-     * guidance-only. Unlike guidance (floor [MIN_ZOOM], where follow cameras live),
+     * guidance-only. Unlike guidance (floor [GUIDANCE_MIN_ZOOM], where follow cameras live),
      * planning uses route-overview zoom too: a whole-route fit is often below 14, so the
      * lights a driver is choosing around must already read there, in route order.
      */

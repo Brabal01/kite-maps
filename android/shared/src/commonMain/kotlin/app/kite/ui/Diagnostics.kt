@@ -103,6 +103,101 @@ fun DiagnosticsSettings(model: AppModel) {
         }
     }    // Moved here from Road alerts: whether Waze is answering, for bug reports.
     if (AppSettings.wazeOn) WazeConnectionGroup()
+    MapDiagnosticsGroup(model)
+}
+
+/**
+ * Stage B: one-tap redacted map report for bug reports. Counts and states only —
+ * no coordinates, street or place names, destinations or credentials, and nothing
+ * is sent anywhere until the user pastes it into a report themselves. The signal
+ * counts are recomputed with the same selection calls both renderers use, so
+ * "shown" is the renderer's actual input for the current camera.
+ */
+@Composable
+private fun MapDiagnosticsGroup(model: AppModel) {
+    val lang = SettingsText.language
+    var copied by remember { mutableStateOf(false) }
+    SettingsGroup(
+        header = SettingsText.pick("Diagnostika mapy", "Map diagnostics", lang),
+        footer = SettingsText.pick(
+            "Zkopíruje krátký souhrn o aktuální trase, šipce a signálech pro hlášení chyby. Souřadnice, názvy ulic ani cíle se do něj nedostanou a nikam se sám neodesílá.",
+            "Copies a short summary of the current route, arrow and signals for a bug report. No coordinates, street names or destinations are included, and nothing is sent anywhere by itself.",
+            lang,
+        ),
+    ) {
+        SettingsActionRow(
+            title = SettingsText.pick("Kopírovat souhrn mapy", "Copy map summary", lang),
+            role = FeatureRole.DIAGNOSTICS,
+            detail = if (copied) SettingsText.pick("Zkopírováno.", "Copied.") else null,
+            showChevron = false,
+            onClick = {
+                Phone.copy(buildMapDiagnosticsReport(model))
+                copied = true
+            },
+        )
+    }
+}
+
+/** Redacted, coordinate-free map state for a bug report (see [MapDiagnosticsGroup]). */
+internal fun buildMapDiagnosticsReport(model: AppModel): String {
+    val s = AppSettings
+    val nav = model.nav
+    val route = nav?.route ?: model.directions?.route
+    val line = route?.polyline.orEmpty()
+    val map = model.map
+    val zoom = map?.cameraPosition?.zoom ?: 0.0
+    val bounds = map?.visibleBounds?.let {
+        SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
+    }
+    val center = map?.cameraPosition?.target
+    val puck = model.glide.displayedCoord
+    val alongShown = model.glide.displayedAlong
+    val gapText = if (line.size >= 2 && puck != null) {
+        val atAlong = alongShown?.let { Geo.point(line, it) }
+        val gap = atAlong?.distanceTo(puck)
+        val offset = Geo.project(puck, line).offset
+        "along=${alongShown?.toInt()} gapAtAlong=${gap?.let { fmt("%.1f", it) } ?: "?"}m projectOffset=${fmt("%.1f", offset)}m"
+    } else "none"
+    val held = nav?.routeSignals.orEmpty()
+    val kindCounts = held.groupingBy { it.kind.key }.eachCount().entries.sortedBy { it.key }
+        .joinToString(",") { "${it.key}=${it.value}" }.ifEmpty { "none" }
+    val selection = if (nav != null) {
+        val sel = Signals.guidance(
+            active = Signals.guidanceActive(nav.signalsActive, nav.itinerary != null),
+            route = held,
+            viewport = model.kiteMap?.knownSignals().orEmpty(),
+            bounds = bounds,
+            zoom = zoom,
+            center = center,
+            traveledMeters = nav.progress?.alongMeters ?: 0.0,
+        )
+        val shown = Signals.forMode(
+            Signals.withoutNavigationOverlap(sel.signals, puck, nav.nextManeuver?.location),
+            nav.route.mode,
+        )
+        "total=${sel.total} inViewport=${sel.inViewport} shown=${shown.size} dropped=${sel.dropped}"
+    } else if (model.directions?.route != null) {
+        val sel = Signals.planningLights(
+            route = RouteSignalPrefetch.peek(model.directions?.route?.id ?: "").orEmpty(),
+            bounds = bounds,
+            zoom = zoom,
+            center = center,
+        )
+        "total=${sel.total} inViewport=${sel.inViewport} shown=${sel.signals.size} dropped=${sel.dropped}"
+    } else "no route"
+    return listOf(
+        "Kite map diagnostics (redacted)",
+        "Build: ${Phone.appVersion}",
+        "Renderer: ${s.mapEngine.name} look=${s.driveLook.name} navigating=${nav != null} " +
+            "following=${nav?.following} routeGeneration=${nav?.routeGeneration}",
+        "Route: source=${route?.source} guidance=${route?.guidanceSource} bundle=${route?.guidanceBundle} " +
+            "fallback=${route?.guidanceFallbackReason} vertices=${line.size}",
+        "Arrow gap: $gapText",
+        "Camera zoom: ${fmt("%.1f", zoom)} bounds=${bounds != null}",
+        "Signals prefetch: ${RouteSignalPrefetch.diagnostics()}",
+        "Route signals held: ${held.size} kinds=$kindCounts",
+        "Renderer selection: $selection",
+    ).joinToString("\n")
 }
 
 private suspend fun runDiagnostics(model: AppModel, includeMap: Boolean, progress: (String, Boolean?) -> Unit): String? {

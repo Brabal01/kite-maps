@@ -592,7 +592,9 @@ class KiteMap(private val model: AppModel) {
         style.addLayer(SymbolLayer("vela-rail-signals", "vela-signals").withProperties(
             iconImage(get("icon")), iconAllowOverlap(true), iconAnchor(Property.ICON_ANCHOR_BOTTOM),
             iconSize(interpolate(linear(), zoom(), stop(14, 0.75f), stop(17, 1.0f)))).apply {
-            minZoom = Signals.MIN_ZOOM.toFloat()
+            // Rail guidance signals follow the guidance floor (wide follow framings),
+            // not the stricter viewport MIN_ZOOM.
+            minZoom = Signals.GUIDANCE_MIN_ZOOM.toFloat()
             setFilter(eq(get("group"), literal("rail")))
         })
         style.addLayer(SymbolLayer("vela-signals", "vela-signals").withProperties(
@@ -1141,8 +1143,10 @@ class KiteMap(private val model: AppModel) {
         val bounds = m?.visibleBounds?.let { SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest) }
         val nav = model.nav
         val selection = if (nav != null) Signals.guidance(
-            // A route editor opened over a running drive is still a planning surface: no overlay.
-            active = Signals.guidanceActive(nav.signalsActive, model.directions != null),
+            // The in-drive itinerary editor open over a running drive is still a planning
+            // surface: no overlay. Retained planning state must not gate guidance (Start
+            // never clears AppModel.directions, so that hid every signal on real drives).
+            active = Signals.guidanceActive(nav.signalsActive, nav.itinerary != null),
             route = nav.routeSignals,
             viewport = viewportSignals.all(),
             bounds = bounds,

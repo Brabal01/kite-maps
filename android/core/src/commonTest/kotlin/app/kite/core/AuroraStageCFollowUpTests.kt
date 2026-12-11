@@ -93,7 +93,8 @@ class AuroraStageCFollowUpTests {
     fun planningAndGuidanceZoomFloorsStayReadableInTheirCameras() {
         // Planning overview (whole-route fit) reads lights from z11 with small caps;
         // guidance follow cameras (Stage D floor >= 14) keep the established gate.
-        assertEquals(0, Signals.planningLimitForZoom(10.9))
+        assertEquals(0, Signals.planningLimitForZoom(9.9))
+        assertEquals(16, Signals.planningLimitForZoom(10.5))
         assertEquals(24, Signals.planningLimitForZoom(11.0))
         assertEquals(40, Signals.planningLimitForZoom(13.5))
         assertEquals(60, Signals.planningLimitForZoom(14.0))
