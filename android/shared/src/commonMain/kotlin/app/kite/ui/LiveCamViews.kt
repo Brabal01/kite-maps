@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -145,8 +147,12 @@ fun LiveCamCard(model: AppModel, cam: LiveCam) {
                     Text(cam.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (cam.detail.isNotEmpty()) Text(cam.detail, fontSize = KType.footnote, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(Icons.Filled.Close, "Close", tint = secondaryText,
-                    modifier = Modifier.size(30.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.liveCam = null }.padding(6.dp))
+                Box(Modifier.size(44.dp).clip(CircleShape).tap { model.liveCam = null }
+                    .semantics { contentDescription = "Close" }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(Vela.chip(dark)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Close, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
             Box {
                 LiveCamPhoto(state, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).tap { if (state.bitmap != null) fullScreen = true },

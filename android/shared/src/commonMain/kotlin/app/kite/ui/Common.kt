@@ -432,7 +432,10 @@ fun NoticeBanner(text: String, dismiss: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(Icons.Outlined.Info, null, tint = secondaryText, modifier = Modifier.size(18.dp))
         Text(text, fontSize = KType.footnote, color = primaryText, modifier = Modifier.weight(1f))
-        Icon(Icons.Filled.Close, "Dismiss", tint = primaryText, modifier = Modifier.size(18.dp).clickable(onClick = dismiss))
+        Box(Modifier.size(44.dp).clickable(onClick = dismiss)
+            .semantics { contentDescription = "Dismiss" }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Close, null, tint = primaryText, modifier = Modifier.size(18.dp))
+        }
     }
 }
 

@@ -2314,7 +2314,10 @@ fun WazeInfoCard(alert: WazeAlert, close: () -> Unit) {
                 Text("via Waze", fontSize = KType.caption, color = secondaryText)
             }
         }
-        Icon(Icons.Filled.Close, "Close", tint = secondaryText, modifier = Modifier.size(28.dp).clip(CircleShape).tap(close).padding(5.dp))
+        Box(Modifier.size(44.dp).clip(CircleShape).tap(close)
+            .semantics { contentDescription = "Close" }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Close, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+        }
     }
 }
 
