@@ -84,14 +84,27 @@ object ValhallaRouting {
             val shape = Geo.decodePolyline(leg["shape"] as? String ?: return null, 1e6)
             if (shape.size < 2) return null
             val startIdx = line.size
-            // Drop a leg's first point only when it is the shared seam point already
-            // ending the previous leg. A different seam point is real provider
-            // geometry on the road (the via snapped onto each leg's own edge):
-            // dropping it would draw a chord across the corner and lose the vertex.
-            val dropFirst = line.isNotEmpty() &&
-                line.last().distanceTo(shape.first()) <= RouteGeometry.DUPLICATE_METERS
-            val skip = if (dropFirst) 1 else 0
-            if (dropFirst) line.addAll(shape.drop(1)) else line.addAll(shape)
+            // Seam stitch, same rule as RouteGeometry.joinLegs (Apple legs): the two
+            // leg shapes meet at the via. An exact shared point is dropped once; two
+            // genuine seam points within LEG_JOIN_TOLERANCE_METERS are both kept (the
+            // via snapped onto each leg's own edge, a metre-scale provider detail).
+            // Beyond tolerance the legs are disconnected: reject this route cleanly
+            // instead of drawing an invented straight connector between the points.
+            // Callers keep their existing fallback (prior active route, Apple steps,
+            // or the next provider), so no chord is ever painted.
+            var skip = 0
+            if (line.isEmpty()) {
+                line.addAll(shape)
+            } else {
+                val gap = line.last().distanceTo(shape.first())
+                if (gap > RouteGeometry.LEG_JOIN_TOLERANCE_METERS) return null
+                if (gap <= RouteGeometry.DUPLICATE_METERS) {
+                    line.addAll(shape.drop(1))
+                    skip = 1
+                } else {
+                    line.addAll(shape)
+                }
+            }
             totalSeconds += (leg["summary"] as? Map<String, *>)?.get("time")?.num() ?: 0.0
 
             val steps = (leg["maneuvers"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
@@ -102,8 +115,12 @@ object ValhallaRouting {
                 val type = maneuverType(valhallaType)
                 // A via leg ends with its own "destination": not the trip's arrival.
                 if (type == ManeuverType.ARRIVE && legIndex != legs.lastIndex) continue
-                val begin = (raw["begin_shape_index"]?.int() ?: 0).coerceIn(0, shape.size - 1)
-                val idx = (startIdx + begin - skip).coerceIn(0, line.size - 1)
+                // A missing or out-of-range shape index cannot be placed on its intended
+                // vertex: never coerce it to a nearby point (that would invent a maneuver
+                // location). Reject the route; callers use their existing fallback.
+                val begin = raw["begin_shape_index"]?.int() ?: return null
+                if (begin !in shape.indices) return null
+                val idx = startIdx + begin - skip
                 val location = line[idx]
                 val distance = ((raw["length"]?.num() ?: 0.0) * 1000.0).coerceAtLeast(0.0)
                 totalSeconds += raw["time"]?.num() ?: 0.0

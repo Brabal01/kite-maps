@@ -39,11 +39,17 @@ the drawn line lost that vertex (a chord across the corner) and maneuver
 `alongMeters`/`lanesAt` disagreed with the drawn line's own cumulative at
 their location vertex.
 
-Fix (`ValhallaRouting.kt`): drop the seam point only when it is the shared
-duplicate (≤ `RouteGeometry.DUPLICATE_METERS`); otherwise keep both provider
-points. Maneuver kilometrage and `lanesAt` are assigned from the **joined**
-line's cumulative at the maneuver's vertex. Provider geometry, instructions
-and distances are otherwise untouched; identical-seam trips are unchanged.
+Fix (`ValhallaRouting.kt`), as corrected after review: drop the seam point
+only when it is the shared duplicate (≤ `RouteGeometry.DUPLICATE_METERS`);
+keep both genuine seam points when they differ by at most
+`RouteGeometry.LEG_JOIN_TOLERANCE_METERS` (2 m, the same rule `joinLegs`
+applies to Apple legs); **reject the route cleanly (null → callers keep the
+prior active route / Apple steps / next provider) when the seam gap exceeds
+tolerance** — never draw an invented straight connector between independently
+snapped points. Maneuver kilometrage and `lanesAt` are assigned from the
+**joined** line's cumulative at the maneuver's vertex, and a missing or
+out-of-range `begin_shape_index` rejects the route instead of being coerced
+onto a nearby vertex.
 
 ## Settings copy
 
@@ -57,8 +63,13 @@ Valhalla route; never an unverified mix; the card names the source.
 
 New `AuroraStageAAlignmentTests` (production seams, not re-implementations):
 
-- `valhallaLegStitchKeepsEveryProviderVertexAndKilometrageAgreesWithDrawnLine`
-  — baseline: FAIL (leg-2 seam vertex dropped). After fix: PASS.
+- `valhallaLegStitchKeepsNearSeamVerticesWithinToleranceAndKilometrageAgreesWithDrawnLine`
+  — baseline: FAIL (leg-2 seam vertex dropped). After fix: PASS (1.2 m seam:
+  both vertices kept, kilometrage agrees with the drawn line).
+- `valhallaDisconnectedLegSeamIsRejectedInsteadOfDrawingAChord` and
+  `valhallaInvalidShapeIndicesAreRejectedNotCoerced` (review correction) —
+  previous parser: FAIL both (30 m seam kept as a chord; indices coerced).
+  After correction: PASS (null → existing fallback; no chord painted).
 - `trackerStaysOnOutgoingLegWhenParallelReturnLegIsCloserToBiasedFix`
   — baseline: FAIL (`along=409.7` on the return leg; puck frame on the wrong
   leg). After fix: PASS (tracker and `PuckMotion` frame stay on the outgoing

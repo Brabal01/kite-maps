@@ -4,6 +4,7 @@ import kotlin.math.cos
 import kotlin.math.roundToLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -36,14 +37,13 @@ class AuroraStageAAlignmentTests {
         return out.toString()
     }
 
-    @Test
-    fun valhallaLegStitchKeepsEveryProviderVertexAndKilometrageAgreesWithDrawnLine() {
+    private fun twoLegTrip(b2North: Double): Map<String, Any?> {
         val a = en(0.0, 0.0)
         val b1 = en(100.0, 0.0)          // leg 1 ends here (via snap on leg 1's road)
-        val b2 = en(100.0, 30.0)         // leg 2 starts here (via snap on leg 2's road, 30 m away)
-        val c = en(220.0, 30.0)
-        val d = en(220.0, 130.0)
-        val trip = mapOf(
+        val b2 = en(100.0, b2North)      // leg 2 starts here (via snap on leg 2's own edge)
+        val c = en(220.0, b2North)
+        val d = en(220.0, b2North + 100.0)
+        return mapOf(
             "legs" to listOf(
                 mapOf(
                     "shape" to encode(listOf(a, b1)),
@@ -65,11 +65,18 @@ class AuroraStageAAlignmentTests {
             ),
             "summary" to mapOf("time" to 30.0),
         )
-        val route = ValhallaRouting.parseTrip(trip, TravelMode.DRIVE)!!
-        assertTrue(
-            route.polyline.any { it.distanceTo(b2) < 2.0 },
-            "leg 2's first provider vertex must survive the stitch: ${route.polyline}",
-        )
+    }
+
+    @Test
+    fun valhallaLegStitchKeepsNearSeamVerticesWithinToleranceAndKilometrageAgreesWithDrawnLine() {
+        // Seam points 1.2 m apart (within LEG_JOIN_TOLERANCE_METERS): both are genuine
+        // provider vertices and both must survive; no vertex is dropped or invented.
+        val b1 = en(100.0, 0.0)
+        val b2 = en(100.0, 1.2)
+        val route = ValhallaRouting.parseTrip(twoLegTrip(1.2), TravelMode.DRIVE)!!
+        assertTrue(route.polyline.any { it.distanceTo(b1) < 0.5 }, "leg 1 seam vertex kept: ${route.polyline}")
+        assertTrue(route.polyline.any { it.distanceTo(b2) < 0.5 }, "leg 2 seam vertex kept: ${route.polyline}")
+        assertEquals(5, route.polyline.size, "both seam vertices, nothing dropped: ${route.polyline}")
         for (m in route.maneuvers) {
             val onDrawn = Geo.point(route.polyline, m.alongMeters)
             assertTrue(
@@ -77,6 +84,46 @@ class AuroraStageAAlignmentTests {
                 "maneuver ${m.type} along=${m.alongMeters} location must lie at that kilometrage on the drawn line, off by ${onDrawn.distanceTo(m.location)} m",
             )
         }
+    }
+
+    @Test
+    fun valhallaDisconnectedLegSeamIsRejectedInsteadOfDrawingAChord() {
+        // Seam points 30 m apart (beyond LEG_JOIN_TOLERANCE_METERS): the legs do not
+        // provably meet, so the route is rejected cleanly and the caller keeps its
+        // existing fallback. No straight connector is ever drawn between the points.
+        val route = ValhallaRouting.parseTrip(twoLegTrip(30.0), TravelMode.DRIVE)
+        assertEquals(null, route, "disconnected leg seam must reject the route, not draw a chord")
+    }
+
+    @Test
+    fun valhallaInvalidShapeIndicesAreRejectedNotCoerced() {
+        // Out-of-range and missing begin_shape_index must not be coerced onto a nearby
+        // vertex: the maneuver would land on the wrong point of the road.
+        fun tripWith(begin: Any?): Map<String, Any?> {
+            val shape = encode(listOf(en(0.0, 0.0), en(100.0, 0.0), en(200.0, 0.0)))
+            val turn = mutableMapOf<String, Any?>(
+                "type" to 10, "instruction" to "Turn left.", "length" to 0.1,
+            )
+            if (begin != null) turn["begin_shape_index"] = begin
+            return mapOf(
+                "legs" to listOf(
+                    mapOf(
+                        "shape" to shape,
+                        "summary" to mapOf("time" to 10.0),
+                        "maneuvers" to listOf(
+                            mapOf("type" to 1, "instruction" to "Drive east.", "begin_shape_index" to 0, "length" to 0.1),
+                            turn,
+                            mapOf("type" to 4, "instruction" to "You have arrived.", "begin_shape_index" to 2, "length" to 0.0),
+                        ),
+                    ),
+                ),
+                "summary" to mapOf("time" to 10.0),
+            )
+        }
+        assertEquals(null, ValhallaRouting.parseTrip(tripWith(99), TravelMode.DRIVE), "index past shape end must reject")
+        assertEquals(null, ValhallaRouting.parseTrip(tripWith(-1), TravelMode.DRIVE), "negative index must reject")
+        assertEquals(null, ValhallaRouting.parseTrip(tripWith(null), TravelMode.DRIVE), "missing index must reject")
+        assertNotNull(ValhallaRouting.parseTrip(tripWith(1), TravelMode.DRIVE), "valid index still parses")
     }
 
     private fun hairpinRoute(): Route {
