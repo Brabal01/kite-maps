@@ -15,7 +15,7 @@ This file separates **implemented**, **verified locally or against a recorded pr
 | **B** | `c38799d`, `0052e1b` | Explicit Apple driving only: independent Valhalla instructions installed atomically on Apple's own geometry/identity/ETA only after bidirectional ordered-corridor, waypoint-order, per-maneuver bearing/branch, roundabout-exit and turn-coverage verification (no short-route exemption); any doubt fails closed to complete Apple steps with a visible card label. Field-QA follow-up: on mismatch with a valid candidate, the primary route now falls back to the Valhalla route as a complete labelled bundle on the Apple basemap instead of Apple words. |
 | **C** | `0bfa967`, `0864831` | Stable traveled stroke (shared 5 m quantized hold in both engines; no Swift order-enforcement churn on progress ticks); verified traffic lights shown in planning and shared into Start/reroute (read-only renderer peek, owner invalidation kept; periodic 60 s foreground flow refresh through the shared gate); Brno directed measured flow with per-observation expiry and honest Apple-native fallback outside coverage. No Google/Apple traffic switch is offered — no verified entitlement exists for one. Field-QA follow-up: Oběhy vehicle freshness is now two-clock (fetch presence + fix age) so slow-reporting vehicles keep live pins across stationary 30 s cycles, and the filter X on Live vehicles switches the actual layer off (polling stopped, pins cleared, modes/Lines/Stops preserved) — see `docs/AURORA_MUSE_STAGE_C_OBEHY_REFRESH.md`. |
 | **D** | `d5fdbc9` | Hysteresis-banded adaptive follow camera (only while follow owns the camera; Reduce Motion respected) and directly tappable upcoming-step rows by exact route index with generation guards. Field-QA follow-up: shared sheet grabber on all modal sheets, 44dp header targets, Reduce-Motion sheet snapping, and separated transit label anchors on dense corridors — see `docs/AURORA_MUSE_STAGE_D_UX_SHEETS_TRANSIT.md` (device screenshots pending). |
-| **E** | this commit | Local verification only: full checks below + integrated-transition test; status docs updated. No push/CI/IPA yet. |
+| **E** | this commit | Local verification only: full checks below + integrated-transition test; status docs updated. No push/CI/IPA yet. Field-QA cycle Stage E: 717-test clean rerun, iOS arm64+simulator compiles, Swift parse (0 Swift files changed), docs updated with exact provider behaviour + native-iPhone pending items. Still no push/CI/IPA. |
 
 Per-stage evidence: `docs/AURORA_MUSE_STAGE_A_TRANSIT_MAP.md`, `…_STAGE_B_APPLE_VALHALLA_GUIDANCE.md` (incl. B-correction), `…_STAGE_C_STROKE_SIGNALS_TRAFFIC.md`, `…_STAGE_D_CAMERA_UPCOMING.md`.
 
@@ -23,7 +23,7 @@ Per-stage evidence: `docs/AURORA_MUSE_STAGE_A_TRANSIT_MAP.md`, `…_STAGE_B_APPL
 
 | Check | Result |
 |---|---|
-| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` (from `android/`) | **65 suites, 678 tests, 0 failures, 0 errors, 0 skipped** |
+| `.\gradlew.bat --no-daemon -PcoreOnly :core:jvmTest --rerun-tasks` (from `android/`) | **65 suites, 678 tests, 0 failures, 0 errors, 0 skipped** (previous cycle; field-QA Stage E clean rerun: **69 suites, 717 tests, 0 failures**) |
 | `.\gradlew.bat --no-daemon -PnoAndroid :shared:compileKotlinIosSimulatorArm64 :shared:compileKotlinIosArm64` | **BUILD SUCCESSFUL** |
 | `swiftc -parse` on all five `App/Sources/*.swift` files | **exit 0 each** (syntax only) |
 | `bash -n .github/ios/shared-app.sh` (Git Bash) | **exit 0** |
@@ -64,6 +64,9 @@ Host tests prove state machines and seams, never rendered frames; everything bel
 - **Congestion (C3):** Brno live jams before/after Start, severity-only repaint, Traffic OFF clears, 60 s refresh at rest and moving. Outside Brno incl. D35: Apple-native basemap traffic on Apple Maps only, plain blue on MapLibre, no invented spans. There is **no Google/Apple traffic switch** — none offered, no verified entitlement.
 - **Adaptive camera (D1):** km-ahead widening then smooth settle; jitter/stale/stop/pass/reroute/panel drags must not pump; manual/overview/alternatives/itinerary/preview ownership respected; Reduce Motion = no zoom travel; arrow stays clear of the panel.
 - **Upcoming rows (D2):** tap rows in standard/compact/straight-lane banners (scrolled, large text, VoiceOver, EN/CZ): exact junction preview, guidance uninterrupted, single clean return after passing.
+- **Field-QA bundle (B):** explicit Apple + genuine divergence reads “Valhalla · on Apple Maps” (complete bundle, coherent progress) in preview **and** active guidance; same-corridor reads “Apple Maps · Valhalla guidance”; curves/parallel roads 2D+3D.
+- **Field-QA live vehicles (C):** stationary Olomouc ≥3 refreshes incl. slow fixes; outage → stale → expiry timing; filter X → Layers Live OFF instantly, re-enable restores modes; missing/future-timestamp rows never live. Both renderers.
+- **Field-QA sheets (D):** grabbers visible+draggable on Layers/Waze/Parking sheets; 44dp closes (incl. Waze info card); VoiceOver detent actions; Reduce Motion snap; Dynamic Type/light-dark screenshots.
 
 **Carried over:**
 1. Install the eventual `Aurora-Kite-iOS-Fast.ipa` built from the exact pushed SHA; compare `DEVICE-TEST-BUILD.txt` SHA/run ID.

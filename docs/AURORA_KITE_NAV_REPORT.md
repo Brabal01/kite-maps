@@ -1,8 +1,8 @@
 # Aurora Kite iOS — navigation and transit report
 
 Branch: `feature/aurora-ios`
-Current code HEAD: **`d5fdbc9`** (Stage D), plus the Stage E verification/docs commit on top.
-Baseline for this cycle: **`ce311c4`**. Nothing in this cycle is pushed; Stage E dispatches no CI.
+Current code HEAD: **`fb992d2`** (Stage D field-QA), plus the Stage E local-verification/docs commit on top.
+Baseline for this cycle: **`ce311c4`**; field-QA pass baseline **`b4ed200`**. Nothing in this cycle is pushed; Stage E dispatches no CI.
 Per-stage evidence lives in `docs/AURORA_MUSE_STAGE_A…D…md`; the consolidated physical-device checklist is in `docs/AURORA_KITE_PROGRESS.md`.
 
 This report separates **implemented**, **verified locally or against recorded provider evidence**, **Xcode CI (pending push)**, and **pending physical iPhone 14**. It does not claim a device result that was not run.
@@ -59,7 +59,7 @@ This report separates **implemented**, **verified locally or against recorded pr
 - C caches native SF Symbols for transit vehicles/stops/icons, uses `.publicTransport` filtering on Apple POIs and keeps planned walk legs dotted.
 - Live vehicle snapshots require a verified fresh position; stale rows remain status-only; scheduled services including FlixBus never become live markers.
 - Distinct states remain: off, no Transitous live feed, outside Oběhy coverage, empty viewport, stale-only, 422/429/error. A failed cell does not discard working cells; 429 pauses the layer; late answers cannot repopulate after layer-off or route change.
-- Oběhy stationary refresh is now 15 s check / 25 s cell revalidation / 45 s provider freshness, producing roughly one real refresh per 30 s. Revalidating a cell never refreshes an old provider position; `positionAt`/`lastSeen` observation age remains authoritative.
+- Oběhy stationary refresh is a 15 s tick with 25 s cell revalidation (≈ one real fetch per 30 s). Freshness is two-clock and trust-based: live requires a successful fetch containing the vehicle ≤90 s ago **and** a trustworthy fix ≤90 s old. `position_at` controls coordinate freshness whenever present; `last_seen` is fallback only (no documented same-position reconfirmation), missing observations and fixes >120 s in the future are never live. Failed refreshes preserve still-fresh rows until genuine expiry (5 min); revalidation never promotes an old fix.
 - Waze reports keep their existing 90 s guided / 120 s same-area / 5 s different-area / 60 s failure windows. The documented Partner Hub GeoRSS feed is 2-minute cadence and requires partner polygon access; with no such access, faster polling is blocked by policy, not silently enabled.
 
 ## Recorded provider evidence
@@ -79,11 +79,38 @@ This report separates **implemented**, **verified locally or against recorded pr
 | Live vehicles | Shared fresh-only items, annotation hit test, source/age detail | Same store/filter/pins |
 | Panels/search | Shared Compose UI and measured map | Same Compose UI and MapLibre viewport |
 
+## Field-QA cycle (b4ed200 → Stage E local verification)
+
+Exact provider behaviour now:
+
+- **Signals (A):** planning and Start use bounded near-first Overpass windows (4/batch,
+  rolling with progress, cache fallback with 90-day expiry, statuses
+  `ready/cache/no-evidence/failed` in debug logs). Acceptance requires proven approach
+  (direction evidence or parent-way topology); captured Olomouc positives pass in their
+  own direction only. MapLibre planning floor is zoom 11, guidance 14 — both engines same.
+- **Explicit Apple driving (B):** tightly verified same-corridor mode unchanged (Apple
+  shape/ETA + Valhalla words). On mismatch with a valid candidate, the primary route
+  becomes the candidate’s complete bundle (own geometry/maneuvers/lanes/legs/ETA),
+  labelled “Valhalla · on Apple Maps”; alternatives keep complete Apple steps.
+  AUTO-Apple preference and explicit Valhalla/OSRM paths unchanged. Apple content is
+  never sent to any external router (candidate uses only user lat/lon breaks).
+- **Live vehicles (C):** two-clock trusted freshness as above; filter X on the
+  live-vehicle target switches the real Layers switch off (polling cancelled, pins
+  cleared immediately, saved modes/Lines/Stops preserved; Layers ON restores modes).
+- **Sheets & transit labels (D):** one shared grabber on every modal sheet, 44dp header
+  close targets, Reduce-Motion sheet snapping, ≥48px label separation on dense corridors.
+
+**Local verification (this Stage E, Windows host):** `:core:jvmTest` clean rerun
+(`--no-build-cache`) **69 suites / 717 tests / 0 failures**; `:core` + `:shared`
+iOS arm64 and iOS simulator arm64 Kotlin compiles successful; `swiftc -parse` clean on
+all 5 `App/Sources/*.swift` (syntax only — zero Swift files changed this cycle; full
+iOS typecheck/build remains macOS/Xcode CI at push time, not run here). No push, no IPA.
+
 ## Verified locally vs pending
 
 **Verified locally (Windows host):**
 
-- 65 suites / 678 core JVM tests, 0 failures, 0 errors, 0 skipped (`--rerun-tasks`, Stage E).
+- 69 suites / 717 core JVM tests, 0 failures, 0 errors (clean rerun `--no-build-cache`, field-QA Stage E; previous cycle 678).
 - `:shared:compileKotlinIosSimulatorArm64` and `:shared:compileKotlinIosArm64` BUILD SUCCESSFUL.
 - `swiftc -parse` on all five `App/Sources/*.swift` files exit 0 (syntax only).
 - `bash -n .github/ios/shared-app.sh` exit 0, YAML parse of `fast-ipa.yml` OK (single job, macos-26-intel, 360 min), `git diff --check` clean (LF/CRLF notices only).
@@ -105,6 +132,10 @@ This report separates **implemented**, **verified locally or against recorded pr
 - Valhalla lane arrows in Czechia and abroad: straight-through past turn-only lanes, dedicated turns, unranked arrows, active recommendation, EN/CZ copy, passed/reroute clearing, Apple step with no strip; reverse direction and both left-/right-hand traffic.
 - Compact **56 dp** `NextLimitTile` vs **66 dp** current sign for `50→90 in 500 m`, `90→50`, `130` and US rectangular mph; large text, light/dark, VoiceOver, no clipping/overlap.
 - Oběhy ~30 s real refresh over three or more timestamps; stale positions never live.
+- **Field-QA (A):** planning/Start/reroute show same-approach lights/STOP/crossing on Apple + MapLibre at planning and follow zooms; cache-only offline behaviour; `prefetch=` status distinguishes ready/cache/no-evidence/failed.
+- **Field-QA (B):** explicit Apple with Valhalla candidate matching → “Apple Maps · Valhalla guidance” on Apple’s line; genuine divergence → “Valhalla · on Apple Maps” bundle with coherent words/progress; curves and parallel/dense roads in 2D/3D.
+- **Field-QA (C):** stationary Olomouc pins ≥3 cycles incl. slow-reporting vehicles; outage→stale→expiry timing; filter X turns Layers Live vehicles OFF instantly and re-enable restores modes, both renderers.
+- **Field-QA (D):** grabber visibility/drag on Layers/Waze/Parking sheets, 44dp close targets, VoiceOver detent actions, Reduce Motion snapping, Dynamic Type — screenshots pending.
 - Waze blocked status: no partner feed configured, no shortened polling.
 - Apple/MapLibre, standard/satellite, dark/light, Dynamic Type, safe areas, VoiceOver, iPad/landscape where supported.
 - **D alternatives:** moving planning overview, current blue plus gray alternatives, signed minutes, preview/confirm, stale branch guard, Back/failure/no candidates.
@@ -121,6 +152,6 @@ This report separates **implemented**, **verified locally or against recorded pr
 - a `plistlib` check asserts one `ios-arm64` device slice, no simulator variant, and the framework binary;
 - core JVM tests, XcodeGen, unsigned iOS arm64 Release, widget `.appex` check, ad-hoc deep strict signing, IPA integrity, `DEVICE-TEST-BUILD.txt` and `Aurora-Kite-iOS-Fast` upload remain.
 
-The generated `DEVICE-TEST-BUILD.txt` reports the run's actual SHA, branch, Xcode version, version/build number, executed checks and the PENDING physical-device state (no hardcoded counts). The authoritative local suite here is **678 tests**.
+The generated `DEVICE-TEST-BUILD.txt` reports the run's actual SHA, branch, Xcode version, version/build number, executed checks and the PENDING physical-device state (no hardcoded counts). The authoritative local suite for the field-QA cycle is **717 tests** (previous cycle: 678).
 
 No push has been made for this cycle. A future push must be a single reviewed push of the exact final SHA, after which Codex monitors the run; no Android workflow, Full Verification or merge is requested.
