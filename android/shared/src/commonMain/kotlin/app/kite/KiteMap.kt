@@ -598,7 +598,9 @@ class KiteMap(private val model: AppModel) {
         style.addLayer(SymbolLayer("vela-signals", "vela-signals").withProperties(
             iconImage(get("icon")), iconAllowOverlap(true), iconAnchor(Property.ICON_ANCHOR_BOTTOM),
             iconSize(interpolate(linear(), zoom(), stop(14, 0.75f), stop(17, 1.0f)))).apply {
-            minZoom = Signals.MIN_ZOOM.toFloat()
+            // Planning lights are selected from PLANNING_MIN_ZOOM; guidance selection itself
+            // still gates at MIN_ZOOM, so the lower layer floor only lets planning paint.
+            minZoom = Signals.PLANNING_MIN_ZOOM.toFloat()
             setFilter(eq(get("group"), literal("road")))
         })
 
@@ -1180,7 +1182,8 @@ class KiteMap(private val model: AppModel) {
             klog("KiteSignal", "maplibre total=${selection.total} viewport=${selection.inViewport} " +
                 "shown=${lights.size} dropped=${selection.dropped} revision=$revision zoom=${fmt("%.1f", zoom)} " +
                 "cap=${Signals.limitForZoom(zoom)} route=${model.nav?.routeSignals?.size ?: 0} " +
-                "traveled=${model.nav?.progress?.alongMeters?.toInt() ?: -1} cache=${viewportSignals.size()}")
+                "traveled=${model.nav?.progress?.alongMeters?.toInt() ?: -1} cache=${viewportSignals.size()} " +
+                RouteSignalPrefetch.diagnostics())
         }
     }
 

@@ -14,6 +14,8 @@ class RoadCache(private val file: String? = defaultFile) {
         val node: Overpass.SignalNode,
         val wayBearings: List<Double> = emptyList(),
         val wayLines: List<List<LatLng>> = emptyList(),
+        /** When the source answer was fetched; 0 = unknown age (pre-expiry files), treated as expired. */
+        val fetchedAt: Long = 0L,
     )
 
     private class Store {
@@ -49,6 +51,9 @@ class RoadCache(private val file: String? = defaultFile) {
          * of letting a warm cache disagree with the live direction checks.
          */
         const val signalSchema = 2
+
+        /** Signal evidence older than this is dropped on load and never served: the map moves on. */
+        const val signalTtlMs = 90L * 24 * 60 * 60 * 1000
     }
 
     private fun loaded(): Store {
@@ -105,7 +110,11 @@ class RoadCache(private val file: String? = defaultFile) {
                             directionTag = g["direction"].text(),
                             stopAll = g["stopAll"] == true,
                         )
-                        s.signals[id] = SignalRecord(node, bearings, ways)
+                        // No timestamp (a file written before expiry existed) or past the TTL:
+                        // its age cannot be proven fresh, so it is dropped and re-fetched.
+                        val fetchedAt = g["fetchedAt"].long() ?: 0L
+                        if (fetchedAt <= 0L || nowMillis() - fetchedAt > signalTtlMs) continue
+                        s.signals[id] = SignalRecord(node, bearings, ways, fetchedAt)
                     }
                 }
             }
@@ -144,9 +153,11 @@ class RoadCache(private val file: String? = defaultFile) {
                         directionTag = g.directionTag ?: previous.node.directionTag,
                         stopAll = g.stopAll || previous.node.stopAll,
                     )
+                    // A topology-less viewport answer does not refresh the exact-route
+                    // evidence's age: keep the fetched-at of the answer that proved it.
                     s.signals[g.id] = previous.copy(node = mergedNode)
                 } else {
-                    s.signals[g.id] = SignalRecord(g, incomingBearings, incomingLines)
+                    s.signals[g.id] = SignalRecord(g, incomingBearings, incomingLines, nowMillis())
                 }
             }
             if (s.ways.size > maxWays) {
@@ -234,6 +245,7 @@ class RoadCache(private val file: String? = defaultFile) {
                         "facing" to record.node.facing,
                         "direction" to record.node.directionTag,
                         "stopAll" to record.node.stopAll,
+                        "fetchedAt" to record.fetchedAt,
                         "bearings" to record.wayBearings,
                         "ways" to record.wayLines.map { line -> line.map { p -> listOf(p.lat, p.lng) } },
                     )
@@ -254,9 +266,12 @@ class RoadCache(private val file: String? = defaultFile) {
         val signalWayLines: Map<Long, List<List<LatLng>>> = emptyMap(),
     )
 
+    private fun fresh(record: SignalRecord): Boolean =
+        record.fetchedAt > 0L && nowMillis() - record.fetchedAt <= signalTtlMs
+
     /** Signals remembered inside a viewport, used to draw the map before a fresh answer arrives. */
     fun signalsIn(south: Double, west: Double, north: Double, east: Double, limit: Int = 500): List<RoadSignal> {
-        val all = lock.locked { loaded().signals.values.toList() }
+        val all = lock.locked { loaded().signals.values.filter { fresh(it) } }
         return all.map { it.node }
             .filter { it.at.lat in south..north && it.at.lng in west..east }
             .take(limit)
@@ -280,7 +295,7 @@ class RoadCache(private val file: String? = defaultFile) {
         while (m <= cum.last()) { samples.add(Geo.point(line, m, cum)); m += 200 }
         for (p in samples) for (dy in listOf(-cell, 0.0, cell)) for (dx in listOf(-cell, 0.0, cell)) cells.add(key(p.lat + dy, p.lng + dx))
         fun near(p: LatLng) = key(p.lat, p.lng) in cells
-        val nearSignals = sig0.filter { near(it.node.at) }
+        val nearSignals = sig0.filter { fresh(it) && near(it.node.at) }
         val bearings = mutableMapOf<Long, List<Double>>()
         val wayLines = mutableMapOf<Long, List<List<LatLng>>>()
         for (record in nearSignals) {

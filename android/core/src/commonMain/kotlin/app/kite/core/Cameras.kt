@@ -143,6 +143,81 @@ object Overpass {
         return AlongRoute(cams.values.toList(), ways, CameraAlerts.merge(zones, emptyList()), signalsOnRoute(signals, line, wayBearings, wayLines))
     }
 
+    /**
+     * Bounded exact-route signal evidence: null means no window was answered at all (source
+     * failure); a non-null result with fewer answered than total windows is partial, and an
+     * answered-empty complete result means the corridor genuinely holds no proven signal.
+     */
+    data class RouteSignalsResult(
+        val signals: List<RoadSignal>,
+        val answeredWindows: Int,
+        val totalWindows: Int,
+    ) {
+        val complete: Boolean get() = totalWindows > 0 && answeredWindows >= totalWindows
+    }
+
+    /** Near-first windows of [line] as (start metres along the whole route, slice). Contiguous, no gaps. */
+    fun signalWindows(line: List<LatLng>): List<Pair<Double, List<LatLng>>> {
+        if (line.size < 2) return emptyList()
+        val cum = Geo.cumulative(line)
+        val total = cum.last()
+        val window = if (total <= 20_000.0) 2_000.0 else 5_000.0
+        val out = mutableListOf<Pair<Double, List<LatLng>>>()
+        var from = 0.0
+        while (from < total) {
+            val to = min(total, from + window)
+            val slice = Geo.slice(line, from, to, cum)
+            if (slice.size >= 2) out += from to slice
+            from = to
+        }
+        return out
+    }
+
+    /** One bounded window question: signal nodes in the box plus every highway way through them. */
+    fun signalsWindowQuery(south: Double, west: Double, north: Double, east: Double): String {
+        val box = fmt("(%.5f,%.5f,%.5f,%.5f)", south, west, north, east)
+        return "[out:json][timeout:25];(" + signalParts(box).joinToString("") + ")->.kiteSignals;" +
+            "(.kiteSignals;way(bn.kiteSignals)[\"highway\"];);out body geom 12000;"
+    }
+
+    /**
+     * Signals for a whole route, fetched window by window nearest-first so planning and Start
+     * see the near stretch without waiting for the far end (or for one route-wide question to
+     * time out). Each answered window is validated against its own slice, offset back onto the
+     * whole route, merged by stable id, remembered in the road cache with its parent-way
+     * topology, and reported through [onWindow] before the next window starts.
+     */
+    suspend fun signalsAlongRoute(
+        line: List<LatLng>,
+        onWindow: suspend (List<RoadSignal>) -> Unit = {},
+    ): RouteSignalsResult? {
+        val windows = signalWindows(line)
+        if (windows.isEmpty()) return RouteSignalsResult(emptyList(), 0, 0)
+        var merged: List<RoadSignal> = emptyList()
+        var answered = 0
+        for ((start, slice) in windows) {
+            val pad = 0.0015
+            val data = firstAnswer(
+                signalsWindowQuery(
+                    slice.minOf { it.lat } - pad, slice.minOf { it.lng } - pad,
+                    slice.maxOf { it.lat } + pad, slice.maxOf { it.lng } + pad,
+                ),
+            ) { parse(it) != null } ?: continue
+            answered++
+            val nodes = parseSignalNodes(data)
+            val bearings = signalWayBearings(data)
+            val lines = signalWayLines(data)
+            RoadCache.shared.add(emptyList(), emptyList(), nodes, bearings, lines)
+            val local = signalsOnRoute(nodes, slice, bearings, lines).map { s ->
+                if (start > 0.0) s.copy(alongMeters = s.alongMeters?.plus(start)) else s
+            }
+            merged = Signals.mergeSignals(merged, local)
+            onWindow(local)
+        }
+        if (answered == 0) return null
+        return RouteSignalsResult(merged, answered, windows.size)
+    }
+
     /** [line] cut into runs of about [meters], each sharing its first point with the last run's end. */
     fun pieces(line: List<LatLng>, meters: Double): List<List<LatLng>> {
         val out = mutableListOf<List<LatLng>>()
@@ -381,6 +456,7 @@ object Overpass {
             // this route, not a side street, a bridge above it or a parallel carriageway that
             // merely touches the line. Topology is used when the provider returned the parent
             // ways; with no way data the route projection above is the only evidence available.
+            var topologyProven = false
             if (s.kind == RoadSignalKind.TRAFFIC_SIGNALS ||
                 s.kind == RoadSignalKind.STOP_SIGN ||
                 s.kind == RoadSignalKind.LEVEL_CROSSING ||
@@ -390,10 +466,17 @@ object Overpass {
                 if (parents.isNotEmpty() && parents.none { roadAlongRoute(it, line, cum, nearest.along, s.at, heading) }) {
                     return@mapNotNull null
                 }
+                topologyProven = parents.any { roadAlongRoute(it, line, cum, nearest.along, s.at, heading) }
             }
             // Another distinct branch just as close: parallel road, bridge or self-crossing. This
-            // applies to railway crossings too, not only traffic lights.
-            val ambiguous = branches.any { b ->
+            // applies to railway crossings too, not only traffic lights. But a second branch at a
+            // junction corner (the departing arm a few metres past the stop line) or on the same
+            // dual carriageway is not ambiguity once the approach itself is proven: a directional
+            // tag/facing that agreed with the nearest branch's heading above, or the signal's own
+            // parent way running along the route there. Without either proof the second branch
+            // still wins the argument and the object is left out rather than guessed.
+            val provenApproach = topologyProven || directionProof(s, heading, wayBearings)
+            val ambiguous = !provenApproach && branches.any { b ->
                 b !== nearest &&
                     (abs(b.along - nearest.along) > 40.0 || abs(b.offset - nearest.offset) > 5.0)
             }
@@ -490,6 +573,23 @@ object Overpass {
      * node gives no evidence which approach it governs, so it is omitted unless `stop=all`, a
      * matching facing, or an explicit directional tag proves it applies to us.
      */
+    /**
+     * Positive directional evidence that this object governs travel at [heading]: an explicit
+     * all-way STOP, a compass facing that looks back at us, or a forward/backward/both tag that
+     * the [controlsOurWay] check resolved against the parent way. An object with no directional
+     * claim at all has no proof here, however well placed it is.
+     */
+    private fun directionProof(s: SignalNode, heading: Double, wayBearings: Map<Long, List<Double>>): Boolean {
+        if (s.kind == RoadSignalKind.STOP_SIGN && s.stopAll) return true
+        s.facing?.let { return Geo.diff(heading, it + 180.0) <= 80.0 }
+        return when (s.directionTag?.lowercase()) {
+            "both" -> true
+            "forward" -> wayBearings[s.id].orEmpty().any { Geo.diff(it, heading) <= 80.0 }
+            "backward" -> wayBearings[s.id].orEmpty().any { Geo.diff(it + 180.0, heading) <= 80.0 }
+            else -> false
+        }
+    }
+
     private fun controlsOurWay(s: SignalNode, heading: Double, wayBearings: Map<Long, List<Double>>): Boolean {
         // An explicitly mapped all-way stop governs this approach as well; it still has to pass
         // the route/parent-way checks above, so a stop on a side street cannot leak in.

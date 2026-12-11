@@ -953,7 +953,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 "shown=${shownSignals.size} dropped=${signalSelection.dropped} revision=$signalsRevision zoom=${fmt("%.1f", cameraZoom)} " +
                 "cap=${Signals.limitForZoom(cameraZoom)} route=${nav?.routeSignals?.size ?: 0} " +
                 "traveled=${nav?.progress?.alongMeters?.toInt() ?: -1} cache=${model.kiteMap?.knownSignals()?.size ?: 0} " +
-                "kinds=$kinds source=osm")
+                "kinds=$kinds source=osm ${RouteSignalPrefetch.diagnostics()}")
         }
     }
     val showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable)

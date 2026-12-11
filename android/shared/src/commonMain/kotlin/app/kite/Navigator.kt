@@ -858,7 +858,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         scope.launch {
             val signals = prefetched
                 ?: RouteSignalPrefetch.await(id)
-                ?: Overpass.alongRoute(line, speed = false, plate = false, limits = false)?.signals
+                ?: Overpass.signalsAlongRoute(line)?.signals
                 ?: return@launch
             if (route.id != id) return@launch
             mergeSignals(signals)
@@ -871,8 +871,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         if (cum.last() > 8000) {
             val start = Geo.slice(line, 0.0, 6000.0, cum)
             scope.launch {
-                val near = Overpass.alongRoute(start, speed = false, plate = false, limits = false)
-                    ?.signals ?: return@launch
+                val near = Overpass.signalsAlongRoute(start)?.signals ?: return@launch
                 if (route.id != id) return@launch
                 mergeSignals(near)
             }
@@ -914,7 +913,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         scope.launch {
             val found = prefetched
                 ?: RouteSignalPrefetch.await(id)
-                ?: Overpass.alongRoute(line, speed = false, plate = false, limits = false)?.signals
+                ?: Overpass.signalsAlongRoute(line)?.signals
                 ?: return@launch
             if (route.id != id) return@launch
             mergeSignals(crossings(found))

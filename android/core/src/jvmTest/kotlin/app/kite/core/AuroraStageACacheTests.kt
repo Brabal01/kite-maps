@@ -76,4 +76,32 @@ class AuroraStageACacheTests {
             file.delete()
         }
     }
+
+    @Test
+    fun anExpiredSignalRecordIsDroppedAFreshOneIsKept() {
+        val file = File.createTempFile("kite-road-cache-expiry-", ".json")
+        try {
+            val now = nowMillis()
+            val expired = now - RoadCache.signalTtlMs - 1
+            file.writeText(
+                """
+                {"signalSchema":2,"ways":[],"cameras":[],
+                 "signals":[
+                  {"id":11,"kind":"stop","lat":50.903,"lng":-1.400,"direction":"forward","bearings":[0.0],
+                   "ways":[[[50.902,-1.400],[50.904,-1.400]]],"fetchedAt":$expired},
+                  {"id":12,"kind":"stop","lat":50.903,"lng":-1.400,"direction":"forward","bearings":[0.0],
+                   "ways":[[[50.902,-1.400],[50.904,-1.400]]],"fetchedAt":$now},
+                  {"id":13,"kind":"stop","lat":50.903,"lng":-1.400,"direction":"forward","bearings":[0.0],
+                   "ways":[[[50.902,-1.400],[50.904,-1.400]]]}
+                 ]}
+                """.trimIndent(),
+            )
+            val line = listOf(ll(50.899, -1.400), ll(50.906, -1.400))
+            val warm = RoadCache(file.path).along(line)
+            assertEquals(listOf("osm:node:12"), warm.signals.map { it.id },
+                "expired and undated signal evidence is not served; fresh evidence with its topology is")
+        } finally {
+            file.delete()
+        }
+    }
 }
