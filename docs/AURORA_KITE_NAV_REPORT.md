@@ -3,6 +3,11 @@
 Branch: `feature/aurora-ios`
 Current code HEAD: **`fb992d2`** (Stage D field-QA), plus the Stage E local-verification/docs commit on top.
 Baseline for this cycle: **`ce311c4`**; field-QA pass baseline **`b4ed200`**. Nothing in this cycle is pushed; Stage E dispatches no CI.
+
+**New cycle note (alignment/signals/UX, baseline `1a3de7f`):** Stages A–D committed
+(`7eaf49c`, `9ac0447`, `4027202`, `4de92c7`, verification `f47aeb4`); see
+`docs/AURORA_MUSE_ALIGNMENT_STAGE_D.md` for the local verification and the exact
+physical-device checklist. Physical iPhone test still pending.
 Per-stage evidence lives in `docs/AURORA_MUSE_STAGE_A…D…md`; the consolidated physical-device checklist is in `docs/AURORA_KITE_PROGRESS.md`.
 
 This report separates **implemented**, **verified locally or against recorded provider evidence**, **Xcode CI (pending push)**, and **pending physical iPhone 14**. It does not claim a device result that was not run.

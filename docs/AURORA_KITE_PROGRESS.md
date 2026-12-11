@@ -5,6 +5,13 @@ Current code HEAD: **`d5fdbc9`** (Stage D), plus this Stage E verification/docs 
 Baseline for this cycle: **`ce311c4`** (previous cycle's Stage F docs). Nothing in this cycle is pushed.
 Stage E verifies this local tree only; it does **not** push, dispatch CI or claim a physical-device result.
 
+**New cycle (alignment/signals/UX, baseline `1a3de7f`):** Stages A–D are committed
+(`7eaf49c`, `9ac0447`, `4027202`, `4de92c7`, verification `f47aeb4`) — blue-line
+seams, signal delivery to both renderers, UI alignment, and local release
+verification (732 JVM tests, iosArm64 compiles) in `docs/AURORA_MUSE_ALIGNMENT_STAGE_D.md`
+(per-stage: `…_STAGE_A.md` … `…_STAGE_C.md`). Physical iPhone test remains pending;
+the Fast IPA run for this exact SHA is monitored separately.
+
 This file separates **implemented**, **verified locally or against a recorded provider probe**, **verified by Xcode CI (pending push)**, and **pending on a physical iPhone 14**. No device result is claimed without a device run. Source-level tests prove state machines and seams, never rendered frames.
 
 ## Current follow-up cycle (Muse, one session, stages A–E)
