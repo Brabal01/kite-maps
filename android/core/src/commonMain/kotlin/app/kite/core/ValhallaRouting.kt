@@ -74,16 +74,24 @@ object ValhallaRouting {
         if (legs.isEmpty()) return null
         val line = mutableListOf<LatLng>()
         val maneuvers = mutableListOf<Maneuver>()
-        var legStartMeters = 0.0
+        // Joined-line vertex of each maneuver, resolved to kilometrage once the seam
+        // stitching below is complete (per-leg cumulatives disagree with the drawn
+        // line whenever adjacent leg shapes do not share the exact seam point).
+        val maneuverVertex = mutableListOf<Pair<Maneuver, Int>>()
         var totalSeconds = 0.0
 
         for ((legIndex, leg) in legs.withIndex()) {
             val shape = Geo.decodePolyline(leg["shape"] as? String ?: return null, 1e6)
             if (shape.size < 2) return null
-            val legCum = Geo.cumulative(shape)
             val startIdx = line.size
-            val skip = if (line.isEmpty()) 0 else 1
-            if (line.isEmpty()) line.addAll(shape) else line.addAll(shape.drop(1))
+            // Drop a leg's first point only when it is the shared seam point already
+            // ending the previous leg. A different seam point is real provider
+            // geometry on the road (the via snapped onto each leg's own edge):
+            // dropping it would draw a chord across the corner and lose the vertex.
+            val dropFirst = line.isNotEmpty() &&
+                line.last().distanceTo(shape.first()) <= RouteGeometry.DUPLICATE_METERS
+            val skip = if (dropFirst) 1 else 0
+            if (dropFirst) line.addAll(shape.drop(1)) else line.addAll(shape)
             totalSeconds += (leg["summary"] as? Map<String, *>)?.get("time")?.num() ?: 0.0
 
             val steps = (leg["maneuvers"] as? List<*>)?.mapNotNull { it as? Map<String, Any?> } ?: emptyList()
@@ -104,22 +112,33 @@ object ValhallaRouting {
                 val exit = raw["roundabout_exit_count"]?.int()
                     ?: Regex("""(\d+)(?:st|nd|rd|th)\s+exit""").find(instruction ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull()
                 val lanes = parseLanes(raw["lanes"] as? List<*>)
-                maneuvers += Maneuver(
+                val maneuver = Maneuver(
                     type = type,
                     instruction = (instruction ?: if (type == ManeuverType.ARRIVE) "You have arrived" else "Continue").trim().trimEnd('.'),
                     location = location,
-                    alongMeters = legStartMeters + legCum[begin],
+                    // Placeholder until the joined line is complete: kilometrage is
+                    // assigned from the drawn line's own cumulative below, never from
+                    // a per-leg cumulative that the seam stitch may have changed.
+                    alongMeters = 0.0,
                     distanceMeters = distance,
                     road = street?.takeIf { it.isNotBlank() },
                     lanes = lanes,
-                    lanesAt = if (lanes.isNotEmpty()) legStartMeters + legCum[begin] else null,
+                    lanesAt = if (lanes.isNotEmpty()) 0.0 else null,
                     exit = exit,
                     silent = false,
                     bearingBefore = raw["bearing_before"]?.num(),
                     bearingAfter = raw["bearing_after"]?.num(),
                 )
+                maneuvers += maneuver
+                maneuverVertex += maneuver to idx
             }
-            legStartMeters += legCum.last()
+        }
+
+        val joinedCum = Geo.cumulative(line)
+        for ((maneuver, idx) in maneuverVertex) {
+            val at = joinedCum[idx.coerceIn(0, joinedCum.lastIndex)]
+            maneuver.alongMeters = at
+            if (maneuver.lanesAt != null) maneuver.lanesAt = at
         }
 
         if (line.size < 2 || maneuvers.isEmpty()) return null

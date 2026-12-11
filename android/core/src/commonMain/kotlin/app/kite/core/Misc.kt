@@ -289,14 +289,47 @@ class RouteTracker(val route: Route) {
         speedMps: Double? = null,
     ): Progress {
         val line = route.polyline
-        var best = nearest(fix, max(0, segment - 3), min(line.size - 2, segment + 40))
-        if (best.dist > 60) {
+        val previous = lastAccepted
+        var best = if (previous != null && line.size >= 2) {
+            // Search by metres along the route, not by vertex count. Provider vertex spacing
+            // varies (sparse Apple points vs dense Valhalla/OSRM shapes), so a "+40 vertices"
+            // window can mean 40 m on one provider and kilometres on another — far enough to
+            // snap onto a parallel return leg hundreds of metres ahead in kilometrage. The
+            // reach is the same jump allowance the outlier guard below already trusts; with
+            // no fix timing it stays generous instead of guessing.
+            val knownDt = if (elapsedMs > 0 && lastAcceptedElapsed > 0)
+                (elapsedMs - lastAcceptedElapsed) / 1000.0 else null
+            val reach = if (knownDt != null && knownDt >= 0.0) {
+                // The jump allowance, plus the distance the reported speed itself covers
+                // since the last accepted fix: a fast walker/cyclist outruns the mode's
+                // plausible-speed cap, and after a long gap the car is re-acquired by
+                // distance travelled, not by the cap.
+                val bySpeed = ((speedMps ?: 0.0) * knownDt + accuracy * 2.0 + 20.0)
+                    .takeIf { speedMps != null } ?: 0.0
+                maxOf(NavMotion.routeJumpAllowance(route.mode, accuracy, knownDt), bySpeed)
+            } else maxOf(250.0, accuracy * 6.0)
+            val low = maxOf(0.0, previous.alongMeters - reach)
+            val high = minOf(total, previous.alongMeters + reach)
+            var from = segment.coerceIn(0, line.size - 2)
+            while (from > 0 && cum[from] > low) from--
+            var to = from
+            while (to < line.size - 2 && cum[to + 1] <= high) to++
+            nearest(fix, from, to)
+        } else {
+            nearest(fix, max(0, segment - 3), min(line.size - 2, segment + 40))
+        }
+        // Re-acquisition: a fix far from every in-window segment may belong to a part of
+        // the route the window cannot see (long gap, genuine teleport). Adopt the global
+        // nearest only when it beats the window by the same 15 m margin as before, so a
+        // parallel leg a few metres closer never steals continuity from the current leg.
+        // With a previous fix the comparison starts sooner: a window-edge clamp can sit
+        // well inside 60 m while the true segment is hundreds of metres ahead in along.
+        if (best.dist > 60 || (previous != null && best.dist > 15.0)) {
             val all = nearest(fix, 0, line.size - 2)
             if (all.dist < best.dist - 15) best = all
         }
         val previousSegment = segment
         val along = cum[best.seg] + best.t * (cum[best.seg + 1] - cum[best.seg])
-        val previous = lastAccepted
         // A confirmed stop is not progress: GPS jitter around a crosswalk must not move the
         // confirmed kilometrage or complete the upcoming maneuver. A real step larger than the
         // noise budget is still accepted.

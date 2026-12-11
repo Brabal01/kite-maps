@@ -532,11 +532,12 @@ private fun DrivingSettings() {
     SettingsGroup(
         header = SettingsText.pick("Poskytovatel tras", "Route provider", lang),
         footer = SettingsText.pick(
-            "Automaticky použije na mapě Apple pro jízdu skutečný MKDirections (geometrie, kroky, vzdálenost i čas z jednoho výsledku); na MapLibre a pro nepodporované profily či omezení zůstává Valhalla/OSRM/Google. Explicitní Apple volba nikdy nemíchá data jiného poskytovatele a karta trasy uvádí zdroj.",
+            "Automaticky použije na mapě Apple pro jízdu skutečný MKDirections (geometrie, kroky, vzdálenost i čas z jednoho výsledku); na MapLibre a pro nepodporované profily či omezení zůstává Valhalla/OSRM/Google. U explicitní volby Apple drží tvar trasy Apple; u jízdy může nést pokyny Valhally jen tam, kde shoda projde ověřením, jinak celou trasu Valhally — nikdy neověřenou směs. Karta trasy uvádí použitý zdroj.",
             "On the Apple basemap Automatic uses the real MKDirections driving route: geometry, steps, distance and duration " +
                 "all come from one native result. MapLibre, unsupported profiles and avoid options keep the independent " +
-                "Valhalla/OSRM/Google defaults. An explicit Apple choice never mixes another provider's data, and the route " +
-                "card names the source used.",
+                "Valhalla/OSRM/Google defaults. An explicit Apple choice keeps Apple's route shape; for driving it may carry " +
+                "Valhalla guidance only where the match is verified, or a complete Valhalla route where it is not — never an " +
+                "unverified mix. The route card names the source used.",
             lang,
         ),
     ) {
