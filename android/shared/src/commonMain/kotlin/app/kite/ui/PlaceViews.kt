@@ -119,7 +119,7 @@ fun PlaceHeader(model: AppModel, place: Place) {
                     .heightIn(min = 54.dp)
                     .auroraCard(CircleShape, selected = saved)
                     .clickable { AppSettings.toggleSaved(place) }
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -129,7 +129,7 @@ fun PlaceHeader(model: AppModel, place: Place) {
                     tint = if (saved) Aurora.favoritePink(dark) else primaryText,
                     modifier = Modifier.size(20.dp),
                 )
-                Text(if (saved) "Saved" else "Save", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                Text(if (saved) "Saved" else "Save", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -188,7 +188,7 @@ fun PlaceBody(model: AppModel, place: Place) {
                     Box(
                         Modifier
                             .weight(1f)
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 44.dp)
                             .clip(CircleShape)
                             .then(if (on) Modifier.background(Aurora.ctaGradient) else Modifier)
                             .clickable { tab = id },
@@ -663,8 +663,8 @@ fun LineChip(leg: TransitLeg) {
     val bg = Color(0xFF000000 or bgHex)
     val fg = Color(0xFF000000 or TransitStyle.readableText(leg.textColor, bgHex))
     val edge = if (dark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.12f)
-    Row(Modifier.height(22.dp).clip(RoundedCornerShape(5.dp)).background(bg)
-        .border(1.dp, edge, RoundedCornerShape(5.dp)).padding(horizontal = 6.dp),
+    Row(Modifier.heightIn(min = 22.dp).clip(RoundedCornerShape(5.dp)).background(bg)
+        .border(1.dp, edge, RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
             Icon(vehicleIcon(leg.vehicle), null, tint = fg, modifier = Modifier.size(12.dp))
@@ -673,7 +673,7 @@ fun LineChip(leg: TransitLeg) {
                 Icon(Icons.Filled.FlashOn, null, tint = fg, modifier = Modifier.size(7.dp).align(Alignment.TopEnd))
             }
         }
-        Text(leg.line.ifEmpty { leg.vehicle.label }, fontSize = KType.caption, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+        Text(leg.line.ifEmpty { leg.vehicle.label }, fontSize = KType.caption, fontWeight = FontWeight.Bold, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

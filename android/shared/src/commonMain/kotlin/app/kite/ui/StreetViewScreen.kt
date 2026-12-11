@@ -53,7 +53,7 @@ fun StreetViewScreen(req: StreetViewRequest, close: () -> Unit) {
                 Text("Street View", fontSize = KType.caption, color = Color.White.copy(alpha = 0.8f))
             }
         }
-        Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp).height(42.dp).clip(CircleShape)
+        Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp).heightIn(min = 44.dp).clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.5f)).border(0.75.dp, Color.White.copy(alpha = 0.25f), CircleShape)
             .tap { Phone.open("https://www.google.com/maps/@?api=1&map_action=pano&pano=${req.pano.id}&heading=${req.heading.toInt()}") }
             .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

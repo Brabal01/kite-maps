@@ -134,9 +134,12 @@ fun DirectionsOverlay(model: AppModel) {
                 contentAlignment = Alignment.TopCenter) {
                 AvoidRoadCard(model, d)
             }
-            Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 12.dp).padding(end = 16.dp)
-                .align(Alignment.TopEnd)) {
-                LocateButton(model)
+            // The avoid card owns this corner while it is up: no Locate button on top of it.
+            if (model.avoidAsk == null && !model.avoidBusy) {
+                Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 12.dp).padding(end = 16.dp)
+                    .align(Alignment.TopEnd)) {
+                    LocateButton(model)
+                }
             }
         }
     }
@@ -232,7 +235,7 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
             if (state.reversed) DestinationRow(model, state, "From ${state.destination.name}") else OriginRow(model, state)
             state.stops.forEachIndexed { i, stop ->
                 HorizontalDivider(Modifier.padding(start = 30.dp))
-                Row(Modifier.height(52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(18.dp).clip(CircleShape).background(secondaryText), contentAlignment = Alignment.Center) {
                         Text("${i + 1}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
@@ -313,7 +316,7 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
  */
 @Composable
 private fun OriginRow(model: AppModel, state: DirectionsState) {
-    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(if (state.origin == null) Icons.Filled.MyLocation else Icons.Outlined.Circle, null,
             tint = if (state.reversed) Vela.closed else Vela.tealLight, modifier = Modifier.size(18.dp))
         Text(state.origin?.name ?: "Your location", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
@@ -329,7 +332,7 @@ private fun OriginRow(model: AppModel, state: DirectionsState) {
 
 @Composable
 private fun DestinationRow(model: AppModel, state: DirectionsState, label: String) {
-    Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.Filled.Place, null, tint = Aurora.pinPink, modifier = Modifier.size(18.dp))
         Text(label, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).tap { model.pickingDestination = true })
@@ -351,8 +354,10 @@ fun AvoidRoadCard(model: AppModel, state: DirectionsState) {
             // Two lines rather than a cut-off name ("Avoid Russell Boule…").
             Text("Avoid ${ask.road ?: "this road"}?", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2, lineHeight = 20.sp,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text("Cancel", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = secondaryText, modifier = Modifier.tap { model.avoidAsk = null }.padding(6.dp))
-            Box(Modifier.height(40.dp).clip(CircleShape).background(Vela.accent(dark)).tap { model.avoidRoad() }.padding(horizontal = 16.dp),
+            Box(Modifier.heightIn(min = 44.dp).tap { model.avoidAsk = null }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                Text("Cancel", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
+            }
+            Box(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.accent(dark)).tap { model.avoidRoad() }.padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center) {
                 Text("Avoid", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = Vela.onAccent(dark))
             }
@@ -367,7 +372,9 @@ fun AvoidRoadCard(model: AppModel, state: DirectionsState) {
             Icon(Icons.Filled.Block, null, tint = Vela.closed, modifier = Modifier.size(18.dp))
             Text("Avoiding ${avoidNames(state.avoidNames)}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            Text("Undo", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Vela.accentText(dark), modifier = Modifier.tap { model.undoAvoid() })
+            Box(Modifier.heightIn(min = 44.dp).tap { model.undoAvoid() }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                Text("Undo", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Vela.accentText(dark))
+            }
         }
     }
 }
@@ -687,7 +694,7 @@ private fun PreviewLine(model: AppModel, d: DirectionsState) {
         Text("Preview plan. Keep it, or navigate from where you are.", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
             color = secondaryText, modifier = Modifier.weight(1f))
         Box(
-            Modifier.height(38.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.navigateFromCurrentLocation() }
+            Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.navigateFromCurrentLocation() }
                 .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -746,8 +753,9 @@ fun EndpointMapPickerOverlay(model: AppModel) {
 
 @Composable
 fun ModeTabs(model: AppModel, state: DirectionsState) {
-    // Four equal tiles, always all in view, so the right one is easy to hit.
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Four equal tiles, always all in view, so the right one is easy to hit. The row
+    // takes the tallest tile's height so loading and loaded tiles share one baseline.
+    Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TravelMode.entries.forEach { m ->
             ModeTile(modeIcon(m), !state.transit && m == state.mode, m in state.loading,
                 state.routes[m]?.firstOrNull()?.let { Fmt.shortDuration(it.durationSeconds) }) { model.setMode(m) }
@@ -765,6 +773,7 @@ private fun RowScope.ModeTile(icon: ImageVector, on: Boolean, loading: Boolean, 
     Column(
         Modifier
             .weight(1f)
+            .fillMaxHeight()
             .heightIn(min = 54.dp)
             .clip(RoundedCornerShape(18.dp))
             .then(
@@ -967,7 +976,7 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
         )
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             listOf("Now", "Depart at", "Arrive by").forEachIndexed { i, label ->
-                SegmentedButton(kind == i, { kind = i; model.setTransitTime(i, whenAt) }, SegmentedButtonDefaults.itemShape(i, 3)) { Text(label, maxLines = 1) }
+                SegmentedButton(kind == i, { kind = i; model.setTransitTime(i, whenAt) }, SegmentedButtonDefaults.itemShape(i, 3)) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
         if (kind != 0) {
@@ -976,7 +985,7 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
                 Text(LocalFormat.dateTime(whenAt),
                     fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Vela.chip(LocalDark.current)).tap { picking = true }
-                        .padding(horizontal = 10.dp, vertical = 6.dp))
+                        .padding(horizontal = 10.dp, vertical = 12.dp))
             }
         }
     }
@@ -1199,7 +1208,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
+                AuroraSheetGrabber()
             }
             Column(
                 Modifier.fillMaxWidth().weight(1f).padding(horizontal = 18.dp).padding(bottom = 12.dp),
@@ -1209,7 +1218,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     if (ride != null) LineChip(ride)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(if (state.loading && trip == null && ride == null) "Loading line…" else "Line detail",
-                            fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText)
+                            fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             ride?.let { listOfNotNull(it.headsign?.let { h -> "→ $h" }, it.agencyName).joinToString(" · ") }
                                 ?: state.tripId,
@@ -1291,7 +1300,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                                     modifier = Modifier.clip(CircleShape)
                                         .background(if (active) Aurora.accent(dark) else Vela.chip(dark))
                                         .tap { model.setTransitLineFull(full) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp))
+                                        .padding(horizontal = 12.dp, vertical = 13.dp))
                             }
                         }
                     }
@@ -1418,7 +1427,7 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {
                             leg.headsign?.let { Text("→ $it", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(leg.fromName, fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(leg.fromName, fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                             leg.depart?.let { Text(clock(it), fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText) }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1433,7 +1442,7 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {
                             }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(leg.toName, fontSize = KType.caption, color = secondaryText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(leg.toName, fontSize = KType.caption, color = secondaryText, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                             leg.arrive?.let { Text(clock(it), fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = secondaryText) }
                         }
                     }
@@ -1450,13 +1459,17 @@ fun PickerPage(title: String, close: () -> Unit, content: @Composable ColumnScop
     FullScreenDialog(close) {
         val dark = LocalDark.current
         Column(Modifier.fillMaxSize().background(Vela.ground(dark)).systemBarsPadding().imePadding()) {
-            Box(Modifier.fillMaxWidth().height(56.dp)) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
                 Box(Modifier.align(Alignment.CenterStart).padding(start = 8.dp).heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(8.dp)).tap(close).padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center) {
                     Text("Cancel", fontSize = KType.body, color = Vela.accentText(dark), maxLines = 1)
                 }
-                Text(title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.align(Alignment.Center))
+                // Title reserved clear of the Cancel slot (iOS: Cancel left, actions right),
+                // ellipsized instead of running under the button at large type.
+                Text(title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 96.dp))
             }
             content()
         }
@@ -1478,7 +1491,11 @@ fun PickerSearchField(query: String, onQuery: (String) -> Unit, prompt: String, 
                 textStyle = TextStyle(fontSize = KType.body, color = primaryText, fontFamily = Rounded), cursorBrush = SolidColor(Vela.accent(dark)),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { onSearch() }))
         }
-        if (query.isNotEmpty()) Icon(Icons.Filled.Cancel, "Clear", tint = secondaryText, modifier = Modifier.size(20.dp).tap { onQuery("") })
+        if (query.isNotEmpty()) {
+            Box(Modifier.size(44.dp).tap { onQuery("") }.semantics { contentDescription = "Clear" }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Cancel, null, tint = secondaryText, modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }
 

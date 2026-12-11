@@ -111,18 +111,22 @@ fun BottomSheet(
             layoutTopClearance = topClearance
         }
     }
+    // Measured header (grabber + header content): the PEEK detent must never be
+    // shorter than the header it shows, or large Dynamic Type clips the header's
+    // last row (the Go button) out of the fixed peek height.
+    var headerHeightPx by remember { mutableIntStateOf(0) }
     fun rawHeight(d: SheetDetent): Float = with(density) {
         when (d) {
             SheetDetent.MINIMUM -> layoutMinimum.toPx()
-            SheetDetent.PEEK -> layoutPeek.toPx()
+            SheetDetent.PEEK -> maxOf(layoutPeek.toPx(), headerHeightPx.toFloat())
             SheetDetent.HALF -> containerHeight.toPx() * 0.46f
             SheetDetent.FULL -> if (layoutTopClearance > 0.dp) containerHeight.toPx() - layoutTopClearance.toPx() else containerHeight.toPx() * 0.94f
         }
     }
-    val allDetents = remember(containerHeight, layoutPeek, layoutMinimum, layoutTopClearance) {
+    val allDetents = remember(containerHeight, layoutPeek, layoutMinimum, layoutTopClearance, headerHeightPx) {
         SheetDetent.entries.sortedBy { rawHeight(it) }
     }
-    val rawHeights = remember(containerHeight, layoutPeek, layoutMinimum, layoutTopClearance) {
+    val rawHeights = remember(containerHeight, layoutPeek, layoutMinimum, layoutTopClearance, headerHeightPx) {
         allDetents.map { rawHeight(it) }
     }
     val gapPx = with(density) { 24.dp.toPx() }
@@ -206,10 +210,9 @@ fun BottomSheet(
     val reveal = SheetReveal.phase(
         liveHeightDp = liveDp.value,
         minimumDp = layoutMinimum.value,
-        peekDp = layoutPeek.value,
+        peekDp = maxOf(layoutPeek.value, with(density) { headerHeightPx.toDp().value }),
         fullDp = fullDp.value,
     )
-    var headerHeightPx by remember { mutableIntStateOf(0) }
     val headerDp = with(density) { headerHeightPx.toDp().value }
     val bodyAllowed = SheetReveal.showsBody(liveDp.value, layoutMinimum.value)
     var bodyEverShown by remember { mutableStateOf(false) }
@@ -250,7 +253,7 @@ fun BottomSheet(
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.padding(top = 10.dp, bottom = 8.dp).size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
+            AuroraSheetGrabber()
             if (SheetReveal.showsMinimumAction(reveal)) {
                 if (minimumAction != null) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) { minimumAction() }
@@ -604,8 +607,8 @@ fun IconRow(icon: ImageVector, text: String, sub: String? = null, trailing: Stri
         .padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Icon(icon, null, tint = secondaryText, modifier = Modifier.size(22.dp))
         Column(Modifier.weight(1f)) {
-            Text(text, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (sub != null) Text(sub, fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (sub != null) Text(sub, fontSize = KType.caption, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (trailing != null) Text(trailing, fontSize = KType.caption, color = secondaryText)
     }

@@ -71,7 +71,23 @@ object NavHudLayout {
         fun textWidthDp(containerWidthDp: Float): Float =
             (containerWidthDp - 2f * ROW_HORIZONTAL_PADDING_DP - ICON_BOX_DP -
                 3f * ROW_ITEM_GAP_DP - CHEVRON_BOX_DP).coerceAtLeast(0f)
+
+        /**
+         * Width budget for the arrival column inside [textWidthDp]: capped so its
+         * intrinsic width can never squeeze the duration column out (the weighted
+         * column otherwise gets only whatever the unbounded arrival leaves).
+         */
+        fun arrivalMaxWidthDp(containerWidthDp: Float): Float =
+            (textWidthDp(containerWidthDp) * 0.42f).coerceAtLeast(56f)
     }
+
+    /**
+     * Bottom lift for the rail/speed/CTA controls above the trip panel. When the
+     * Waze-info card is up, its MEASURED height (plus a gap) lifts the controls —
+     * a fixed constant left them covered by the card at every font scale.
+     */
+    fun controlsLiftDp(panelLiftDp: Float, wazeCardHeightDp: Float): Float =
+        panelLiftDp + if (wazeCardHeightDp > 0f) wazeCardHeightDp + 12f else 0f
 
     data class Anchor(
         /** Screen-space centre of the puck, in dp from the top. */
@@ -102,15 +118,23 @@ object NavHudLayout {
         northBlend: Float = 0f,
         puckHalfDp: Float = PUCK_HALF_DP,
         clearanceDp: Float = PANEL_CLEARANCE_DP,
+        headerHeightDp: Float = 0f,
     ): Anchor {
         val height = max(1f, heightDp)
         val bottom = bottomInsetDp.coerceIn(0f, height)
         val freeBottom = height - bottom
         val north = northBlend.coerceIn(0f, 1f)
-        var topInset = min(height * TOP_FRACTION, max(0f, freeBottom - 60f))
-        if (height < 500f) topInset = max(0f, min(topInset, freeBottom - 100f))
+        // The measured instruction/alert header at the top owns its stack: the puck
+        // centre (and its whole visual box) must stay clear of it, not only of the
+        // panel. Default 0 keeps the legacy reserve for callers without a header.
+        val headerReserve = if (headerHeightDp > 0f) headerHeightDp + 8f else 0f
+        var topInset = min(height * TOP_FRACTION, max(0f, freeBottom - maxOf(60f, headerReserve)))
+        if (height < 500f) topInset = max(0f, min(topInset, freeBottom - maxOf(100f, headerReserve)))
         val rawCenter = (topInset * (1f - north) + freeBottom) * 0.5f
-        val minCenter = puckHalfDp + clearanceDp
+        val minCenter = maxOf(
+            puckHalfDp + clearanceDp,
+            if (headerHeightDp > 0f) headerHeightDp + puckHalfDp + clearanceDp else 0f,
+        )
         val maxCenter = freeBottom - puckHalfDp - clearanceDp
         val center = if (maxCenter >= minCenter) {
             rawCenter.coerceIn(minCenter, maxCenter)

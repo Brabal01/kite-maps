@@ -41,3 +41,33 @@ object SpeedHudLayout {
      */
     fun textScale(fontScale: Float): Float = 1f / fontScale.coerceIn(1f, 3.2f)
 }
+
+/**
+ * Lane-strip sizing: the tier width by lane count is a maximum, never a fixed
+ * size — at compact widths the fixed tiers overflow the screen before the advice
+ * text gets any room. The strip shrinks toward [MIN_LANE_DP] to fit its budget.
+ */
+object LaneHudLayout {
+    const val GAP_DP = 5f
+    const val MIN_LANE_DP = 24f
+
+    fun tierWidthDp(count: Int): Float = when {
+        count <= 6 -> 44f
+        count <= 8 -> 36f
+        else -> 30f
+    }
+
+    /** Per-lane width so [count] lanes plus gaps fit [availableDp]. */
+    fun laneWidthDp(count: Int, availableDp: Float): Float {
+        val tier = tierWidthDp(count)
+        if (count <= 0 || !availableDp.isFinite() || availableDp <= 0f) return tier
+        val fit = (availableDp - GAP_DP * (count - 1)) / count
+        return minOf(tier, maxOf(MIN_LANE_DP, fit))
+    }
+
+    /** Total strip width (lanes + gaps) at the derived per-lane width. */
+    fun stripWidthDp(count: Int, availableDp: Float): Float {
+        if (count <= 0) return 0f
+        return laneWidthDp(count, availableDp) * count + GAP_DP * (count - 1)
+    }
+}

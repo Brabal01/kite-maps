@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -842,14 +843,20 @@ private fun MapSettings(model: AppModel) {
 @Composable
 fun <T> Segmented(options: List<T>, value: T, label: (T) -> String, set: (T) -> Unit) {
     val dark = LocalDark.current
+    // Segments keep the full 48dp contract height INSIDE the container padding, and
+    // more than three options scroll instead of truncating their labels at 320dp.
+    val scrollable = options.size > 3
     Row(
-        Modifier.fillMaxWidth().heightIn(min = SettingsLayout.MIN_TOUCH_TARGET_DP.dp)
-            .clip(RoundedCornerShape(12.dp)).background(Vela.chip(dark)).padding(3.dp),
+        Modifier.fillMaxWidth().heightIn(min = (SettingsLayout.MIN_TOUCH_TARGET_DP + 6).dp)
+            .clip(RoundedCornerShape(12.dp)).background(Vela.chip(dark)).padding(3.dp)
+            .then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
     ) {
         options.forEach { o ->
             val on = o == value
             Box(
-                Modifier.weight(1f).fillMaxHeight()
+                Modifier
+                    .then(if (scrollable) Modifier.widthIn(min = 88.dp) else Modifier.weight(1f))
+                    .fillMaxHeight()
                     .clip(RoundedCornerShape(9.dp))
                     .background(if (on) Vela.surface(dark) else Color.Transparent)
                     .border(1.dp, if (on) Aurora.activeBorder(dark) else Color.Transparent, RoundedCornerShape(9.dp))
@@ -1569,23 +1576,35 @@ private fun TransitToggleCard(
 ) {
     val dark = LocalDark.current
     val tint = featureColor(role)
-    Column(
+    BoxWithConstraints(
         modifier.heightIn(min = 108.dp).clip(AuroraSettings.rowShape).background(Vela.chip(dark))
             .border(if (checked) 2.dp else 1.dp, if (checked) tint else Aurora.border(dark), AuroraSettings.rowShape)
             .tap { onToggle(!checked) }
             .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            FeatureIconBox(role, size = 32)
-            Switch(checked = checked, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = title })
+        val compactCard = maxWidth < 104.dp
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Below ~104dp the icon+switch row cannot fit side by side (they overlap):
+            // stack them, switch at the end, instead of SpaceBetween going negative.
+            if (compactCard) {
+                FeatureIconBox(role, size = 32)
+                Switch(
+                    checked = checked, onCheckedChange = onToggle,
+                    modifier = Modifier.align(Alignment.End).semantics { contentDescription = title },
+                )
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    FeatureIconBox(role, size = 32)
+                    Switch(checked = checked, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = title })
+                }
+            }
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(status, fontSize = KType.caption2, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(status, fontSize = KType.caption2, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

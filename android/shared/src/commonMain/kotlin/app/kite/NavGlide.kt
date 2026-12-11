@@ -32,6 +32,8 @@ class NavGlide {
      * on every drag/animation frame; the camera and the Compose puck read the same value.
      */
     var bottomInsetDp by mutableFloatStateOf(NavHudLayout.DEFAULT_BOTTOM_INSET_DP)
+    /** Measured instruction/alert header height: the puck anchor keeps clear of it. */
+    var headerHeightDp by mutableFloatStateOf(0f)
     /**
      * True while the camera follows the car: the car then always sits at the same spot on screen,
      * so the navigation screen draws it there itself (steady, never fading) instead of the map.
@@ -49,8 +51,8 @@ class NavGlide {
         fun topInset(height: Float, bottom: Float = BOTTOM_INSET): Float =
             NavHudLayout.anchor(height, bottom).topPadding
         /** The car's height on a screen [height] dp tall, for things drawn next to it. */
-        fun carY(height: Float, north: Float = 0f, bottom: Float = BOTTOM_INSET): Float =
-            NavHudLayout.anchor(height, bottom, north).centerY
+        fun carY(height: Float, north: Float = 0f, bottom: Float = BOTTOM_INSET, header: Float = 0f): Float =
+            NavHudLayout.anchor(height, bottom, north, headerHeightDp = header).centerY
         const val PUCK = "vela-puck"
     }
 
@@ -264,7 +266,7 @@ class NavGlide {
             // The puck and the camera consume one shared, panel-aware anchor. A live panel height
             // is in this signature, so a drag changes both in the same frame; an unchanged camera
             // at a stop is not submitted again.
-            val anchor = NavHudLayout.anchor(heightDp, bottomInsetDp, northBlend.toFloat())
+            val anchor = NavHudLayout.anchor(heightDp, bottomInsetDp, northBlend.toFloat(), headerHeightDp = headerHeightDp)
             val camera = CameraSig(
                 coord = coordNow, zoom = zoom, bearing = heading,
                 tilt = shownPitch, topPadding = anchor.topPadding, bottomPadding = anchor.bottomPadding,

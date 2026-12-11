@@ -308,13 +308,20 @@ private fun HomeTransportModeRow(
     modifier: Modifier = Modifier,
 ) {
     val dark = LocalDark.current
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Below ~360dp the four weighted pills truncate their labels ("Transit" needs
+        // ~51dp but gets ~30dp): scroll intrinsic-width pills instead, like the
+        // transit filter chips. Wider screens keep the equal-weight row.
+        val compact = maxWidth < 360.dp
+    Row(
+        Modifier.then(if (compact) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth()),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
         @Composable
-        fun RowScope.pill(active: Boolean, icon: ImageVector, label: String, onClick: () -> Unit) {
+        fun RowScope.pill(active: Boolean, icon: ImageVector, label: String, chipModifier: Modifier, onClick: () -> Unit) {
             val fg = if (active) Color.White else Aurora.textPrimary(dark)
             Row(
-                Modifier
-                    .weight(1f)
+                chipModifier
                     .heightIn(min = 44.dp)
                     .shadow(if (dark) 6.dp else 4.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.18f))
                     .clip(CircleShape)
@@ -336,10 +343,12 @@ private fun HomeTransportModeRow(
                 Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        pill(selectedMode == TravelMode.DRIVE, Icons.Filled.DirectionsCar, "Drive") { onSelectMode(TravelMode.DRIVE) }
-        pill(false, Icons.Filled.Tram, "Transit") { onTransitHint() }
-        pill(selectedMode == TravelMode.BIKE, Icons.AutoMirrored.Filled.DirectionsBike, "Cycle") { onSelectMode(TravelMode.BIKE) }
-        pill(selectedMode == TravelMode.WALK, Icons.AutoMirrored.Filled.DirectionsWalk, "Walk") { onSelectMode(TravelMode.WALK) }
+        val chipMod = if (compact) Modifier.widthIn(min = 92.dp) else Modifier.weight(1f)
+        pill(selectedMode == TravelMode.DRIVE, Icons.Filled.DirectionsCar, "Drive", chipMod) { onSelectMode(TravelMode.DRIVE) }
+        pill(false, Icons.Filled.Tram, "Transit", chipMod) { onTransitHint() }
+        pill(selectedMode == TravelMode.BIKE, Icons.AutoMirrored.Filled.DirectionsBike, "Cycle", chipMod) { onSelectMode(TravelMode.BIKE) }
+        pill(selectedMode == TravelMode.WALK, Icons.AutoMirrored.Filled.DirectionsWalk, "Walk", chipMod) { onSelectMode(TravelMode.WALK) }
+    }
     }
 }
 

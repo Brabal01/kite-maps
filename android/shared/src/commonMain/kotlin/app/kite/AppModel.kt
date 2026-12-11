@@ -266,6 +266,9 @@ class AppModel {
     val mapLaidOut: Boolean get() = mapLayoutWidth > 1 && mapLayoutHeight > 1
     /** Actual navigation sheet height (including the bottom safe area), written by NavigationOverlay. */
     var navPanelHeightDp by mutableStateOf(96f)
+
+    /** Measured height of the Waze-info toast while it is up; lifts guidance controls clear of it. */
+    var wazeInfoCardHeightDp by mutableStateOf(0f)
     /** Actual measured top banner height (including the status bar), for preview camera padding. */
     var navHeaderHeightDp by mutableStateOf(240f)
     /** Measured top map card and bottom planning sheet, for a full-route fit that uses free map. */
