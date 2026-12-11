@@ -143,35 +143,124 @@ object Overpass {
         return AlongRoute(cams.values.toList(), ways, CameraAlerts.merge(zones, emptyList()), signalsOnRoute(signals, line, wayBearings, wayLines))
     }
 
+    /** Windows asked in one batch/generation step: near coverage first, never the whole route at once. */
+    const val SIGNAL_BATCH_WINDOWS = 4
+
     /**
-     * Bounded exact-route signal evidence: null means no window was answered at all (source
-     * failure); a non-null result with fewer answered than total windows is partial, and an
-     * answered-empty complete result means the corridor genuinely holds no proven signal.
+     * Bounded exact-route signal evidence for one batch: null means no window was answered at
+     * all (source failure); a non-null result with fewer cleanly answered than total windows
+     * is partial (failed or remark-bearing windows included), [coveredUntilMeters] is the end
+     * of the contiguous clean prefix, and [exhausted] means nothing remains beyond it.
      */
     data class RouteSignalsResult(
         val signals: List<RoadSignal>,
         val answeredWindows: Int,
         val totalWindows: Int,
+        val coveredUntilMeters: Double = 0.0,
+        val totalMeters: Double = 0.0,
+        val partialWindows: Int = 0,
     ) {
+        /** This batch answered completely (every batch window clean). */
         val complete: Boolean get() = totalWindows > 0 && answeredWindows >= totalWindows
+        /** No fetchable window remains beyond [coveredUntilMeters]. */
+        val exhausted: Boolean get() = totalMeters <= 0.0 || coveredUntilMeters >= totalMeters - 1.0
     }
 
-    /** Near-first windows of [line] as (start metres along the whole route, slice). Contiguous, no gaps. */
+    /**
+     * Near-first windows of [line] as (start metres along the whole route, slice), contiguous
+     * with no gaps. A route crossing the antimeridian is windowed per unwrapped run of
+     * vertices (haversine cumulative stays correct across the jump; raw longitude
+     * interpolation inside a slice never spans it), so no slice is ever near-worldwide.
+     */
     fun signalWindows(line: List<LatLng>): List<Pair<Double, List<LatLng>>> {
         if (line.size < 2) return emptyList()
         val cum = Geo.cumulative(line)
         val total = cum.last()
         val window = if (total <= 20_000.0) 2_000.0 else 5_000.0
         val out = mutableListOf<Pair<Double, List<LatLng>>>()
-        var from = 0.0
-        while (from < total) {
-            val to = min(total, from + window)
-            val slice = Geo.slice(line, from, to, cum)
-            if (slice.size >= 2) out += from to slice
-            from = to
+        // Vertex runs split at antimeridian jumps (|dlng| > 180): (first index, line run).
+        val runs = mutableListOf<Pair<Int, List<LatLng>>>()
+        var runStart = 0
+        for (i in 1 until line.size) {
+            if (abs(line[i].lng - line[i - 1].lng) > 180.0) {
+                runs += runStart to line.subList(runStart, i)
+                runStart = i
+            }
+        }
+        runs += runStart to line.subList(runStart, line.size)
+        for ((index, run) in runs) {
+            if (run.size < 2) continue
+            val base = cum[index]
+            val runCum = DoubleArray(run.size) { cum[index + it] - base }
+            var from = 0.0
+            while (from < runCum.last()) {
+                val to = min(runCum.last(), from + window)
+                val slice = Geo.slice(run, from, to, runCum)
+                if (slice.size >= 2) out += (base + from) to slice
+                from = to
+            }
         }
         return out
     }
+
+    /** The next bounded batch of windows at or after [fromMeters]: at most [maxWindows], never refetched. */
+    fun signalBatchWindows(
+        line: List<LatLng>,
+        fromMeters: Double,
+        maxWindows: Int = SIGNAL_BATCH_WINDOWS,
+    ): List<Pair<Double, List<LatLng>>> =
+        signalWindows(line).filter { it.first >= fromMeters - 1.0 }.take(maxWindows.coerceAtLeast(0))
+
+    data class SignalBox(val south: Double, val west: Double, val north: Double, val east: Double)
+
+    /**
+     * Query boxes for one window slice: per unwrapped run, padded ~150 m, clamped at the
+     * antimeridian with a twin box on the other edge when the pad crosses it. A wrapped
+     * slice therefore yields small edge boxes, never a near-worldwide min/max box.
+     */
+    fun signalWindowBoxes(slice: List<LatLng>): List<SignalBox> {
+        if (slice.isEmpty()) return emptyList()
+        val pad = 0.0015
+        val boxes = mutableListOf<SignalBox>()
+        fun addRun(run: List<LatLng>) {
+            val south = run.minOf { it.lat } - pad
+            val north = run.maxOf { it.lat } + pad
+            val west = run.minOf { it.lng } - pad
+            val east = run.maxOf { it.lng } + pad
+            when {
+                east > 180.0 -> {
+                    boxes += SignalBox(south, west, north, 180.0)
+                    boxes += SignalBox(south, -180.0, north, east - 360.0)
+                }
+                west < -180.0 -> {
+                    boxes += SignalBox(south, -180.0, north, east)
+                    boxes += SignalBox(south, west + 360.0, north, 180.0)
+                }
+                else -> boxes += SignalBox(south, west, north, east)
+            }
+        }
+        var runStart = 0
+        for (i in 1 until slice.size) {
+            if (abs(slice[i].lng - slice[i - 1].lng) > 180.0) {
+                addRun(slice.subList(runStart, i))
+                runStart = i
+            }
+        }
+        addRun(slice.subList(runStart, slice.size))
+        return boxes
+    }
+
+    /** Any Overpass `remark` at all: the answer may be partial even when it carries elements. */
+    fun hasRemark(data: ByteArray): Boolean =
+        (Json.obj(data)?.get("remark") as? String)?.isNotBlank() == true
+
+    /**
+     * A window answer counts only when it is complete data with no remark: HTTP-200
+     * error/remark bodies (timeout remarks sometimes ride along partial elements)
+     * are classified out, never served as a finished window.
+     */
+    fun windowAnswered(data: ByteArray?): Boolean =
+        data != null && parse(data) != null && !timedOut(data) && !hasRemark(data)
 
     /** One bounded window question: signal nodes in the box plus every highway way through them. */
     fun signalsWindowQuery(south: Double, west: Double, north: Double, east: Double): String {
@@ -181,32 +270,59 @@ object Overpass {
     }
 
     /**
-     * Signals for a whole route, fetched window by window nearest-first so planning and Start
-     * see the near stretch without waiting for the far end (or for one route-wide question to
-     * time out). Each answered window is validated against its own slice, offset back onto the
-     * whole route, merged by stable id, remembered in the road cache with its parent-way
-     * topology, and reported through [onWindow] before the next window starts.
+     * Signals for one bounded batch of a route, fetched window by window nearest-first so
+     * planning and Start see the near stretch without waiting for the far end (or for one
+     * route-wide question to time out), and a 1000 km route never triggers hundreds of
+     * windows in one generation: at most [maxWindows] windows from [fromMeters] are asked.
+     * Each window is validated against its own slice, offset back onto the whole route,
+     * merged by stable id, remembered in the road cache with its parent-way topology, and
+     * reported through [onWindow] before the next window starts. Windows answered only
+     * partially (a missing box, or an HTTP-200 remark body rejected by [windowAnswered])
+     * still contribute their usable evidence but do not advance [RouteSignalsResult.coveredUntilMeters]
+     * past the first such window, so a later batch retries exactly there.
      */
     suspend fun signalsAlongRoute(
         line: List<LatLng>,
         onWindow: suspend (List<RoadSignal>) -> Unit = {},
+        fromMeters: Double = 0.0,
+        maxWindows: Int = SIGNAL_BATCH_WINDOWS,
     ): RouteSignalsResult? {
-        val windows = signalWindows(line)
-        if (windows.isEmpty()) return RouteSignalsResult(emptyList(), 0, 0)
+        val total = if (line.size >= 2) Geo.cumulative(line).last() else 0.0
+        val windows = signalBatchWindows(line, fromMeters, maxWindows)
+        if (windows.isEmpty()) {
+            // Nothing fetchable at/after fromMeters (route end, or only single-point
+            // antimeridian runs remain): the covered stretch is everything there is.
+            return RouteSignalsResult(emptyList(), 0, 0, coveredUntilMeters = total, totalMeters = total)
+        }
         var merged: List<RoadSignal> = emptyList()
         var answered = 0
+        var partial = 0
+        var sawUsableData = false
+        var coveredUntil = fromMeters
+        var prefixBroken = false
         for ((start, slice) in windows) {
-            val pad = 0.0015
-            val data = firstAnswer(
-                signalsWindowQuery(
-                    slice.minOf { it.lat } - pad, slice.minOf { it.lng } - pad,
-                    slice.maxOf { it.lat } + pad, slice.maxOf { it.lng } + pad,
-                ),
-            ) { parse(it) != null } ?: continue
-            answered++
-            val nodes = parseSignalNodes(data)
-            val bearings = signalWayBearings(data)
-            val lines = signalWayLines(data)
+            val boxes = signalWindowBoxes(slice)
+            val datas = boxes.map { box ->
+                firstAnswer(signalsWindowQuery(box.south, box.west, box.north, box.east)) { windowAnswered(it) }
+            }
+            val clean = datas.all { it != null }
+            val usable = datas.filterNotNull()
+            if (clean) {
+                answered++
+                if (!prefixBroken) coveredUntil = start + Geo.length(slice)
+            } else {
+                partial++
+                prefixBroken = true
+            }
+            if (usable.isEmpty()) continue
+            sawUsableData = true
+            val nodes = usable.flatMap { parseSignalNodes(it) }
+            val bearings = mutableMapOf<Long, List<Double>>()
+            val lines = mutableMapOf<Long, List<List<LatLng>>>()
+            for (data in usable) {
+                for ((node, b) in signalWayBearings(data)) bearings[node] = b
+                for ((node, l) in signalWayLines(data)) lines[node] = lines[node].orEmpty() + l
+            }
             RoadCache.shared.add(emptyList(), emptyList(), nodes, bearings, lines)
             val local = signalsOnRoute(nodes, slice, bearings, lines).map { s ->
                 if (start > 0.0) s.copy(alongMeters = s.alongMeters?.plus(start)) else s
@@ -214,8 +330,15 @@ object Overpass {
             merged = Signals.mergeSignals(merged, local)
             onWindow(local)
         }
-        if (answered == 0) return null
-        return RouteSignalsResult(merged, answered, windows.size)
+        if (answered == 0 && !sawUsableData) return null
+        return RouteSignalsResult(
+            signals = merged,
+            answeredWindows = answered,
+            totalWindows = windows.size,
+            coveredUntilMeters = coveredUntil,
+            totalMeters = total,
+            partialWindows = partial,
+        )
     }
 
     /** [line] cut into runs of about [meters], each sharing its first point with the last run's end. */

@@ -565,6 +565,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         announce(p)
         refreshMeasuredFlow()
         maybeLoadTurnLanes()
+        rollSignalCoverage(p)
         checkTraffic(p, loc)
         checkCameras(p)
         checkWaze(p)
@@ -856,25 +857,17 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val prefetched = RouteSignalPrefetch.take(id)
         prefetched?.let { mergeSignals(it) }
         scope.launch {
-            val signals = prefetched
-                ?: RouteSignalPrefetch.await(id)
-                ?: Overpass.signalsAlongRoute(line)?.signals
-                ?: return@launch
-            if (route.id != id) return@launch
-            mergeSignals(signals)
-        }
-        val cum = Geo.cumulative(line)
-        // A long drive's route-wide multi-piece query can take a while. Publish a short exact
-        // lookahead first, independently of the Valhalla limit matcher, so near-term lights,
-        // STOP signs and crossings do not wait for the far end. The full answer below merges by
-        // stable id and cannot erase these early results.
-        if (cum.last() > 8000) {
-            val start = Geo.slice(line, 0.0, 6000.0, cum)
-            scope.launch {
-                val near = Overpass.signalsAlongRoute(start)?.signals ?: return@launch
-                if (route.id != id) return@launch
-                mergeSignals(near)
+            // Coalesce with the prefetch generation instead of asking the mirrors again
+            // behind its back: join its batches, or (reroute/new generation) warm it once.
+            // Coverage then rolls forward with progress via rollSignalCoverage, bounded to
+            // the near horizon — a 1000 km route never queues hundreds of windows at Start.
+            var signals = prefetched ?: RouteSignalPrefetch.await(id)
+            if (signals == null && route.id == id) {
+                RouteSignalPrefetch.warm(scope, route)
+                signals = RouteSignalPrefetch.await(id)
             }
+            if (signals == null || route.id != id) return@launch
+            mergeSignals(signals)
         }
         scope.launch {
             val limits = !matcher.await()
@@ -911,12 +904,26 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val prefetched = RouteSignalPrefetch.take(id)
         prefetched?.let { mergeSignals(crossings(it)) }
         scope.launch {
-            val found = prefetched
-                ?: RouteSignalPrefetch.await(id)
-                ?: Overpass.signalsAlongRoute(line)?.signals
-                ?: return@launch
-            if (route.id != id) return@launch
+            var found = prefetched ?: RouteSignalPrefetch.await(id)
+            if (found == null && route.id == id) {
+                RouteSignalPrefetch.warm(scope, route)
+                found = RouteSignalPrefetch.await(id)
+            }
+            if (found == null || route.id != id) return@launch
             mergeSignals(crossings(found))
+        }
+    }
+
+    /**
+     * Roll the shared prefetch generation's window coverage forward with progress.
+     * Coalesced inside [RouteSignalPrefetch]: a call while batches run only raises
+     * the horizon, a call when covered asks nothing — never a request per GPS tick.
+     * Newly published windows merge into the guidance set by stable id.
+     */
+    private fun rollSignalCoverage(p: RouteTracker.Progress) {
+        if (quiet || demoAlerts) return
+        RouteSignalPrefetch.extend(scope, route, p.alongMeters) {
+            RouteSignalPrefetch.peek(route.id)?.let { mergeSignals(it) }
         }
     }
 

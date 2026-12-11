@@ -108,6 +108,33 @@ the device symptom before rendering was reached.
 - Mirror availability is external (one was at capacity, two error-served during
   probing); the window fetch races the same mirrors one window at a time.
 
+## Follow-up (review at 9344ef9): generation budget, rolling coverage, antimeridian, remarks
+
+- **Window budget per generation.** `signalsAlongRoute` now takes `fromMeters`/`maxWindows`
+  (default batch = 4 windows); a 1000 km route has ~200 windows in total but one batch asks
+  at most 4 (~8–20 km). `signalBatchWindows` is the pure planner behind it.
+- **Rolling, coalesced coverage.** `RouteSignalPrefetch.extend(scope, route, nearMeters)`
+  rolls the same generation forward as guidance progress advances (horizon =
+  progress + 8 km); calls while batches run only raise the pending horizon, calls when
+  covered/exhausted/in failure-backoff ask nothing. `Navigator.rollSignalCoverage` is the
+  single per-progress hook; per-window publishes merge into guidance by stable id.
+  Navigator Start/walking fallbacks now coalesce through the prefetch generation
+  (`warm` once + `await`) instead of asking behind its back; the old >8 km slice launch
+  was removed (initial batch covers ≥8 km; short routes ≤20 km fetch whole at planning).
+- **Antimeridian.** `signalWindows` splits vertex runs at |Δlng| > 180° (haversine cumulative
+  stays correct across the jump) and `signalWindowBoxes` emits per-run edge boxes with
+  twin boxes when the ~150 m pad crosses ±180° — never a near-worldwide min/max box.
+- **Remarks are not completeness.** `windowAnswered` requires parseable data **and**
+  `!timedOut` **and** no `remark` at all; partially-answered windows contribute usable
+  evidence but never advance `coveredUntilMeters` past the first partial window, and
+  `RouteSignalsResult.complete` is batch-scoped (`exhausted` tracked separately).
+- **Real positives captured live:** STOP node 13464169761 (Sokolovská, `direction=backward`)
+  accepted only travelling reversed along its own way; level crossings 12471834144/45
+  accepted on the driveway they traverse, rejected from a parallel road. Both distilled
+  into `AuroraStageAFollowUpTests` with captured coordinates; deterministic regressions
+  also cover the 1000 km batch bound, rolling/coalesced/backoff behaviour, wrapped
+  bounds, and remark classification. Full suite: 698 tests green; iOS arm64 compiles.
+
 ## Physical iPhone checklist (Stage A)
 
 1. Olomouc: plan Hodolanská → Husova drive; planning (Apple + MapLibre) shows

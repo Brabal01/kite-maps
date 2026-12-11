@@ -197,7 +197,7 @@ class AuroraStageASignalPipelineTests {
         val origCache = RouteSignalPrefetch.cacheFallback
         try {
             RouteSignalPrefetch.invalidate()
-            RouteSignalPrefetch.detailedFetcher = { _, onWindow ->
+            RouteSignalPrefetch.detailedFetcher = { _, _, onWindow ->
                 onWindow(listOf(first))
                 gate.await()
                 onWindow(listOf(second))
@@ -212,11 +212,11 @@ class AuroraStageASignalPipelineTests {
             assertEquals(listOf(first), RouteSignalPrefetch.peek(r.id),
                 "the near window paints in planning while far windows are still loading")
             assertEquals(RouteSignalPrefetch.Status.READY, RouteSignalPrefetch.status)
-            assertEquals("prefetch=ready(1)", RouteSignalPrefetch.diagnostics())
+            assertTrue(RouteSignalPrefetch.diagnostics().startsWith("prefetch=ready(1)"), RouteSignalPrefetch.diagnostics())
 
             gate.complete(Unit)
             assertEquals(listOf(first, second), withTimeout(5_000) { RouteSignalPrefetch.await(r.id) })
-            assertEquals("prefetch=ready(2)", RouteSignalPrefetch.diagnostics())
+            assertTrue(RouteSignalPrefetch.diagnostics().startsWith("prefetch=ready(2)"), RouteSignalPrefetch.diagnostics())
         } finally {
             RouteSignalPrefetch.detailedFetcher = origDetailed
             RouteSignalPrefetch.cacheFallback = origCache
@@ -233,14 +233,14 @@ class AuroraStageASignalPipelineTests {
         val origCache = RouteSignalPrefetch.cacheFallback
         try {
             RouteSignalPrefetch.invalidate()
-            RouteSignalPrefetch.detailedFetcher = { _, _ -> null }
+            RouteSignalPrefetch.detailedFetcher = { _, _, _ -> null }
             RouteSignalPrefetch.cacheFallback = { listOf(cached) }
             val r = route("route-cache")
             RouteSignalPrefetch.warm(scope, r)
             assertEquals(listOf(cached), withTimeout(5_000) { RouteSignalPrefetch.await(r.id) },
                 "a transient source failure keeps the usable cached evidence")
             assertEquals(RouteSignalPrefetch.Status.READY_FROM_CACHE, RouteSignalPrefetch.status)
-            assertEquals("prefetch=cache(1)", RouteSignalPrefetch.diagnostics())
+            assertTrue(RouteSignalPrefetch.diagnostics().startsWith("prefetch=cache(1)"), RouteSignalPrefetch.diagnostics())
         } finally {
             RouteSignalPrefetch.detailedFetcher = origDetailed
             RouteSignalPrefetch.cacheFallback = origCache
@@ -258,16 +258,16 @@ class AuroraStageASignalPipelineTests {
             RouteSignalPrefetch.cacheFallback = { emptyList() }
 
             RouteSignalPrefetch.invalidate()
-            RouteSignalPrefetch.detailedFetcher = { _, _ -> null }
+            RouteSignalPrefetch.detailedFetcher = { _, _, _ -> null }
             val failed = route("route-failed")
             RouteSignalPrefetch.warm(scope, failed)
             assertNull(withTimeout(5_000) { RouteSignalPrefetch.await(failed.id) })
             assertEquals(RouteSignalPrefetch.Status.FAILED, RouteSignalPrefetch.status)
-            assertEquals("prefetch=failed", RouteSignalPrefetch.diagnostics())
+            assertTrue(RouteSignalPrefetch.diagnostics().startsWith("prefetch=failed"), RouteSignalPrefetch.diagnostics())
             assertNull(RouteSignalPrefetch.peek(failed.id))
 
             RouteSignalPrefetch.invalidate()
-            RouteSignalPrefetch.detailedFetcher = { _, _ -> RouteSignalPrefetch.DetailedResult(emptyList(), complete = true) }
+            RouteSignalPrefetch.detailedFetcher = { _, _, _ -> RouteSignalPrefetch.DetailedResult(emptyList(), complete = true) }
             val empty = route("route-empty")
             RouteSignalPrefetch.warm(scope, empty)
             assertEquals(emptyList(), withTimeout(5_000) { RouteSignalPrefetch.await(empty.id) },
@@ -276,7 +276,7 @@ class AuroraStageASignalPipelineTests {
             assertEquals(emptyList(), RouteSignalPrefetch.peek(empty.id))
 
             RouteSignalPrefetch.invalidate()
-            RouteSignalPrefetch.detailedFetcher = { _, _ -> RouteSignalPrefetch.DetailedResult(emptyList(), complete = false) }
+            RouteSignalPrefetch.detailedFetcher = { _, _, _ -> RouteSignalPrefetch.DetailedResult(emptyList(), complete = false, exhausted = false) }
             val partial = route("route-partial")
             RouteSignalPrefetch.warm(scope, partial)
             assertNull(withTimeout(5_000) { RouteSignalPrefetch.await(partial.id) },

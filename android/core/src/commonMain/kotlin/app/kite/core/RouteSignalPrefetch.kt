@@ -32,19 +32,43 @@ import kotlin.coroutines.coroutineContext
  * diagnostics: answered ([Status.READY] / [Status.NO_EVIDENCE]), served from cache
  * ([Status.READY_FROM_CACHE]), or no window answered and nothing cached
  * ([Status.FAILED]). No coordinates appear in any of it.
+ *
+ * Stage A follow-up: one generation asks only a bounded batch of windows. Short
+ * routes (≤20 km) are fetched whole at planning; longer routes fetch the first
+ * ~8 km, then [extend] rolls coverage forward as guidance progress advances
+ * (horizon ≈ progress + 8 km), coalescing into the single in-flight job instead of
+ * launching per-tick or per-reroute duplicates. Coverage is monotonic per
+ * generation: a window is asked once, partial/failed batches stop at the first
+ * uncovered window and retry only after progress moves past a small backoff.
+ * Partial answers (including HTTP-200 remark bodies) never count as complete.
  */
 object RouteSignalPrefetch {
 
     enum class Status { IDLE, LOADING, READY, READY_FROM_CACHE, NO_EVIDENCE, FAILED }
 
-    /** One fetch's ending: the merged evidence, and whether every window answered. */
-    data class DetailedResult(val signals: List<RoadSignal>, val complete: Boolean)
+    /** One batch's ending: merged evidence, batch completeness, and coverage reached. */
+    data class DetailedResult(
+        val signals: List<RoadSignal>,
+        val complete: Boolean,
+        val exhausted: Boolean = complete,
+        val coveredUntilMeters: Double = -1.0,
+        val totalMeters: Double = 0.0,
+    )
+
+    private const val INITIAL_COVERAGE_METERS = 8_000.0
+    private const val WHOLE_ROUTE_COVERAGE_METERS = 20_000.0
+    private const val LOOKAHEAD_METERS = 8_000.0
+    private const val RETRY_BACKOFF_METERS = 500.0
 
     private var key: String? = null
     private var loaded = false
     private var ready: List<RoadSignal> = emptyList()
     private var job: Job? = null
     private var readyCallback: (() -> Unit)? = null
+    private var coveredUntil = -1.0
+    private var totalMeters = 0.0
+    private var pendingHorizon = -1.0
+    private var retryAfterMeters = 0.0
 
     var status: Status = Status.IDLE
         private set
@@ -58,7 +82,8 @@ object RouteSignalPrefetch {
     }
 
     /** Concise, coordinate-free diagnostics for the renderer signal logs. */
-    fun diagnostics(): String = "prefetch=${statusText()}"
+    fun diagnostics(): String =
+        "prefetch=${statusText()} covered=${coveredUntil.toInt().coerceAtLeast(0)}/${totalMeters.toInt()}"
 
     /** Test seam: the production fetch is the bounded exact-route window query. */
     internal var fetcher: suspend (Route) -> List<RoadSignal>? = { route ->
@@ -68,13 +93,16 @@ object RouteSignalPrefetch {
     private val productionFetcher = fetcher
 
     /**
-     * Production seam: bounded near-first windows, publishing each window as it lands.
-     * Null means no window answered (source failure); a result with `complete=false`
-     * answered only some windows.
+     * Production seam: one bounded batch of near-first windows from [fromMeters],
+     * publishing each window as it lands. Null means no window answered (source
+     * failure); a result with `complete=false` answered only part of its batch.
      */
-    internal var detailedFetcher: suspend (Route, suspend (List<RoadSignal>) -> Unit) -> DetailedResult? =
-        { route, onWindow ->
-            Overpass.signalsAlongRoute(route.polyline, onWindow)?.let { DetailedResult(it.signals, it.complete) }
+    internal var detailedFetcher: suspend (Route, Double, suspend (List<RoadSignal>) -> Unit) -> DetailedResult? =
+        { route, fromMeters, onWindow ->
+            Overpass.signalsAlongRoute(route.polyline, onWindow, fromMeters = fromMeters)
+                ?.let {
+                    DetailedResult(it.signals, it.complete, it.exhausted, it.coveredUntilMeters, it.totalMeters)
+                }
         }
 
     /** Cached usable evidence for this exact route, already direction/topology checked when stored. */
@@ -83,66 +111,158 @@ object RouteSignalPrefetch {
     }
 
     fun warm(scope: CoroutineScope, route: Route, onReady: () -> Unit = {}) {
-        if (key == route.id && (loaded || job != null)) {
-            // Keep the newest repaint request for the in-flight/landed evidence.
-            if (job != null) readyCallback = onReady
+        if (key == route.id && job != null) {
+            // Keep the newest repaint request and let the running batches honour it.
+            readyCallback = onReady
             return
         }
+        if (key == route.id && loaded) return
         key = route.id
         loaded = false
         ready = emptyList()
+        coveredUntil = -1.0
+        pendingHorizon = -1.0
+        retryAfterMeters = 0.0
+        totalMeters = if (route.polyline.size >= 2) Geo.length(route.polyline) else 0.0
         status = Status.LOADING
         readyCallback = onReady
         job?.cancel()
         job = scope.launch {
             try {
                 if (fetcher === productionFetcher) {
-                    val result = detailedFetcher(route) { piece ->
-                        if (key == route.id && piece.isNotEmpty()) {
-                            ready = Signals.mergeSignals(ready, piece)
-                            loaded = true
-                            status = Status.READY
-                            readyCallback?.invoke()
-                        }
-                    }
-                    if (key == route.id) {
-                        when {
-                            result != null && (result.signals.isNotEmpty() || result.complete) -> {
-                                ready = Signals.mergeSignals(ready, result.signals)
-                                loaded = true
-                                status = if (ready.isEmpty()) Status.NO_EVIDENCE else Status.READY
-                                readyCallback?.invoke()
-                            }
-                            else -> publishCacheOrFailure(route, result)
-                        }
-                    }
+                    val target = if (totalMeters in 1.0..WHOLE_ROUTE_COVERAGE_METERS) totalMeters
+                    else INITIAL_COVERAGE_METERS
+                    runBatches(route, target)
                 } else {
                     val found = fetcher(route)
                     if (key == route.id && found != null) {
                         ready = found
                         loaded = true
+                        coveredUntil = totalMeters
                         status = Status.READY
                         readyCallback?.invoke()
                     } else if (key == route.id) {
-                        publishCacheOrFailure(route, null)
+                        publishCacheOrFailure(route)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (key == route.id) publishCacheOrFailure(route, null)
+                if (key == route.id && coveredUntil < 0.0) publishCacheOrFailure(route)
             }
             if (job === coroutineContext[Job]) job = null
         }
     }
 
     /**
+     * Roll this generation's coverage forward so the stretch around [nearMeters]
+     * (current guidance progress) is fetched well ahead of the puck. Coalesced:
+     * while a batch job runs this only raises the horizon it will honour next;
+     * when already covered, exhausted, or in failure backoff it asks nothing.
+     * A mismatched route id starts that route's generation instead.
+     */
+    fun extend(scope: CoroutineScope, route: Route, nearMeters: Double, onReady: () -> Unit = {}) {
+        val target = nearMeters + LOOKAHEAD_METERS
+        if (key != route.id) {
+            warm(scope, route, onReady)
+            pendingHorizon = maxOf(pendingHorizon, target)
+            return
+        }
+        if (job != null) {
+            readyCallback = onReady
+            pendingHorizon = maxOf(pendingHorizon, target)
+            return
+        }
+        if (totalMeters > 0.0 && coveredUntil >= totalMeters - 1.0) return
+        if (target <= coveredUntil || nearMeters < retryAfterMeters) return
+        readyCallback = onReady
+        job = scope.launch {
+            try {
+                runBatches(route, target)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (key == route.id && coveredUntil < 0.0) publishCacheOrFailure(route)
+            }
+            if (job === coroutineContext[Job]) job = null
+        }
+    }
+
+    private suspend fun runBatches(route: Route, firstTarget: Double) {
+        var target = firstTarget
+        while (key == route.id) {
+            val from = if (coveredUntil < 0.0) 0.0 else coveredUntil
+            if (totalMeters > 0.0 && from >= totalMeters - 1.0) break
+            val result = try {
+                detailedFetcher(route, from) { piece -> publishPiece(route.id, piece) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (key != route.id) return
+            if (result == null) {
+                if (coveredUntil < 0.0) publishCacheOrFailure(route)
+                retryAfterMeters = coveredUntil.coerceAtLeast(0.0) + RETRY_BACKOFF_METERS
+                break
+            }
+            if (result.coveredUntilMeters >= 0.0) {
+                coveredUntil = maxOf(coveredUntil, result.coveredUntilMeters)
+            }
+            if (result.totalMeters > 0.0) totalMeters = result.totalMeters
+            if (result.signals.isNotEmpty()) {
+                ready = Signals.mergeSignals(ready, result.signals)
+                loaded = true
+                status = Status.READY
+                readyCallback?.invoke()
+            } else if (result.complete && ready.isEmpty()) {
+                loaded = true
+                status = Status.NO_EVIDENCE
+            }
+            if (result.exhausted) {
+                if (loaded && ready.isEmpty()) status = Status.NO_EVIDENCE
+                break
+            }
+            if (!result.complete) {
+                // Partial batch (failed/remark windows): keep any usable evidence,
+                // merge cached evidence once, and stop hammering this stretch.
+                if (ready.isEmpty()) {
+                    val cached = cacheFallback(route)
+                    if (cached.isNotEmpty()) {
+                        ready = cached
+                        loaded = true
+                        status = Status.READY_FROM_CACHE
+                        readyCallback?.invoke()
+                    } else if (!loaded) {
+                        status = Status.NO_EVIDENCE
+                    }
+                }
+                retryAfterMeters = coveredUntil.coerceAtLeast(from) + RETRY_BACKOFF_METERS
+                break
+            }
+            val desired = maxOf(target, pendingHorizon)
+            pendingHorizon = -1.0
+            if (coveredUntil >= desired) break
+            target = desired
+        }
+    }
+
+    private fun publishPiece(routeId: String, piece: List<RoadSignal>) {
+        if (key == routeId && piece.isNotEmpty()) {
+            ready = Signals.mergeSignals(ready, piece)
+            loaded = true
+            status = Status.READY
+            readyCallback?.invoke()
+        }
+    }
+
+    /**
      * The source did not (fully) answer: keep whichever cached exact-route evidence is
      * still usable, labelled as cache, rather than inventing or dropping it silently.
-     * With nothing cached the failure stays distinguishable ([Status.FAILED], or
-     * [Status.NO_EVIDENCE] when some windows answered empty) and retryable by [warm].
+     * With nothing cached the failure stays distinguishable ([Status.FAILED]) and
+     * retryable by [warm] (loaded stays false, so the next warm re-asks).
      */
-    private fun publishCacheOrFailure(route: Route, result: DetailedResult?) {
+    private fun publishCacheOrFailure(route: Route) {
         val cached = cacheFallback(route)
         if (cached.isNotEmpty()) {
             ready = Signals.mergeSignals(ready, cached)
@@ -151,7 +271,7 @@ object RouteSignalPrefetch {
             readyCallback?.invoke()
             return
         }
-        status = if (result != null && !result.complete) Status.NO_EVIDENCE else Status.FAILED
+        status = Status.FAILED
     }
 
     /**
@@ -185,6 +305,10 @@ object RouteSignalPrefetch {
         loaded = false
         ready = emptyList()
         status = Status.IDLE
+        coveredUntil = -1.0
+        totalMeters = 0.0
+        pendingHorizon = -1.0
+        retryAfterMeters = 0.0
         readyCallback = null
         job?.cancel()
         job = null
