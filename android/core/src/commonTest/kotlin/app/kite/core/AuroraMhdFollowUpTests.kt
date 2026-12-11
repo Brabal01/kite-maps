@@ -71,7 +71,9 @@ class AuroraMhdFollowUpTests {
             val gate = TransitResponseGate()
             val token = gate.begin()
             assertTrue(TransitVehicleRefresh.accepts(answer, gate, token, active = true))
-            assertTrue(TransitVehicleRefresh.publish(store, cell.key, answer))
+            // Stamp the fetch time explicitly (as applyCellAnswers does in production):
+            // presence freshness reads the cell clock, so fake-time tests must set it.
+            store.put(cell.key, answer.vehicles, now)
             val snap = store.snapshot(now)
             assertEquals(now, snap.single().positionAt)
             assertTrue(snap.single().isLive)
@@ -127,11 +129,19 @@ class AuroraMhdFollowUpTests {
         )
 
         // Re-check the cell at 30 s without inventing a newer provider position.
+        // Stage C two-clock bands: the fix may age to 90 s while presence (last
+        // successful fetch containing it) stays fresh; the old 45 s fix-only band
+        // dropped live pins between 30 s revalidations.
         store.put(cell.key, listOf(vehicle("parked", start)), start + 30_000L)
         assertTrue(store.snapshot(start + 44_000L).single().isLive)
         assertFalse(store.snapshot(start + 44_000L).single().stale)
-        assertTrue(store.snapshot(start + 46_000L).single().stale)
-        assertFalse(store.snapshot(start + 46_000L).single().isLive)
+        assertTrue(store.snapshot(start + 46_000L).single().isLive,
+            "fix age 46 s with a fetch 16 s ago is still live under the two-clock rule")
+        assertTrue(store.snapshot(start + 91_000L).single().stale,
+            "fix age 91 s is stale even though the cell was fetched 61 s ago")
+        assertFalse(store.snapshot(start + 91_000L).single().isLive)
+        assertTrue(store.snapshot(start + 30_000L + ObehyVehicleStore.staleMs + 1).isEmpty(),
+            "past genuine expiry the parked vehicle is gone, not stale forever")
 
         // A stationary vehicle whose source observation is newer than its position stays live.
         store.put(
@@ -140,7 +150,8 @@ class AuroraMhdFollowUpTests {
             start + 30_000L,
         )
         assertTrue(store.snapshot(start + 60_000L).single().isLive)
-        assertTrue(store.snapshot(start + 76_000L).single().stale)
+        assertTrue(store.snapshot(start + 121_000L).single().stale,
+            "newest observation +30 s: stale only once that fix itself passes 90 s")
     }
 
     @Test

@@ -632,6 +632,27 @@ data class TransitVehicleStatus(
     val failedCells: Int,
 )
 
+/**
+ * Stage C: X on the main transit filter strip. Only when the live-vehicle filter is the
+ * active target does X also switch the actual Live vehicles layer off (stopping its
+ * polling and clearing its pins); on the lines target X merely closes the strip, as
+ * before. Saved mode choices are never touched by either path.
+ */
+fun transitFilterCloseTurnsVehiclesOff(activeTargetIsVehicles: Boolean): Boolean =
+    activeTargetIsVehicles
+
+/**
+ * Stage C: when the filter strip auto-opens. Turning a layer back on is an explicit
+ * request for it; turning one off (including the strip's own X switch-off) must not
+ * reopen a strip the user just closed.
+ */
+fun transitFilterShouldOpen(
+    linesWas: Boolean,
+    vehiclesWas: Boolean,
+    linesNow: Boolean,
+    vehiclesNow: Boolean,
+): Boolean = (linesNow && !linesWas) || (vehiclesNow && !vehiclesWas)
+
 /** Pure refresh policy for the stationary-map live-vehicle tick. */
 object TransitVehicleRefresh {
     /**

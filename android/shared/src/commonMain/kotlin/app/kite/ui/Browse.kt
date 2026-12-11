@@ -72,9 +72,17 @@ fun BrowseOverlay(model: AppModel) {
     val focus = LocalFocusManager.current
     val hasSheet = model.selected != null || model.results.isNotEmpty()
     val idle = !hasSheet && !focused
-    // Turning Lines back on is an explicit request for the transit filter strip.
+    // Turning a transit layer back on is an explicit request for the filter strip.
+    // Turning one off (including the strip's own X on Live vehicles) must not reopen
+    // a strip the user just closed, so only off->on transitions open it.
+    var filterWasLines by remember { mutableStateOf(false) }
+    var filterWasVehicles by remember { mutableStateOf(false) }
     LaunchedEffect(s.transitLines, s.transitVehicles) {
-        if (s.transitLines || s.transitVehicles) model.transitFilterOpen = true
+        if (transitFilterShouldOpen(filterWasLines, filterWasVehicles, s.transitLines, s.transitVehicles)) {
+            model.transitFilterOpen = true
+        }
+        filterWasLines = s.transitLines
+        filterWasVehicles = s.transitVehicles
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -452,7 +460,18 @@ private fun TransitModeFilterBar(model: AppModel) {
                 }
             }
             Box(
-                Modifier.size(44.dp).clip(CircleShape).tap { model.transitFilterOpen = false }
+                Modifier.size(44.dp).clip(CircleShape).tap {
+                    // Stage C: X on the live-vehicle filter switches the actual Layers
+                    // "Live vehicles" switch off — polling stops and pins clear now on
+                    // both renderers — while saved vehicle modes, Lines and Stops stay
+                    // untouched, so Layers -> Live vehicles restores the prior modes.
+                    // On the lines target X just closes the strip, as before.
+                    if (transitFilterCloseTurnsVehiclesOff(target == TransitFilterTarget.VEHICLES)) {
+                        s.transitVehicles = false
+                        model.map?.let { model.kiteMap?.loadTransitVehicles(it) }
+                    }
+                    model.transitFilterOpen = false
+                }
                     .semantics { contentDescription = "Close transit filter" },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Filled.Close, null, tint = secondaryText, modifier = Modifier.size(17.dp)) }

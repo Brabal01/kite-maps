@@ -619,11 +619,22 @@ class ObehyVehicleStore {
          */
         const val revalidationMs = 25_000L
         /**
-         * Provider-position observation freshness. [positionAt] (source time of the position)
-         * decides this, not the request clock, so a faster poll cadence cannot make fresh
-         * markers stale sooner.
+         * Provider-position observation freshness: how old the vehicle's own upstream fix
+         * ([TransitVehicle.positionAt] / [TransitVehicle.lastSeen]) may be while it still
+         * counts as live. Real Oběhy feeds report fixes on a ~60 s cadence (captured
+         * Olomouc payloads, 2026-12-11), so the old 45 s band dropped live pins between
+         * 30 s revalidations of a stationary viewport — vehicles vanished mid-cycle.
          */
-        const val freshMs = 45_000L
+        const val freshMs = 90_000L
+        /**
+         * Presence freshness, the second clock: how long ago a *successful* fetch of the
+         * vehicle's cell actually contained it. Live requires both clocks fresh — being
+         * listed by the provider just now ([presenceMs]) and a fix that is not old
+         * ([freshMs]) — so a transient outage preserves still-fresh observations until
+         * genuine expiry, while an ancient upstream fix is never relabelled live merely
+         * because the cell was just fetched.
+         */
+        const val presenceMs = 90_000L
         const val staleMs = 5 * 60_000L
         const val maxCells = 200
         val shared by lazy { ObehyVehicleStore() }
@@ -649,20 +660,47 @@ class ObehyVehicleStore {
         version++
     }
 
-    /** Every cached vehicle, deduped across cell borders and marked fresh/stale/expired. */
+    /**
+     * Every cached vehicle, deduped across cell borders and marked fresh/stale/expired by
+     * two clocks (Stage C): the upstream fix age and the last successful fetch time of a
+     * cell that contained the vehicle. Live = recently listed by the provider AND its fix
+     * is within [freshMs]. A vehicle only listed long ago, or whose fix is ancient even
+     * though just fetched, is stale (kept for status, never a pin) or expired (dropped).
+     * A failed refresh never touches the cache, so still-fresh observations survive a
+     * transient outage until these bands genuinely expire them.
+     */
     fun snapshot(now: Long = nowMillis()): List<TransitVehicle> {
-        val all = lock.locked { cells.values.flatMap { it.vehicles } }
-        val merged = Obehy.dedupe(all)
-        return merged.mapNotNull { v ->
-            // The source's newest observation, not the request clock. `position_at` may lag for a
-            // stationary vehicle while `last_seen` confirms it is still being observed; taking the
-            // newer field keeps a valid marker live without making a truly old position fresh.
-            val observedAt = maxOf(v.positionAt ?: 0L, v.lastSeen ?: 0L)
-            val age = (now - observedAt).coerceAtLeast(0)
+        class Occ(val vehicle: TransitVehicle, var fetchedAt: Long)
+        fun observedAt(v: TransitVehicle): Long = maxOf(v.positionAt ?: 0L, v.lastSeen ?: 0L)
+        val byId = linkedMapOf<String, Occ>()
+        lock.locked {
+            for (cell in cells.values) {
+                for (v in cell.vehicles) {
+                    val old = byId[v.id]
+                    when {
+                        old == null -> byId[v.id] = Occ(v, cell.at)
+                        cell.at > old.fetchedAt -> {
+                            // Presence is the newest fetch containing this id on any cell;
+                            // the shown row stays the newest-fix occurrence.
+                            val keepFix = observedAt(v) > observedAt(old.vehicle)
+                            byId[v.id] = Occ(if (keepFix) v else old.vehicle, cell.at)
+                        }
+                        observedAt(v) > observedAt(old.vehicle) -> byId[v.id] = Occ(v, old.fetchedAt)
+                    }
+                }
+            }
+        }
+        return byId.values.mapNotNull { occ ->
+            val v = occ.vehicle
+            val observed = observedAt(v)
+            val fixAge = if (observed > 0L) (now - observed).coerceAtLeast(0L) else null
+            val presenceAge = (now - occ.fetchedAt).coerceAtLeast(0L)
             when {
-                age in 0..freshMs -> v.copy(fresh = true, stale = false)
-                age in (freshMs + 1)..staleMs -> v.copy(fresh = false, stale = true)
-                else -> null
+                presenceAge > staleMs -> null
+                fixAge != null && fixAge > staleMs -> null
+                presenceAge <= presenceMs && (fixAge == null || fixAge <= freshMs) ->
+                    v.copy(fresh = true, stale = false)
+                else -> v.copy(fresh = false, stale = true)
             }
         }
     }
