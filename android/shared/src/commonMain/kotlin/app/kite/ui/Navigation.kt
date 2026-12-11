@@ -598,6 +598,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                             }
                             else -> {
                                 TripItinerarySummary(nav) { model.openItinerary() }
+                                // Stage B: the actual route/guidance provider stays visible in guidance,
+                                // including a Valhalla bundle standing in for an Apple plan.
+                                Text(routeSourceLabel(nav.route), fontSize = 12.sp, color = secondaryText,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     TripAction(Icons.AutoMirrored.Filled.List, "Steps") { expanded = false; showSteps = true }
                                     TripAction(Icons.Filled.ZoomOutMap, "Overview") { expanded = false; model.overviewNav() }

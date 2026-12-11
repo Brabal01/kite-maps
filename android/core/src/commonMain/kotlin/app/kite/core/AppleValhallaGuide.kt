@@ -42,9 +42,12 @@ data class AppleGuideVerdict(
  * `Directions.routes`). Instructions are installed only as one complete, atomically
  * verified set: whole-corridor agreement in both directions, ordered via sequence,
  * strong approach/departure bearing evidence at every candidate maneuver, roundabout
- * exit agreement, and Apple-side turn coverage. Any doubt fails closed and the caller
- * keeps the complete Apple instruction set (with [Route.guidanceFallbackReason] set so
- * the fallback is visible). Adoption is synchronous before a route is returned, so a
+ * exit agreement, and Apple-side turn coverage. Any doubt fails closed *for the
+ * mixed set*: the primary route then falls back to the valid Valhalla candidate as
+ * one complete bundle ([bundle]/[guidedRoutes]) — coherent same-provider geometry
+ * and instructions on the Apple basemap — and only with no valid candidate does it
+ * keep the complete Apple instruction set ([Route.guidanceFallbackReason] set so
+ * the fallback stays visible). Adoption is synchronous before a route is returned, so a
  * route only ever starts or is adopted by a Navigator with its final instruction set:
  * no mid-maneuver swap, and progress/voice identity is the merged set from meter zero.
  * Stale/late answers are additionally fenced by the callers' existing request
@@ -304,6 +307,59 @@ object AppleValhallaGuide {
             guidanceFallbackReason = null,
         )
         return AppleGuideVerdict(true, null, route)
+    }
+
+    /**
+     * The coherent fallback bundle: a valid independent Valhalla route taken whole —
+     * its own geometry, maneuver list (legs and lanes included), distances and ETA —
+     * so preview/Start/progress all speak about one provider's route. Null unless the
+     * candidate is a sane complete DRIVE route (DEPART…ARRIVE, monotone kilometrage).
+     * The candidate must have been fetched independently for the same user-supplied
+     * origin/destination/via ordering; Apple content is never part of it.
+     */
+    fun bundle(candidate: Route?): Route? {
+        val c = candidate ?: return null
+        if (c.source != "valhalla" || c.mode != TravelMode.DRIVE ||
+            c.polyline.size < 2 || c.maneuvers.isEmpty() ||
+            c.maneuvers.first().type != ManeuverType.DEPART ||
+            c.maneuvers.last().type != ManeuverType.ARRIVE
+        ) {
+            return null
+        }
+        if (Geo.cumulative(c.polyline).last() <= 0.0) return null
+        if (c.maneuvers.zipWithNext().any { (a, b) -> b.alongMeters < a.alongMeters - 0.001 }) return null
+        return c.copy(
+            guidanceSource = "valhalla",
+            guidanceFallbackReason = null,
+            guidanceBundle = true,
+        )
+    }
+
+    /**
+     * Stage B decision for one explicit-Apple request, per Apple route in order:
+     * verified same-corridor routes keep Apple's shape with Valhalla words; a primary
+     * route that cannot be proven gets the valid Valhalla bundle instead of silently
+     * reverting to Apple words (the owner's primary requirement); alternatives keep
+     * their complete Apple steps with the visible fallback reason rather than
+     * duplicating the one bundle. With no Apple route at all, a valid candidate
+     * still yields the bundle; with neither, the list is empty for the caller's
+     * existing provider-choice error disclosure.
+     */
+    fun guidedRoutes(
+        apples: List<Route>,
+        candidate: Route?,
+        via: List<LatLng> = emptyList(),
+    ): List<Route> {
+        if (apples.isEmpty()) return listOfNotNull(bundle(candidate))
+        return apples.mapIndexed { index, r ->
+            val verdict = verify(r, candidate, via)
+            verdict.route
+                ?: if (index == 0) {
+                    bundle(candidate) ?: r.copy(guidanceFallbackReason = verdict.reason?.name)
+                } else {
+                    r.copy(guidanceFallbackReason = verdict.reason?.name)
+                }
+        }
     }
 
     private fun mappedByIdentity(mapped: List<Pair<Maneuver, Double>>, target: Maneuver): Double? =

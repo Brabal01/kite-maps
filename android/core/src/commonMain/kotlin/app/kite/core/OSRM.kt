@@ -555,12 +555,23 @@ object Directions {
                     }
                     val candidate = candidates?.firstOrNull()
                     val guided = withContext(Dispatchers.Default) {
-                        native.routes.map { r ->
-                            val verdict = AppleValhallaGuide.verify(r, candidate, via)
-                            verdict.route ?: r.copy(guidanceFallbackReason = verdict.reason?.name)
-                        }
+                        AppleValhallaGuide.guidedRoutes(native.routes, candidate, via)
                     }
                     return@withContext Result(guided)
+                }
+                // Apple answered nothing usable: a valid independent Valhalla candidate
+                // still stands as the coherent bundle on the Apple basemap (labelled
+                // Valhalla), instead of failing a trip the owner asked to drive with
+                // Valhalla instructions. No candidate -> the provider-choice error below.
+                if (appleRequested && guideJob != null) {
+                    val candidates = try {
+                        withTimeoutOrNull(AppleValhallaGuide.CANDIDATE_TIMEOUT_MS + 1_000L) { guideJob.await() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    }
+                    AppleValhallaGuide.bundle(candidates?.firstOrNull())?.let {
+                        return@withContext Result(listOf(it))
+                    }
                 }
                 guideJob?.cancel()
                 if (appleRequested) {

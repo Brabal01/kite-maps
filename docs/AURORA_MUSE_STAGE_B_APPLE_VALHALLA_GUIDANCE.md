@@ -109,6 +109,56 @@ raw locations. Full core suite after correction: **61 suites, 660 tests, 0 failu
 iOS Kotlin simulator+arm64 compile **BUILD SUCCESSFUL**. Still no push/IPA; physical
 device validation remains pending as above.
 
+## Field-QA follow-up (build 27 owner report, checkpoint 9344ef9+0811115)
+
+The owner chose explicit Apple in build 27 and did not get Valhalla instructions:
+the tightly-verified mode above fails closed to complete Apple steps, so any
+corridor/maneuver/bearing doubt (ordinary curves where Apple's simplified
+polyline cuts corners, dense parallel roads/ramps, a candidate arriving after
+the 8 s bound) silently-by-label kept Apple's words. That is exactly the
+outcome the owner rejects.
+
+**Bundle fallback (this follow-up).** When verification cannot prove the common
+path but a valid independent Valhalla candidate exists, the primary route is now
+that candidate **as a complete atomic bundle** — its own geometry (full
+provider shape), maneuver list including leg seams and lanes, distances and
+ETA — drawn on the Apple basemap and labelled `guidanceBundle`
+(“Valhalla · on Apple Maps” in preview via `routeSourceLabel`, and in the
+expanded active-guidance trip panel). No mixed sets: verified mode keeps Apple
+shape/identity/ETA with Valhalla words; alternatives keep complete Apple steps
+with `guidanceFallbackReason`; no candidate keeps the accepted Apple route with
+the visible reason, and a total Apple failure with a valid candidate returns
+the bundle instead of an error. `AppleValhallaGuide.guidedRoutes`/`bundle` is
+the pure decision seam; `Directions.routes` is its only caller — preview, Start,
+reroute, alternatives and edited-stop paths all inherit the same atomic choice,
+and Navigator progress/voice/lanes consume the adopted route's own
+geometry/maneuvers from meter zero (no mid-maneuver swaps). The candidate is
+still fetched independently (same user origin/destination/vias, no heading, no
+Apple content sent anywhere); auditor note: bundle adoption uses the
+candidate's own `bearing_before/after` and lanes only.
+
+**Line-accuracy audit (host).** Valhalla shape is decoded at 1e6 and used in
+full (`ValhallaRouting.parseTrip`, leg stitching drops only the shared joint
+vertex); the Apple snapshot path keeps every vertex (`Geo.slice` only adds
+cut points); Swift builds `MKPolyline` from all snapshot coordinates; MapLibre
+applies no thinning to route lines. No vertex-loss/offset seam was found on
+this host; remaining 2D/3D visual checks need the device (below). Provider
+maps can genuinely disagree on some roads (different carriageway/centreline);
+the bundle follows the Valhalla road faithfully rather than snapping to Apple
+tiles, and the verified mode still prefers Apple's shape when sameness is
+proven.
+
+**Tests.** New `AuroraStageBAppleGuideTests` bundle cases: genuine divergence
+(parallel carriageway) → coherent bundle with candidate geometry/words/lanes/
+id untouched; wrong-branch candidate → bundle speaks its own turns; verified
+primary unchanged + alternative keeps Apple steps with reason; null/invalid/
+non-monotone candidates → disclosed Apple steps; empty Apple list → bundle or
+nothing. One pre-existing Stage C expectation updated to the new contract.
+Full `:core:jvmTest`: **703 tests, 0 failures**; `:shared`+`:core` iOS arm64
+compile successful. Still host-only: no iPhone observation claimed (parallel
+vs same-road drives, curves in 2D/3D, reroute/alternatives/stop edits and
+renderer switch remain on the checklist below).
+
 ## Source limits
 
 No private MapKit APIs, no simulated production routing data, no trace uploads.

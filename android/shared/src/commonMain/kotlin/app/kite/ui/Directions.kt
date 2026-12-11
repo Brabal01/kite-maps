@@ -392,7 +392,8 @@ fun routeSourceLabel(r: Route): String = when (r.source) {
         r.guidanceFallbackReason != null -> "Apple Maps · Apple guidance"
         else -> "Apple Maps"
     }
-    "valhalla" -> "Valhalla"
+    // Stage B bundle: the whole route is Valhalla's, drawn on the Apple basemap.
+    "valhalla" -> if (r.guidanceBundle) "Valhalla · on Apple Maps" else "Valhalla"
     "google" -> "Google"
     "osm" -> "OSRM"
     else -> r.source

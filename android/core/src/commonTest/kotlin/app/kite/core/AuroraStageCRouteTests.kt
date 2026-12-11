@@ -198,7 +198,17 @@ class AuroraStageCRouteTests {
             NativeRouteProviders.apple = FakeApple(Directions.Result(listOf(simpleRoute())))
             val result = Directions.routes(a, c, TravelMode.DRIVE, router = RouterChoice.APPLE)
             assertEquals(1, result.routes.size)
-            assertEquals("apple", result.routes.first().source)
+            // Stage B contract (supersedes the old fail-closed-only expectation): the
+            // unverifiable native fixture either stays whole Apple steps with the
+            // visible fallback reason, or — when the live Valhalla candidate answers —
+            // is replaced by that candidate as a coherent labelled bundle. Never a mix.
+            val only = result.routes.first()
+            assertTrue(
+                (only.source == "apple" && only.guidanceFallbackReason != null) ||
+                    (only.source == "valhalla" && only.guidanceBundle) ||
+                    (only.source == "apple" && only.guidanceSource == "valhalla"),
+                "explicit Apple must stay one coherent provider set, was ${only.source}/${only.guidanceSource}/${only.guidanceFallbackReason}",
+            )
         } finally {
             NativeRouteProviders.apple = previous
         }

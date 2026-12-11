@@ -400,5 +400,96 @@ class AuroraStageBAppleGuideTests {
         assertTrue(marker.none { it == ',' || it == '.' || it.isDigit() }, marker)
     }
 
+    @Test
+    fun genuineDivergenceFallsBackToCoherentValhallaBundle() {
+        val apple = appleRoute()
+        val shifted = corners.map { ll(it.lat, it.lng + 35.0 / 111_320.0) }
+        val candidate = candidateRoute(pts = shifted)
+        val guided = AppleValhallaGuide.guidedRoutes(listOf(apple), candidate)
+        assertEquals(1, guided.size)
+        val bundle = guided[0]
+        // No mixed guidance: the whole route is the candidate's own coherent bundle.
+        assertEquals("valhalla", bundle.source)
+        assertEquals("valhalla", bundle.guidanceSource)
+        assertTrue(bundle.guidanceBundle)
+        assertNull(bundle.guidanceFallbackReason)
+        assertEquals(candidate.polyline, bundle.polyline)
+        assertEquals(candidate.maneuvers.map { it.instruction }, bundle.maneuvers.map { it.instruction })
+        assertEquals(candidate.maneuvers.map { it.type }, bundle.maneuvers.map { it.type })
+        assertEquals(candidate.maneuvers.map { it.alongMeters }, bundle.maneuvers.map { it.alongMeters })
+        assertEquals(candidate.maneuvers.map { it.distanceMeters }, bundle.maneuvers.map { it.distanceMeters })
+        assertEquals(candidate.maneuvers.map { it.lanes }, bundle.maneuvers.map { it.lanes })
+        assertEquals(candidate.id, bundle.id)
+        assertEquals(candidate.distanceMeters, bundle.distanceMeters)
+        // The Apple original is untouched.
+        assertEquals("apple", apple.source)
+        assertNull(apple.guidanceSource)
+        assertTrue(!apple.guidanceBundle)
+    }
+
+    @Test
+    fun wrongBranchCandidateStillBundlesItsOwnCoherentInstructions() {
+        val wrongTurn = defaultCandidateSpecs().map {
+            if (it.corner == 3) it.copy(type = ManeuverType.TURN_RIGHT, text = "Turn right onto D Street") else it
+        }
+        val candidate = candidateRoute(wrongTurn)
+        val guided = AppleValhallaGuide.guidedRoutes(listOf(appleRoute()), candidate)
+        assertEquals("valhalla", guided[0].source)
+        assertEquals(candidate.maneuvers.map { it.instruction }, guided[0].maneuvers.map { it.instruction },
+            "the bundle speaks the candidate's own turns, never Apple's geometry with mismatched words")
+    }
+
+    @Test
+    fun verifiedPrimaryKeepsAppleShapeAndAlternativesKeepAppleSteps() {
+        val apple = appleRoute()
+        val alt = appleRoute()
+        val guided = AppleValhallaGuide.guidedRoutes(listOf(apple, alt), candidateRoute())
+        assertEquals("apple", guided[0].source)
+        assertEquals("valhalla", guided[0].guidanceSource)
+        assertEquals(apple.polyline, guided[0].polyline)
+
+        // A divergent candidate bundles only the primary; the alternative stays
+        // complete Apple steps with the visible reason, never a duplicated bundle.
+        val shifted = corners.map { ll(it.lat, it.lng + 35.0 / 111_320.0) }
+        val diverged = AppleValhallaGuide.guidedRoutes(listOf(apple, alt), candidateRoute(pts = shifted))
+        assertEquals(2, diverged.size)
+        assertEquals("valhalla", diverged[0].source)
+        assertEquals("apple", diverged[1].source)
+        assertEquals(AppleGuideRejection.CORRIDOR_OFFSET.name, diverged[1].guidanceFallbackReason)
+        assertEquals(alt.maneuvers.map { it.instruction }, diverged[1].maneuvers.map { it.instruction })
+    }
+
+    @Test
+    fun noCandidateAndInvalidCandidateKeepDisclosedAppleSteps() {
+        val apple = appleRoute()
+        val noCandidate = AppleValhallaGuide.guidedRoutes(listOf(apple), null)
+        assertEquals("apple", noCandidate[0].source)
+        assertEquals(AppleGuideRejection.NO_CANDIDATE.name, noCandidate[0].guidanceFallbackReason)
+        assertNull(AppleValhallaGuide.bundle(null))
+
+        val broken = candidateRoute().copy(
+            maneuvers = candidateRoute().maneuvers.dropLast(1).toMutableList(),
+        )
+        assertNull(AppleValhallaGuide.bundle(broken), "no ARRIVE: not a complete bundle")
+        val kept = AppleValhallaGuide.guidedRoutes(listOf(apple), broken)
+        assertEquals("apple", kept[0].source)
+        assertEquals(AppleGuideRejection.UNSUPPORTED.name, kept[0].guidanceFallbackReason)
+
+        val nonMonotone = candidateRoute().copy(
+            maneuvers = candidateRoute().maneuvers.reversed().toMutableList(),
+        )
+        assertNull(AppleValhallaGuide.bundle(nonMonotone), "backwards kilometrage is not coherent progress")
+    }
+
+    @Test
+    fun emptyAppleListYieldsBundleOrNothing() {
+        val candidate = candidateRoute()
+        val bundled = AppleValhallaGuide.guidedRoutes(emptyList(), candidate)
+        assertEquals(1, bundled.size)
+        assertEquals("valhalla", bundled[0].source)
+        assertTrue(bundled[0].guidanceBundle)
+        assertTrue(AppleValhallaGuide.guidedRoutes(emptyList(), null).isEmpty())
+    }
+
     private fun ll(lat: Double, lng: Double) = LatLng(lat, lng)
 }

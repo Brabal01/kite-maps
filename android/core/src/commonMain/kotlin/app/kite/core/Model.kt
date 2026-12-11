@@ -181,6 +181,8 @@ data class Route(
     var guidanceSource: String? = null,
     /** Visible fallback reason ([AppleGuideRejection] name) when Apple steps stayed by design. */
     var guidanceFallbackReason: String? = null,
+    /** True when this route is a whole Valhalla route standing in for an Apple plan (Stage B bundle). */
+    var guidanceBundle: Boolean = false,
     /** Visible attribution when measured flow paints this route; null when it uses provider spans only. */
     var trafficAttribution: String? = null,
     val id: String = newId(),
