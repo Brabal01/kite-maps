@@ -1289,7 +1289,7 @@ fun LayersSheet(
             "Transit lines are unavailable (offline or provider error); the last loaded lines stay on screen.", lang,
         )
     }
-    ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark), dragHandle = null) {
+    ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark), dragHandle = { AuroraSheetGrabber() }) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),

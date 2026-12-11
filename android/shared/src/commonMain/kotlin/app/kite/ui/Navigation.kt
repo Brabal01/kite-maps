@@ -996,8 +996,11 @@ fun TripSheet(title: String, button: String, close: () -> Unit, content: @Compos
         Column(Modifier.fillMaxSize().background(Vela.ground(dark)).systemBarsPadding()) {
             Box(Modifier.fillMaxWidth().height(56.dp)) {
                 Text(title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.align(Alignment.Center))
-                Text(button, fontSize = KType.body, fontWeight = FontWeight.SemiBold, color = Vela.accentText(dark), modifier = Modifier.align(Alignment.CenterEnd)
-                    .padding(end = 8.dp).clip(RoundedCornerShape(8.dp)).tap(close).padding(horizontal = 10.dp, vertical = 8.dp))
+                Box(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(8.dp)).tap(close).padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text(button, fontSize = KType.body, fontWeight = FontWeight.SemiBold, color = Vela.accentText(dark), maxLines = 1)
+                }
             }
             content()
         }
@@ -2372,7 +2375,7 @@ fun RouteWazeSummary(route: Route, onShow: ((WazeAlert) -> Unit)? = null, onFoun
     }
     val kind = picked ?: return
     // Where each one is along the way; tap one to see it on the map.
-    ModalBottomSheet(onDismissRequest = { picked = null }, containerColor = Vela.sheet(dark), dragHandle = null) {
+    ModalBottomSheet(onDismissRequest = { picked = null }, containerColor = Vela.sheet(dark), dragHandle = { AuroraSheetGrabber() }) {
         Column(Modifier.padding(20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(wazeLabel(kind, 2).replaceFirstChar { it.uppercase() } + " on this route", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,

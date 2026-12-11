@@ -3,6 +3,7 @@ package app.kite.core
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -177,12 +178,23 @@ object TransitLayers {
     fun dotsAllowed(zoom: Double, linesOn: Boolean): Boolean =
         linesOn && zoom >= CITY_DOT_ZOOM && zoom < STOP_MIN_ZOOM
 
+    /** Minimum on-screen separation between labels of *different* lines, in pixels. */
+    const val LABEL_MIN_PX = 48.0
+
+    /** [LABEL_MIN_PX] at [zoom] expressed in metres at latitude [lat] (Web-Mercator scale). */
+    fun labelSeparationMeters(zoom: Double, lat: Double): Double =
+        LABEL_MIN_PX * 156543.03392 * cos(lat * PI / 180.0) / 2.0.pow(zoom)
+
     /**
      * The labels both engines may draw at [zoom], in draw order. Trunks are numbered from
      * [TRUNK_LABEL_ZOOM] (capped at [CITY_TRUNK_LABEL_LIMIT]); all lines join at
      * [LINE_LABEL_ZOOM] under the shared [LINE_LABEL_LIMIT]. A shared corridor emits one
      * label per real name (max three) spread along its longest part, so no service is hidden
-     * behind another's number. Anchors are by arc length, never vertex index.
+     * behind another's number. Anchors are by arc length, never vertex index. Labels of
+     * different lines additionally keep [LABEL_MIN_PX] of screen separation (Stage D):
+     * importance order places trunks first, later lines stagger along their own part to
+     * the first fraction that clears already-placed labels, and a line with no clear
+     * fraction stays unlabelled rather than stacking badges on its neighbour.
      */
     fun lineLabelPlan(lines: List<Transitous.Line>, zoom: Double): List<TransitLineLabel> {
         if (zoom < TRUNK_LABEL_ZOOM) return emptyList()
@@ -207,8 +219,26 @@ object TransitLayers {
                 if (out.size >= LINE_LABEL_LIMIT) break
                 if (tier == 1 && trunkLabels >= CITY_TRUNK_LABEL_LIMIT) break
                 val total = Geo.length(part)
-                out += TransitLineLabel(line, name, Geo.point(part, total * fractions[i]), tier)
-                if (tier == 1) trunkLabels++
+                // Own names keep their spread fractions; other lines' labels must clear
+                // screen separation — stagger along this part before giving up the name.
+                val tries = (listOf(fractions[i]) + STAGGER_FRACTIONS).distinct()
+                var placed: TransitLineLabel? = null
+                for (fraction in tries) {
+                    val anchor = Geo.point(part, total * fraction)
+                    val separation = labelSeparationMeters(zoom, anchor.lat)
+                    val blocked = out.any { other ->
+                        lineKey(other.line) != lineKey(line) &&
+                            other.anchor.distanceTo(anchor) < separation
+                    }
+                    if (!blocked) {
+                        placed = TransitLineLabel(line, name, anchor, tier)
+                        break
+                    }
+                }
+                if (placed != null) {
+                    out += placed
+                    if (tier == 1) trunkLabels++
+                }
             }
         }
         return out
@@ -302,6 +332,8 @@ object TransitLayers {
             .filter { it.isPriority && it.onLine }
             .take(limit)
     }
+
+    private val STAGGER_FRACTIONS = listOf(0.5, 0.38, 0.62, 0.3, 0.7, 0.44, 0.56)
 
     /** Human mode list for a tapped background line, from its real provider modes. */
     fun lineModesLabel(line: Transitous.Line): String {

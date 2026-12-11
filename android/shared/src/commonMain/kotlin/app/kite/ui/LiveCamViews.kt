@@ -222,7 +222,7 @@ fun LiveCamFullScreen(cam: LiveCam, state: LiveCamPhotoState, close: () -> Unit)
                     }
                 }
                 Icon(Icons.Filled.Close, "Close", tint = Color.White,
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).tap(close).padding(9.dp))
+                    modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).tap(close).padding(11.dp))
             }
         }
     }

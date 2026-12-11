@@ -1451,8 +1451,11 @@ fun PickerPage(title: String, close: () -> Unit, content: @Composable ColumnScop
         val dark = LocalDark.current
         Column(Modifier.fillMaxSize().background(Vela.ground(dark)).systemBarsPadding().imePadding()) {
             Box(Modifier.fillMaxWidth().height(56.dp)) {
-                Text("Cancel", fontSize = KType.body, color = Vela.accentText(dark), modifier = Modifier.align(Alignment.CenterStart)
-                    .padding(start = 8.dp).clip(RoundedCornerShape(8.dp)).tap(close).padding(horizontal = 10.dp, vertical = 8.dp))
+                Box(Modifier.align(Alignment.CenterStart).padding(start = 8.dp).heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(8.dp)).tap(close).padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text("Cancel", fontSize = KType.body, color = Vela.accentText(dark), maxLines = 1)
+                }
                 Text(title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.align(Alignment.Center))
             }
             content()
@@ -1538,7 +1541,7 @@ fun ArrivalRows(model: AppModel, state: DirectionsState) {
         }
     }
     if (showParks) {
-        ModalBottomSheet(onDismissRequest = { showParks = false }, containerColor = Vela.sheet(dark), dragHandle = null) {
+        ModalBottomSheet(onDismissRequest = { showParks = false }, containerColor = Vela.sheet(dark), dragHandle = { AuroraSheetGrabber() }) {
             Column(Modifier.padding(20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Parking near ${place.name}", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,

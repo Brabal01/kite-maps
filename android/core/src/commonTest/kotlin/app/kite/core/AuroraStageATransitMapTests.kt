@@ -127,9 +127,12 @@ class AuroraStageATransitMapTests {
 
     @Test
     fun labelCapsAreOrderlyAndTrunksOverflowToStreetLabels() {
+        // Lines spaced well past label separation at the test zooms (Stage D):
+        // this fixture exercises the caps themselves, not the spacing rule.
         val buses = (0 until 60).map { i ->
+            val lat = 49.59 + i * 0.015
             line("B$i", setOf(TransitFilterMode.BUS),
-                listOf(ll(49.59, 17.25), ll(49.5901, 17.2501), ll(49.5902, 17.2502)))
+                listOf(ll(lat, 17.25), ll(lat + 0.0001, 17.2501), ll(lat + 0.0002, 17.2502)))
         }
         val busPlan = TransitLayers.lineLabelPlan(buses, 16.0)
         assertEquals(TransitLayers.LINE_LABEL_LIMIT, busPlan.size)
@@ -137,8 +140,9 @@ class AuroraStageATransitMapTests {
         assertTrue(TransitLayers.lineLabelPlan(buses, 12.0).isEmpty(), "buses never label at city zoom")
 
         val trams = (0 until 40).map { i ->
+            val lat = 49.59 + i * 0.015
             line("T$i", setOf(TransitFilterMode.TRAM),
-                listOf(ll(49.59, 17.25), ll(49.5901, 17.2501), ll(49.5902, 17.2502)))
+                listOf(ll(lat, 17.25), ll(lat + 0.0001, 17.2501), ll(lat + 0.0002, 17.2502)))
         }
         val city = TransitLayers.lineLabelPlan(trams, 12.0)
         assertEquals(TransitLayers.CITY_TRUNK_LABEL_LIMIT, city.size)

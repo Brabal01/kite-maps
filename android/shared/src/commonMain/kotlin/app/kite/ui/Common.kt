@@ -4,6 +4,7 @@ package app.kite.ui
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.Orientation
@@ -57,6 +58,18 @@ import kotlinx.datetime.toLocalDateTime
 
 /** A tap target with no ripple flash, for rows that change color themselves. */
 fun Modifier.tap(onClick: () -> Unit): Modifier = this.clickable(onClick = onClick)
+
+/**
+ * The one sheet grabber, in the same pill and place on every dismissible sheet:
+ * centred at the top edge, exactly as [BottomSheet] draws it. Modal sheets use it as
+ * their `dragHandle` so a swipeable sheet never hides the affordance it depends on.
+ */
+@Composable
+fun AuroraSheetGrabber() {
+    Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(40.dp, 4.dp).clip(CircleShape).background(secondaryText.copy(alpha = 0.48f)))
+    }
+}
 
 /**
  * Kite's draggable bottom sheet: minimum, peek, half and full heights. The handle tracks the
@@ -124,8 +137,10 @@ fun BottomSheet(
     // owns the height it started with.
     val activeDetent = if (dragging) dragEffective ?: effective else effective
     val target = rawHeight(activeDetent) - drag
+    // Reduce Motion: detent changes land without spring travel (drag itself stays direct).
+    val reduceMotion = reduceMotionEnabled()
     val animated by animateFloatAsState(target, if (dragging) spring(stiffness = Spring.StiffnessHigh * 4) else
-        spring(dampingRatio = 0.85f, stiffness = 380f), label = "sheet")
+        if (reduceMotion) snap() else spring(dampingRatio = 0.85f, stiffness = 380f), label = "sheet")
     val animatedNow by rememberUpdatedState(animated)
     val top = with(density) { containerHeight.toPx() * 0.96f }
     val current = (if (dragging) target else animated)
