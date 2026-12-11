@@ -100,10 +100,55 @@ class AuroraStageCTransitRefreshTests {
         store.put(key, emptyList(), t0 + 30_000)
         assertTrue(store.snapshot(t0 + 30_000).isEmpty())
 
-        // No upstream timestamps at all (direct-constructed rows): presence governs.
+        // No upstream timestamps at all: no trustworthy observation, so fresh
+        // presence alone must never make it live (Stage C correction).
         store.put(key, listOf(v("no-ts", null)), t0 + 60_000)
-        assertTrue(store.snapshot(t0 + 60_000).single().isLive)
-        assertTrue(store.snapshot(t0 + 60_000 + 91_000).single().stale)
+        val noTs = store.snapshot(t0 + 60_000).single()
+        assertFalse(noTs.isLive, "missing provider observation is never live")
+        assertTrue(noTs.stale)
+        assertTrue(store.snapshot(t0 + 60_000 + ObehyVehicleStore.staleMs + 1).isEmpty(),
+            "and it expires with presence like any unverifiable row")
+    }
+
+    @Test
+    fun stalePositionIsNotPromotedByFreshLastSeenOrPresence() {
+        val store = ObehyVehicleStore()
+        val key = cellKey()
+        // position_at is 200 s old (stale band), last_seen and the fetch itself are
+        // brand new: the coordinates being drawn are 200 s old, so this is stale.
+        val promoted = v("old-fix", t0 - 200_000).copy(lastSeen = t0)
+        store.put(key, listOf(promoted), t0)
+        val snap = store.snapshot(t0).single()
+        assertFalse(snap.isLive, "positionAt controls freshness; a fresh lastSeen must not promote old coords")
+        assertTrue(snap.stale)
+
+        // With no positionAt at all, lastSeen is the only observation and governs.
+        val fallback = v("fallback", null).copy(lastSeen = t0)
+        store.put(key, listOf(fallback), t0)
+        assertTrue(store.snapshot(t0).any { it.id == "fallback" && it.isLive },
+            "lastSeen as the sole observation may be live within its bands")
+        val staleFallback = v("fallback-old", null).copy(lastSeen = t0 - 200_000)
+        store.put(key, listOf(staleFallback), t0)
+        val fb = store.snapshot(t0).single { it.id == "fallback-old" }
+        assertFalse(fb.isLive)
+        assertTrue(fb.stale)
+    }
+
+    @Test
+    fun futureTimestampsNeedBoundedSkewToBeLive() {
+        val store = ObehyVehicleStore()
+        val key = cellKey()
+        // Within bounded skew (device clock a little behind the provider): live.
+        store.put(key, listOf(v("skewed", t0 + 60_000)), t0)
+        assertTrue(store.snapshot(t0).single().isLive,
+            "a fix 60 s in the future is ordinary clock skew, clamped to age zero")
+        // Far future: untrustworthy, stale at best even with fresh presence.
+        store.put(key, listOf(v("skewed", t0 + 60_000), v("far-future", t0 + 3_600_000)), t0 + 10_000)
+        val far = store.snapshot(t0 + 10_000).single { it.id == "far-future" }
+        assertFalse(far.isLive, "an implausibly future observation must never be live")
+        assertTrue(far.stale)
+        assertTrue(store.snapshot(t0 + 10_000).single { it.id == "skewed" }.isLive,
+            "the within-skew vehicle stays live beside the untrustworthy one")
     }
 
     @Test

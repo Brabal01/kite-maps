@@ -614,18 +614,31 @@ class ObehyVehicleStore {
         /**
          * How long a cached cell may be used without asking Oběhy again. This is deliberately
          * shorter than [freshMs]: a stationary visible cell revalidates about every 25 s while a
-         * provider position remains live for 45 s. Refreshing the cell must never age a live
-         * marker early — freshness is read from the provider's own position timestamp.
+         * provider position remains live for [freshMs]. Refreshing the cell must never age a
+         * live marker early — coordinate freshness is read from the provider's own position
+         * timestamp, presence from the fetch clock (see [snapshot]).
          */
         const val revalidationMs = 25_000L
         /**
          * Provider-position observation freshness: how old the vehicle's own upstream fix
-         * ([TransitVehicle.positionAt] / [TransitVehicle.lastSeen]) may be while it still
-         * counts as live. Real Oběhy feeds report fixes on a ~60 s cadence (captured
-         * Olomouc payloads, 2026-12-11), so the old 45 s band dropped live pins between
-         * 30 s revalidations of a stationary viewport — vehicles vanished mid-cycle.
+         * may be while it still counts as live. The controlling observation is
+         * [TransitVehicle.positionAt] whenever it exists — it is the timestamp of the
+         * coordinates being drawn. [TransitVehicle.lastSeen] is only a fallback for rows
+         * with no position time: nothing in the documented payload proves a newer
+         * last-seen re-confirms the same coordinates, so it must not promote an old
+         * position (captured payloads show last-seen up to a minute past the fix).
+         * Real Oběhy feeds report fixes on a ~60 s cadence (captured Olomouc payloads,
+         * 2026-12-11), so the old 45 s band dropped live pins between 30 s
+         * revalidations of a stationary viewport — vehicles vanished mid-cycle.
          */
         const val freshMs = 90_000L
+        /**
+         * Bounded clock skew tolerated on provider timestamps: an observation at most
+         * this far in the future still counts (age clamped to zero); further in the
+         * future it is untrustworthy and can never be live. Missing timestamps and
+         * untrustworthy-future observations are stale at best, never live.
+         */
+        const val maxFutureSkewMs = 120_000L
         /**
          * Presence freshness, the second clock: how long ago a *successful* fetch of the
          * vehicle's cell actually contained it. Live requires both clocks fresh — being
@@ -663,15 +676,19 @@ class ObehyVehicleStore {
     /**
      * Every cached vehicle, deduped across cell borders and marked fresh/stale/expired by
      * two clocks (Stage C): the upstream fix age and the last successful fetch time of a
-     * cell that contained the vehicle. Live = recently listed by the provider AND its fix
-     * is within [freshMs]. A vehicle only listed long ago, or whose fix is ancient even
-     * though just fetched, is stale (kept for status, never a pin) or expired (dropped).
-     * A failed refresh never touches the cache, so still-fresh observations survive a
-     * transient outage until these bands genuinely expire them.
+     * cell that contained the vehicle. Live = recently listed by the provider AND a
+     * trustworthy fix within [freshMs] — positionAt controls freshness whenever present
+     * (lastSeen is fallback only), missing or beyond-skew future observations are never
+     * live. A vehicle only listed long ago, or whose fix is ancient even though just
+     * fetched, is stale (kept for status, never a pin) or expired (dropped). A failed
+     * refresh never touches the cache, so still-fresh observations survive a transient
+     * outage until these bands genuinely expire them.
      */
     fun snapshot(now: Long = nowMillis()): List<TransitVehicle> {
         class Occ(val vehicle: TransitVehicle, var fetchedAt: Long)
-        fun observedAt(v: TransitVehicle): Long = maxOf(v.positionAt ?: 0L, v.lastSeen ?: 0L)
+        // Coordinate freshness is controlled by positionAt; lastSeen only fills in
+        // when positionAt is absent (see freshMs). 0 = no trustworthy observation.
+        fun observedAt(v: TransitVehicle): Long = v.positionAt ?: v.lastSeen ?: 0L
         val byId = linkedMapOf<String, Occ>()
         lock.locked {
             for (cell in cells.values) {
@@ -693,12 +710,16 @@ class ObehyVehicleStore {
         return byId.values.mapNotNull { occ ->
             val v = occ.vehicle
             val observed = observedAt(v)
+            // No observation, or one implausibly far in the future, is untrustworthy:
+            // stale at best while presence lasts, never live. Within bounded skew the
+            // age clamps to zero (device/provider clocks differ by seconds).
+            val untrustworthy = observed <= 0L || observed > now + maxFutureSkewMs
             val fixAge = if (observed > 0L) (now - observed).coerceAtLeast(0L) else null
             val presenceAge = (now - occ.fetchedAt).coerceAtLeast(0L)
             when {
                 presenceAge > staleMs -> null
-                fixAge != null && fixAge > staleMs -> null
-                presenceAge <= presenceMs && (fixAge == null || fixAge <= freshMs) ->
+                !untrustworthy && fixAge != null && fixAge > staleMs -> null
+                !untrustworthy && presenceAge <= presenceMs && fixAge != null && fixAge <= freshMs ->
                     v.copy(fresh = true, stale = false)
                 else -> v.copy(fresh = false, stale = true)
             }

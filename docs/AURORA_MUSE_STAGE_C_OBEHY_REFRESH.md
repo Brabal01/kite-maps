@@ -67,6 +67,23 @@ unit tests covering both targets and the on/off transitions.
   (Apple consumes the same `KiteMap` vehicle items/snapshot; both renderer
   entry points route through `loadTransitVehicles`).
 
+## Correction (review of 05ec0de): trustworthy observations only
+
+The first snapshot implementation clamped future timestamps to age zero and
+treated a missing fix as live on presence alone, and let
+`max(position_at, last_seen)` promote old coordinates. Corrected: coordinate
+freshness is controlled by `position_at` whenever present — `last_seen` is a
+fallback only for rows with no position time, since nothing in the documented
+payload proves a newer last-seen re-confirms the same coordinates (captured
+rows show last-seen trailing the fix by up to a minute). Missing observations
+and observations more than `maxFutureSkewMs` (120 s) in the future are
+untrustworthy: stale at best while presence lasts, never live; beyond-skew
+within tolerance clamps to zero. Regressions: missing-timestamp rows,
+within-skew vs far-future fixes, stale position with fresh last-seen +
+presence, lastSeen-only fallback. The 90 s live-fix cadence behaviour for
+normal rows (position_at == last_seen in captured payloads) is unchanged;
+full suite 713 green.
+
 ## Device checklist (pending, not claimed)
 
 1. Olomouc stationary viewport, Live vehicles on: pins persist across ≥3
