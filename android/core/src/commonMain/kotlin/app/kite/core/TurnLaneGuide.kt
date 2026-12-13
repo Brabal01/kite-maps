@@ -71,10 +71,13 @@ object TurnLaneGuide {
         cacheLock.locked { cache.clear() }
     }
 
-    fun spots(route: Route, fromMeters: Double = 0.0): List<LatLng> = route.maneuvers
-        .filter { it.alongMeters >= fromMeters && it.lanes.isEmpty() && supported(it.type) && !it.silent }
+    fun needsMapping(step: Maneuver): Boolean =
+        (step.lanes.isEmpty() || step.lanes.all { it.synthetic }) && supported(step.type) && !step.silent
+
+    fun spots(route: Route, fromMeters: Double = 0.0): List<LatLng> = route.maneuvers.asSequence()
+        .filter { it.alongMeters >= fromMeters && needsMapping(it) }
         .map { it.location }
-        .take(MAX_SPOTS)
+        .take(MAX_SPOTS).toList()
 
     suspend fun fetch(spots: List<LatLng>): ByteArray? {
         if (spots.isEmpty()) return null
@@ -95,7 +98,7 @@ object TurnLaneGuide {
         val cum = Geo.cumulative(route.polyline)
         var changed = false
         for (m in out.maneuvers) {
-            if (m.lanes.isNotEmpty() || m.silent || !supported(m.type)) continue
+            if (!needsMapping(m)) continue
             val lanes = lanesFor(route.polyline, cum, m, ways) ?: continue
             m.lanes = lanes
             m.lanesAt = m.alongMeters
@@ -104,10 +107,66 @@ object TurnLaneGuide {
         return if (changed) out else null
     }
 
+    data class Crossing(val meters: Double, val lanes: List<Lane>)
+
+    // Include road topology along the path, even between instructions. One bounded
+    // corridor per kilometre, never a request per fix or a bounding box for a whole trip.
+    suspend fun corridor(route: Route, from: Double): List<Roundabouts.Way>? = withContext(Dispatchers.Default) {
+        val slice = Geo.slice(route.polyline, from, from + 1600.0)
+        if (slice.size < 2) return@withContext emptyList()
+        val cum = Geo.cumulative(slice)
+        val points = (0..(cum.last() / 30).toInt()).map { Geo.point(slice, it * 30.0, cum) } + slice.last()
+        val path = points.joinToString(",") { fmt("%.6f,%.6f", it.lat, it.lng) }
+        val q = """[out:json][timeout:15];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|service)(_link)?$"](around:35,$path);out body geom 2000;"""
+        Overpass.firstAnswer(q, stagger = 4.0) { !Overpass.hasRemark(it) && Json.obj(it)?.get("elements") is List<*> }
+            ?.let(::parse)
+    }
+
+    /** Additional visual context only. Never insert an instruction into the route. */
+    fun crossings(route: Route, from: Double, ways: List<Roundabouts.Way>): List<Crossing> {
+        if (route.mode != TravelMode.DRIVE || ways.isEmpty()) return emptyList()
+        val line = Geo.slice(route.polyline, max(0.0, from - 35.0), from + 1600.0)
+        if (line.size < 2) return emptyList()
+        val cum = Geo.cumulative(line)
+        val roads = ways.filter { it.tags["access"] !in listOf("private", "no") && it.tags["motor_vehicle"] != "no" }
+        val tagged = roads.filter { w -> w.tags.keys.any { it.startsWith("turn:lanes") } }
+        if (tagged.isEmpty()) return emptyList()
+        val junctions = mutableSetOf<Long>()
+        val seen = mutableSetOf<Long>()
+        for (road in roads) for (node in road.nodes.distinct()) if (!seen.add(node)) junctions.add(node)
+        val found = mutableListOf<Crossing>()
+        for (way in tagged) {
+            val direction = Roundabouts.onewayDirection(way.tags)
+            for (end in listOf(0, way.nodes.lastIndex)) {
+                if (end == 0 && direction == 1 || end != 0 && direction == -1) continue
+                if (way.nodes[end] !in junctions) continue
+                val point = way.points[end]
+                val p = Geo.project(point, line, cum)
+                if (p.offset > 8.0 || p.along < 25 || p.along + 28 > cum.last()) continue
+                val meters = max(0.0, from - 35.0) + p.along
+                if (meters <= from || found.any { abs(it.meters - meters) < 10 }) continue
+                if (route.maneuvers.any { abs(it.alongMeters - meters) <= 30 &&
+                        (it.type != ManeuverType.STRAIGHT || it.usableLanes.isNotEmpty()) }) continue
+                val before = Geo.point(line, p.along - 25.0, cum)
+                val after = Geo.point(line, p.along + 28.0, cum)
+                if (Geo.diff(Geo.bearing(before, point), Geo.bearing(point, after)) > 25) continue
+                val step = Maneuver(ManeuverType.STRAIGHT, "", point, p.along, 0.0)
+                val approaches = tagged.filter { it.nodes.first() == way.nodes[end] || it.nodes.last() == way.nodes[end] }
+                val lanes = lanesFor(line, cum, step, approaches) ?: continue
+                if (lanes.any { !it.known } || lanes.all { it.indications == listOf("straight") }) continue
+                found += Crossing(meters, lanes)
+            }
+        }
+        return found.sortedBy { it.meters }
+    }
+
     private fun supported(type: ManeuverType): Boolean = when (type) {
         ManeuverType.TURN_LEFT, ManeuverType.TURN_RIGHT,
         ManeuverType.SLIGHT_LEFT, ManeuverType.SLIGHT_RIGHT,
         ManeuverType.SHARP_LEFT, ManeuverType.SHARP_RIGHT,
+        ManeuverType.RAMP_LEFT, ManeuverType.RAMP_RIGHT,
+        ManeuverType.KEEP_LEFT, ManeuverType.KEEP_RIGHT,
+        ManeuverType.FORK_LEFT, ManeuverType.FORK_RIGHT,
         ManeuverType.STRAIGHT -> true
         else -> false
     }
@@ -119,6 +178,8 @@ object TurnLaneGuide {
         ManeuverType.SLIGHT_RIGHT -> setOf("slight right")
         ManeuverType.SHARP_LEFT -> setOf("sharp left")
         ManeuverType.SHARP_RIGHT -> setOf("sharp right")
+        ManeuverType.RAMP_LEFT, ManeuverType.KEEP_LEFT, ManeuverType.FORK_LEFT -> setOf("slight left")
+        ManeuverType.RAMP_RIGHT, ManeuverType.KEEP_RIGHT, ManeuverType.FORK_RIGHT -> setOf("slight right")
         ManeuverType.STRAIGHT -> setOf("straight")
         else -> emptySet()
     }
@@ -205,9 +266,8 @@ object TurnLaneGuide {
             val junction = if (forward) way.points.last() else way.points.first()
             val junctionOffset = junction.distanceTo(m.location)
             if (junctionOffset > MAX_JUNCTION_OFFSET_METERS) continue
-            val tag = if (oneway != 0) "turn:lanes"
-            else if (forward) "turn:lanes:forward" else "turn:lanes:backward"
-            val raw = way.tags[tag] ?: continue
+            val directional = if (forward) "turn:lanes:forward" else "turn:lanes:backward"
+            val raw = way.tags[directional] ?: way.tags["turn:lanes"]?.takeIf { oneway != 0 } ?: continue
             val lanes = parseLanes(raw, m.type) ?: continue
             candidates += Candidate(maxOffset, junctionOffset, lanes)
         }

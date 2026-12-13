@@ -98,6 +98,9 @@ data class Lane(
     val mapped: Boolean = false,
     /** False when the source lane's turn indication is unknown; unknown never becomes advice. */
     val known: Boolean = true,
+    /** Explicit provider evidence per arrow. Empty means layout only, null means lane-level data. */
+    val recommendedDirections: List<String>? = null,
+    val preferredDirections: List<String>? = null,
 )
 
 data class Maneuver(

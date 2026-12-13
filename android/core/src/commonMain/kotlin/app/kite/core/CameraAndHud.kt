@@ -27,6 +27,37 @@ class CameraIntentGate {
     }
 }
 
+/** A return flight owns camera writes, but GPS and the moving map marker stay live. */
+class FollowReturn {
+    companion object { const val DURATION_MS = 600 }
+    enum class Frame { FOLLOW, HOLD, ANIMATE }
+    private var waiting = false
+    private var animate = false
+    private var until = 0L
+
+    fun request(reduceMotion: Boolean) {
+        waiting = true
+        animate = !reduceMotion
+        until = 0L
+    }
+
+    fun freshFix() { waiting = false }
+
+    fun cancel() {
+        waiting = false
+        animate = false
+        until = 0L
+    }
+
+    fun frame(now: Long): Frame {
+        if (waiting || now < until) return Frame.HOLD
+        if (!animate) return Frame.FOLLOW
+        animate = false
+        until = now + DURATION_MS
+        return Frame.ANIMATE
+    }
+}
+
 /** One driving-HUD element. Critical elements stay; secondary context may be shed on a short view. */
 enum class DrivingHudItem { ARROW, ACTIVE_ROUTE, BANNER, LANES, THEN, SPEED_LIMIT, WARNING, GPS, RECENTER }
 

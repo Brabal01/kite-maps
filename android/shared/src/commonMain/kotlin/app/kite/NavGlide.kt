@@ -84,6 +84,13 @@ class NavGlide {
     private var shownAcross = 600.0
     private var shownPitch = 50.0
     private var cameraSeeded = false
+    private val flight = FollowReturn()
+
+    fun returnToLocation(reduceMotion: Boolean) {
+        flight.request(reduceMotion)
+        lastCamera = null
+    }
+
     private var wasFollowing = false
     private var lastPuckCoord: LatLng? = null
     private var lastPuckBearing = 0.0
@@ -101,6 +108,7 @@ class NavGlide {
     /** Called on every GPS fix while navigating. */
     fun fix(n: Navigator, loc: Fix, across: Double, pitch: Double = 50.0, jump: Boolean) {
         nav = n
+        if (n.following && RecenterFix(loc.lat, loc.lng, loc.ageMs, loc.accuracy).fresh) flight.freshFix()
         val p = n.progress
         // A single unconfirmed route jump must not use its raw speed to coast the arrow.
         val accepted = n.routeFixAccepted
@@ -146,6 +154,7 @@ class NavGlide {
         puckOnMap = false
         puckPushed = null
         wasFollowing = false
+        flight.cancel()
         lastPuckCoord = null
         lastCamera = null
     }
@@ -216,7 +225,9 @@ class NavGlide {
 
         val style = m.style
         val ownPuck = m.drawsOwnNavPuck
-        if (n.following) {
+        if (!n.following) flight.cancel()
+        val returnFrame = flight.frame(elapsedRealtime())
+        if (n.following && (ownPuck || returnFrame == FollowReturn.Frame.FOLLOW)) {
             // Apple Maps draws its own arrow at the real projected coordinate. Compose draws the
             // MapLibre arrow at the fixed follow anchor. Never both: that is the duplicate puck.
             if (!ownPuck && !carOnScreen) carOnScreen = true
@@ -271,6 +282,7 @@ class NavGlide {
                 coord = coordNow, zoom = zoom, bearing = heading,
                 tilt = shownPitch, topPadding = anchor.topPadding, bottomPadding = anchor.bottomPadding,
             )
+            if (returnFrame == FollowReturn.Frame.HOLD) return
             val previous = lastCamera
             val unchanged = previous != null &&
                 previous.coord.distanceTo(camera.coord) < 0.02 &&
@@ -280,10 +292,17 @@ class NavGlide {
                 abs(previous.topPadding - camera.topPadding) < 0.05 &&
                 abs(previous.bottomPadding - camera.bottomPadding) < 0.05
             if (!unchanged) {
-                m.moveCamera(CameraUpdateFactory.newCameraPosition(
+                val change = CameraUpdateFactory.newCameraPosition(
                     CameraPosition.Builder().target(coordNow).zoom(zoom).tilt(shownPitch).bearing(heading)
-                        .padding(0.0, anchor.topPadding.toDouble(), 0.0, anchor.bottomPadding.toDouble()).build()))
-                lastCamera = camera
+                        .padding(0.0, anchor.topPadding.toDouble(), 0.0, anchor.bottomPadding.toDouble()).build())
+                if (returnFrame == FollowReturn.Frame.ANIMATE) {
+                    m.animateCamera(change, FollowReturn.DURATION_MS)
+                    // Apply the final, current position and any updated panel padding after the flight.
+                    lastCamera = null
+                } else {
+                    m.moveCamera(change)
+                    lastCamera = camera
+                }
             }
         }
     }

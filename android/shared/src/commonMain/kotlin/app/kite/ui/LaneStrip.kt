@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.kite.LocalDark
 import app.kite.core.Lane
+import app.kite.core.ManeuverType
 import app.kite.core.LaneGuidance
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -25,7 +26,18 @@ import kotlin.math.sin
 /** Compose counterpart of Nova's LaneGuidanceStripView. Each physical lane
  * keeps all its branches on a single stem, in travel order. */
 @Composable
-internal fun LaneStrip(lanes: List<Lane>) {
+internal fun LaneStrip(lanes: List<Lane>, maneuver: ManeuverType?) {
+    val branch = when (maneuver) {
+        ManeuverType.STRAIGHT -> "straight"
+        ManeuverType.TURN_LEFT -> "left"
+        ManeuverType.TURN_RIGHT -> "right"
+        ManeuverType.SLIGHT_LEFT, ManeuverType.RAMP_LEFT, ManeuverType.KEEP_LEFT, ManeuverType.FORK_LEFT -> "slight left"
+        ManeuverType.SLIGHT_RIGHT, ManeuverType.RAMP_RIGHT, ManeuverType.KEEP_RIGHT, ManeuverType.FORK_RIGHT -> "slight right"
+        ManeuverType.SHARP_LEFT -> "sharp left"
+        ManeuverType.SHARP_RIGHT -> "sharp right"
+        ManeuverType.UTURN -> "uturn"
+        else -> null
+    }
     val dark = LocalDark.current
     val glyph = when {
         lanes.size > 8 -> 18.dp
@@ -49,8 +61,9 @@ internal fun LaneStrip(lanes: List<Lane>) {
                     Offset(center.x, 0f), Offset(center.x, size.height), 1.25.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())))
             }
-            val preferred = advice != null && lane.active
-            val recommended = advice != null && lane.valid
+            val preferred = lane.known && lane.active
+            val recommended = lane.known && (lane.recommendedDirections?.isNotEmpty()
+                ?: (lane.valid && advice != null))
             val tile = RoundedCornerShape(10.dp)
             val background = when {
                 preferred -> Modifier.shadow(8.dp, tile, ambientColor = fill, spotColor = fill).background(fill, tile)
@@ -68,12 +81,20 @@ internal fun LaneStrip(lanes: List<Lane>) {
                 .then(background).padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.size(glyph)) {
                     val side = size.minDimension
-                    val ink = Color.White.copy(alpha = opacity)
+                    val stemInk = Color.White.copy(alpha = opacity)
                     val width = maxOf(2.2.dp.toPx(), side * 0.105f)
                     fun point(x: Float, y: Float) = center + Offset((x - 0.5f) * side, (y - 0.5f) * side)
                     val fork = point(0.5f, 0.56f)
-                    drawLine(ink, point(0.5f, 0.88f), fork, width, StrokeCap.Round)
+                    drawLine(stemInk, point(0.5f, 0.88f), fork, width, StrokeCap.Round)
                     for (direction in lane.indications.distinct().ifEmpty { listOf("unknown") }) {
+                        // A shared straight/right lane has one stem but two independent arrows.
+                        val ink = when {
+                            lane.preferredDirections?.contains(direction) == true -> Color.White
+                            lane.recommendedDirections?.contains(direction) == true -> Color.White.copy(alpha = 0.96f)
+                            lane.preferredDirections != null -> Color.White.copy(alpha = 0.68f)
+                            branch != null && branch in lane.indications && direction != branch -> Color.White.copy(alpha = 0.50f)
+                            else -> stemInk
+                        }
                         val (tip, control) = when (direction) {
                             "straight", "through" -> point(0.50f, 0.14f) to null
                             "left" -> point(0.14f, 0.36f) to point(0.50f, 0.36f)

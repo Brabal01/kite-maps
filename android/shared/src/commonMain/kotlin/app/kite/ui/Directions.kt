@@ -134,7 +134,7 @@ fun DirectionsOverlay(model: AppModel) {
                 AvoidRoadCard(model, d)
             }
             // The avoid card owns this corner while it is up: no Locate button on top of it.
-            if (model.avoidAsk == null && !model.avoidBusy) {
+            if (model.avoidAsk == null && !model.avoidBusy && (d.avoidNames.isEmpty() || d.mode != TravelMode.DRIVE || d.transit)) {
                 Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 12.dp).padding(end = 16.dp)
                     .align(Alignment.TopEnd)) {
                     LocateButton(model)
@@ -275,9 +275,9 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
     val fromValue = when {
         state.reversed -> state.destination.name
         state.origin != null -> state.origin.name
-        else -> "Your location"
+        else -> NavText.pick("Moje poloha", "Your location")
     }
-    val toValue = if (state.reversed) "Your location" else state.destination.name
+    val toValue = if (state.reversed) NavText.pick("Moje poloha", "Your location") else state.destination.name
     Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 72.dp).glass(RoundedCornerShape(30.dp)).padding(vertical = 6.dp)
         .padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -285,15 +285,17 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Column(Modifier.fillMaxWidth().tap {
+            Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
                 if (state.reversed) model.pickingDestination = true else model.pickingOrigin = true
-            }, verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                Text("From", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = secondaryText)
+            }, verticalArrangement = Arrangement.Center) {
+                Text(NavText.pick("Odkud", "From"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = secondaryText)
                 Text(fromValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Column(Modifier.fillMaxWidth().tap { model.pickingDestination = true }, verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                Text("To", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = secondaryText)
+            Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
+                model.pickingDestination = true
+            }, verticalArrangement = Arrangement.Center) {
+                Text(NavText.pick("Kam", "To"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = secondaryText)
                 Text(toValue, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -562,59 +564,66 @@ fun TripHeader(model: AppModel) {
                 val isFastest = route.durationSeconds == bestSec
                 val routeTint = Color(0xFF000000 or
                     (if (isSelected) MapLineStyle.activeColor(dark) else MapLineStyle.alternativeColor(i, dark)))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .auroraCard(RoundedCornerShape(16.dp), selected = isSelected)
-                        .clickable { model.selectRoute(i) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Vela.tonal(dark)), contentAlignment = Alignment.Center) {
-                        Icon(modeIcon(route.mode), null, tint = routeTint, modifier = Modifier.size(20.dp))
-                    }
-                    Column(Modifier.widthIn(min = 64.dp, max = 112.dp)) {
-                        Text(Fmt.duration(route.durationSeconds), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = if (isSelected) Aurora.accent(dark) else primaryText, maxLines = 1)
-                        Text(Fmt.distance(route.distanceMeters), fontSize = 13.sp, color = secondaryText, maxLines = 1)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Icon(
-                                if (isFastest) Icons.Filled.Bolt else Icons.AutoMirrored.Filled.CallSplit,
-                                null,
-                                tint = routeTint,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                when {
-                                    isFastest -> NavText.pick("Nejrychlejší", "Fastest route")
-                                    route.durationSeconds - bestSec < 60 -> NavText.pick("Do minuty", "Under 1 min")
-                                    else -> "+${Fmt.shortDuration(route.durationSeconds - bestSec)}"
-                                },
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val compactRoute = maxWidth < 328.dp || LocalDensity.current.fontScale > 1.15f
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .auroraCard(RoundedCornerShape(16.dp), selected = isSelected)
+                            .clickable { model.selectRoute(i) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (compactRoute) {
+                            Box(Modifier.size(5.dp, 38.dp).clip(CircleShape).background(routeTint))
+                        } else Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Vela.tonal(dark)), contentAlignment = Alignment.Center) {
+                            Icon(modeIcon(route.mode), null, tint = routeTint, modifier = Modifier.size(20.dp))
                         }
-                        val sub = when {
-                            slowNow(route) -> "+${Fmt.duration(route.durationSeconds - route.typicalSeconds)} traffic · arrive ${Fmt.arrivalTime(route.durationSeconds)}"
-                            route.summary != null -> "via ${route.summary} · arrive ${Fmt.arrivalTime(route.durationSeconds)}"
-                            else -> "Arrive ${Fmt.arrivalTime(route.durationSeconds)}"
-                        } + " · " + routeSourceLabel(route)
-                        Text(sub, fontSize = 12.sp, color = if (slowNow(route)) delayColor(route, dark) else secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        route.trafficAttribution?.let {
-                            Text(it, fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(Modifier.widthIn(min = 64.dp, max = 112.dp)) {
+                            Text(if (compactRoute) Fmt.shortDuration(route.durationSeconds) else Fmt.duration(route.durationSeconds), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = if (isSelected) Aurora.accent(dark) else primaryText, maxLines = 1)
+                            Text(Fmt.distance(route.distanceMeters), fontSize = 13.sp, color = secondaryText, maxLines = 1)
                         }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(
+                                    if (isFastest) Icons.Filled.Bolt else Icons.AutoMirrored.Filled.CallSplit,
+                                    null,
+                                    tint = routeTint,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    when {
+                                        isFastest -> NavText.pick("Nejrychlejší", "Fastest route")
+                                        route.durationSeconds - bestSec < 60 -> NavText.pick("Do minuty", "Under 1 min")
+                                        else -> "+${Fmt.shortDuration(route.durationSeconds - bestSec)}"
+                                    },
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val arrival = NavText.pick("Příjezd", "Arrive") + " " + Fmt.arrivalTime(route.durationSeconds)
+                            val sub = listOfNotNull(arrival, when {
+                                slowNow(route) -> "+" + Fmt.shortDuration(route.durationSeconds - route.typicalSeconds) +
+                                    NavText.pick(" v provozu", " traffic")
+                                else -> route.summary?.takeIf { it.isNotBlank() }
+                            }, routeSourceLabel(route)).joinToString(" · ")
+                            Text(sub, fontSize = 12.sp, color = if (slowNow(route)) delayColor(route, dark) else secondaryText,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            route.trafficAttribution?.let {
+                                Text(it, fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Icon(
+                            if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                            null,
+                            tint = if (isSelected) Aurora.accent(dark) else secondaryText.copy(alpha = 0.55f),
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
-                    Icon(
-                        if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                        null,
-                        tint = if (isSelected) Aurora.accent(dark) else secondaryText.copy(alpha = 0.55f),
-                        modifier = Modifier.size(22.dp),
-                    )
                 }
             }
             ClosingLine(d)
@@ -793,7 +802,8 @@ private fun RowScope.ModeTile(icon: ImageVector, on: Boolean, loading: Boolean, 
     ) {
         Icon(icon, null, tint = fg, modifier = Modifier.size(21.dp))
         if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = fg)
-        else Text(time ?: "–", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+        else Text(time ?: "–", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 2,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, lineHeight = 16.sp, overflow = TextOverflow.Ellipsis)
     }
 }
 

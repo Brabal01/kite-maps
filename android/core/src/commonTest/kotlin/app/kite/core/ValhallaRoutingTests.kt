@@ -178,4 +178,27 @@ class ValhallaRoutingTests {
             ValhallaRouting.endpoint = old
         }
     }
+
+    @Test
+    fun motorwayPreviewHighlightsOnlyThePreferredExitArrow() {
+        val lanes = ValhallaRouting.parseLanes(listOf(
+            mapOf("directions" to 2), mapOf("directions" to 2),
+            mapOf("directions" to 32, "active" to 32),
+        ))
+        val step = Maneuver(ManeuverType.KEEP_RIGHT, "D46", LatLng(49.5, 17.1), 1600.0, 100.0, lanes = lanes)
+        assertEquals(lanes, LaneGuidance.display(step, 1600.0, TravelMode.DRIVE, preview = true))
+        assertEquals(listOf(false, false, true), lanes.map { it.active })
+        assertTrue(lanes.take(2).all { it.recommendedDirections?.isEmpty() == true })
+        assertEquals(listOf("slight right"), lanes.last().preferredDirections)
+        val shared = ValhallaRouting.parseLanes(listOf(mapOf("directions" to 34, "active" to 32))).single()
+        assertEquals(listOf("straight", "slight right"), shared.indications)
+        assertEquals(listOf("slight right"), shared.preferredDirections)
+        val recommended = ValhallaRouting.parseLanes(listOf(
+            mapOf("directions" to 2), mapOf("directions" to 34, "valid" to 32),
+        ))
+        assertEquals(1, LaneGuidance.advice(recommended)?.first)
+        assertEquals(listOf("slight right"), recommended.last().recommendedDirections)
+        val mapped = TurnLaneGuide.parseLanes("through|through|slight_right", step.type)!!
+        assertEquals(listOf(false, false, true), mapped.map { it.valid })
+    }
 }

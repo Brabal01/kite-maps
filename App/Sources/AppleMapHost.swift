@@ -415,8 +415,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         )
         updateUserLocation(snapshot)
         updatePolylines(snapshot.polylines)
-        updatePins(snapshot.pins)
-        updateSignals(snapshot.signals)
+        updateMapAnnotations(snapshot)
         debugOverlays(snapshot)
     }
 
@@ -475,12 +474,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             guard let self, !self.isDestroyed, let snapshot = self.lastSnapshot else { return }
             self.updateUserLocation(snapshot)
             self.updatePolylines(snapshot.polylines)
-            self.updatePins(snapshot.pins)
-            self.updateSignals(snapshot.signals)
-            for ann in self.renderedSignalAnnotations.values
-            where !self.mapView.annotations.contains(where: { ($0 as AnyObject) === ann }) {
-                self.mapView.addAnnotation(ann)
-            }
+            self.updateMapAnnotations(snapshot)
             if let puck = self.navPuckAnnotation,
                !self.mapView.annotations.contains(where: { ($0 as AnyObject) === puck }) {
                 self.mapView.addAnnotation(puck)
@@ -729,9 +723,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         for ann in renderedSignalAnnotations.values { owned.append(ann) }
         if let user = userAnnotation { owned.append(user) }
         if let puck = navPuckAnnotation { owned.append(puck) }
-        for ann in owned where mapView.annotations.contains(where: { ($0 as AnyObject) === ann }) {
-            mapView.removeAnnotation(ann)
-        }
+        let attached = attachedAnnotationIDs()
+        mapView.removeAnnotations(owned.filter { attached.contains(ObjectIdentifier($0 as AnyObject)) })
     }
 
     /**
@@ -771,14 +764,25 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
-    private func updatePins(_ items: [MapPinItem]) {
+    private func attachedAnnotationIDs() -> Set<ObjectIdentifier> {
+        Set(mapView.annotations.map { ObjectIdentifier($0 as AnyObject) })
+    }
+
+    // One membership index per render. Pin and signal dictionaries have disjoint owners.
+    private func updateMapAnnotations(_ snapshot: MapRenderSnapshot) {
+        let attached = attachedAnnotationIDs()
+        updatePins(snapshot.pins, attached: attached)
+        updateSignals(snapshot.signals, attached: attached)
+    }
+
+    private func updatePins(_ items: [MapPinItem], attached: Set<ObjectIdentifier>) {
         var present = Set<String>()
         present.reserveCapacity(items.count)
         for item in items {
             present.insert(item.id)
             let sig = "\(item.lat),\(item.lng)|\(item.title)|\(item.subtitle)|\(item.kind)|\(item.selected)|\(item.colorHex)|\(item.stale)"
             if let existing = renderedPinAnnotations[item.id] {
-                let stillOnMap = mapView.annotations.contains { ($0 as AnyObject) === existing }
+                let stillOnMap = attached.contains(ObjectIdentifier(existing))
                 if renderedPinSignatures[item.id] == sig && stillOnMap { continue }
                 // Stable id: move/restyle in place, which keeps a selected detail and its tap target.
                 existing.coordinate = CLLocationCoordinate2D(latitude: item.lat, longitude: item.lng)
@@ -809,14 +813,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         let stale = renderedPinAnnotations.keys.filter { !present.contains($0) }
         for id in stale {
-            if let ann = renderedPinAnnotations[id], isAnnotationAttached(ann) { mapView.removeAnnotation(ann) }
+            if let ann = renderedPinAnnotations[id], attached.contains(ObjectIdentifier(ann)) { mapView.removeAnnotation(ann) }
             renderedPinAnnotations.removeValue(forKey: id)
             renderedPinSignatures.removeValue(forKey: id)
         }
     }
 
     /** Stable-id diff for the typed signal annotations: unrelated pins never enter this dictionary. */
-    private func updateSignals(_ items: [MapSignalItem]) {
+    private func updateSignals(_ items: [MapSignalItem], attached: Set<ObjectIdentifier>) {
         var present = Set<String>()
         present.reserveCapacity(items.count)
         for item in items {
@@ -824,7 +828,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let sig = "\(item.lat),\(item.lng)|\(item.kind)|\(item.title)|\(item.subtitle)|\(item.colorHex)|\(item.revision)"
             let coord = CLLocationCoordinate2D(latitude: item.lat, longitude: item.lng)
             if let existing = renderedSignalAnnotations[item.id] {
-                let stillOnMap = mapView.annotations.contains { ($0 as AnyObject) === existing }
+                let stillOnMap = attached.contains(ObjectIdentifier(existing))
                 if renderedSignalSignatures[item.id] == sig && stillOnMap { continue }
                 existing.coordinate = coord
                 existing.title = item.title.isEmpty ? nil : item.title
@@ -851,7 +855,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         let stale = renderedSignalAnnotations.keys.filter { !present.contains($0) }
         for id in stale {
-            if let ann = renderedSignalAnnotations[id], isAnnotationAttached(ann) { mapView.removeAnnotation(ann) }
+            if let ann = renderedSignalAnnotations[id], attached.contains(ObjectIdentifier(ann)) { mapView.removeAnnotation(ann) }
             renderedSignalAnnotations.removeValue(forKey: id)
             renderedSignalSignatures.removeValue(forKey: id)
         }
@@ -958,10 +962,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 existing.bearing = bearing
                 if let v = self.mapView.view(for: existing) {
                     v.transform = CGAffineTransform(rotationAngle: CGFloat((bearing - self.mapView.camera.heading) * .pi / 180.0))
-                }
-                // A configuration/style swap may have detached the annotation while the reference
-                // survived: put the one native puck back instead of silently drawing nothing.
-                if !self.isAnnotationAttached(existing) {
+                } else if !self.isAnnotationAttached(existing) {
+                    // A style swap can detach the marker. Only scan for it when no view exists.
                     self.mapView.addAnnotation(existing)
                 }
             } else {

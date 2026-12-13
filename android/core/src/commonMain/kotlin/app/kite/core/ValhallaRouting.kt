@@ -211,15 +211,20 @@ object ValhallaRouting {
      */
     internal fun parseLanes(raw: List<*>?): List<Lane> = raw.orEmpty().mapNotNull { item ->
         val lane = item as? Map<String, Any?> ?: return@mapNotNull null
-        val dirs = laneMask(lane["directions"])
         val activeMask = laneMask(lane["active"])
-        val validRaw = lane["valid"]
-        val valid = when (validRaw) {
-            null -> dirs != 0
-            is Boolean -> validRaw && dirs != 0
-            else -> laneMask(validRaw) != 0 && dirs != 0
-        }
-        val active = activeMask != 0 && dirs != 0
+        val validMask = laneMask(lane["valid"])
+        val layout = laneMask(lane["directions"])
+        val dirs = if (layout > 1) layout else activeMask or validMask
+        val indications = directions(dirs)
+        val preferred = if (activeMask == 1) indications else directions(activeMask and dirs)
+        val recommended = if (validMask == 1) indications else directions(validMask and dirs)
+        // Keep legacy "usable" separate from an explicit instruction to use the lane.
+        Lane(indications, valid = indications.isNotEmpty() &&
+            (lane["valid"] == null || recommended.isNotEmpty() || preferred.isNotEmpty()),
+            active = preferred.isNotEmpty(), recommendedDirections = recommended, preferredDirections = preferred)
+    }
+
+    private fun directions(dirs: Int): List<String> {
         val ind = mutableListOf<String>()
         if (dirs and 4 != 0) ind += "sharp left"
         if (dirs and 8 != 0) ind += "left"
@@ -231,7 +236,7 @@ object ValhallaRouting {
         if (dirs and 128 != 0) ind += "sharp right"
         if (dirs and 512 != 0) ind += "merge left"
         if (dirs and 1024 != 0) ind += "merge right"
-        Lane(ind.distinct(), valid = valid, active = active)
+        return ind
     }
 
     private val laneBits = mapOf(

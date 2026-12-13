@@ -26,6 +26,26 @@ private suspend fun run(args: Array<String>) {
         "merges" -> mergeCheck()
         "ramps" -> rampAudit(args.getOrNull(1)?.toIntOrNull())
         "live" -> liveCheck()
+        "lanes" -> {
+            // Fixed public routes on both sides of the road. No device location or trip history.
+            for ((city, start, end) in listOf(
+                Triple("Munich", LatLng(48.1371, 11.5754), LatLng(48.3538, 11.7861)),
+                Triple("London", LatLng(51.5073, -0.1277), LatLng(51.4700, -0.4543)),
+                Triple("Seattle", LatLng(47.6062, -122.3321), LatLng(47.4502, -122.3088)),
+            )) {
+                val route = ValhallaRouting.routes(start, end, TravelMode.DRIVE, false, false, emptyList(), false)?.firstOrNull()
+                if (route == null) {
+                    println("$city unavailable")
+                    continue
+                }
+                val roads = TurnLaneGuide.corridor(route, 0.0)
+                val straight = TurnLaneGuide.crossings(route, 0.0, roads.orEmpty())
+                val strips = route.maneuvers.filter { LaneGuidance.display(it, it.alongMeters, route.mode, true) != null }
+                println("$city steps=${route.maneuvers.size} preview=${strips.size} preferred=${strips.count { m -> m.lanes.any { it.active } }} " +
+                    "beyond1500=${strips.count { it.alongMeters > 1500 }} roads=${roads?.size} crossings=${straight.size}")
+                delay(1200)
+            }
+        }
         "traffic" -> {
             // Fixed public locations, never a user's trip. A valid reply may have no jams.
             val start = LatLng(50.0755, 14.4378)
@@ -42,7 +62,7 @@ private suspend fun run(args: Array<String>) {
                 println("${route.source} points=${route.polyline.size} matched=${matches.size} levels=${matches.map { it.level }.distinct()}")
             }
         }
-        else -> println("Usage: probe uk | audit | turns [n] | merges | ramps [n] | live | traffic   (TURNSET=2 for the second junction set)")
+        else -> println("Usage: probe uk | audit | turns [n] | merges | ramps [n] | live | traffic | lanes   (TURNSET=2 for the second junction set)")
     }
 }
 

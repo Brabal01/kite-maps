@@ -32,6 +32,14 @@ data class LaneAhead(
  * null, leaving the standard banner untouched.
  */
 object LaneGuidance {
+    const val LIVE_LEAD = 350.0
+
+    fun display(step: Maneuver?, distance: Double?, mode: TravelMode, preview: Boolean): List<Lane>? {
+        if (mode != TravelMode.DRIVE || step == null) return null
+        if (!preview && (distance == null || distance !in 0.0..LIVE_LEAD)) return null
+        return LaneGuide.strip(step)
+    }
+
     const val MAX_AHEAD_METERS = 1_500.0
 
     /** Do not flash a lane state for a point already under the bumper. */
@@ -97,7 +105,10 @@ object LaneGuidance {
     fun advice(lanes: List<Lane>): LaneAdvice? {
         if (lanes.isEmpty() || lanes.any { it.synthetic || !it.known }) return null
         val active = lanes.any { it.active }
-        val valid = lanes.indices.filter { if (active) lanes[it].active else lanes[it].valid }
+        val valid = lanes.indices.filter {
+            val lane = lanes[it]
+            if (active) lane.active else lane.recommendedDirections?.isNotEmpty() ?: lane.valid
+        }
         val first = valid.firstOrNull() ?: return null
         if (!active && valid.size >= lanes.size) return null
         return LaneAdvice(first = first, last = valid.last(), total = lanes.size, count = valid.size)

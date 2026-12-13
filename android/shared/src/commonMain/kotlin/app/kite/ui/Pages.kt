@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -1256,7 +1258,7 @@ fun LayersSheet(
     val s = AppSettings
     val dark = LocalDark.current
     val lang = SettingsText.language
-    var transitExpanded by rememberSaveable { mutableStateOf(s.transitLines || s.transitVehicles) }
+    var transitExpanded by rememberSaveable { mutableStateOf(s.transitLines || s.transitVehicles || s.transitStops) }
     var diagCopied by remember { mutableStateOf(false) }
     val selectedModes = s.transitFilterModes
     val vehicleModes = s.transitVehicleModes
@@ -1268,7 +1270,7 @@ fun LayersSheet(
         vehicleModes.isEmpty() -> SettingsText.pick("Bez vybraných druhů", "No modes selected", lang)
         transitNote != null -> transitNote
         else -> SettingsText.pick(
-            "${vehicleModes.size} druhů", "${vehicleModes.size} modes", lang,
+            "Vybráno ${vehicleModes.size} ze ${TransitFilterMode.entries.size}", "${vehicleModes.size} of ${TransitFilterMode.entries.size} selected", lang,
         )
     }
     val lineStatus = when {
@@ -1276,7 +1278,7 @@ fun LayersSheet(
         zoom != null && zoom < 10 -> SettingsText.pick("Přibližte", "Zoom in", lang)
         selectedModes.isEmpty() -> SettingsText.pick("Vyberte druh", "Choose a mode", lang)
         else -> SettingsText.pick(
-            "${selectedModes.size} druhů", "${selectedModes.size} modes", lang,
+            "Vybráno ${selectedModes.size} ze ${TransitFilterMode.entries.size}", "${selectedModes.size} of ${TransitFilterMode.entries.size} selected", lang,
         )
     }
     val lineNote = when (transitLineStatus.state) {
@@ -1404,7 +1406,7 @@ fun LayersSheet(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Vela.chip(dark))
                     .tap {
                         transitExpanded = !transitExpanded
-                        if (transitExpanded && s.transitLines) model.transitFilterOpen = true
+                        if (transitExpanded && (s.transitLines || s.transitVehicles)) model.transitFilterOpen = true
                     }
                     .semantics {
                         contentDescription = if (transitExpanded) "Collapse MHD / Transit layers" else "Expand MHD / Transit layers"
@@ -1415,11 +1417,13 @@ fun LayersSheet(
             ) {
                 FeatureIconBox(LayerFeatureRoles.transit)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("MHD / Transit", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                    Text(SettingsText.pick("Veřejná doprava", "Public transport", lang), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
                     Text(
-                        listOf("Lines " + if (s.transitLines) "on" else "off",
-                            "Live " + if (s.transitVehicles) "on" else "off",
-                            "Stops " + if (s.transitStops) "on" else "off").joinToString(" · "),
+                        listOfNotNull(
+                            SettingsText.pick("Linky", "Lines", lang).takeIf { s.transitLines },
+                            SettingsText.pick("Vozidla živě", "Live vehicles", lang).takeIf { s.transitVehicles },
+                            SettingsText.pick("Zastávky", "Stops", lang).takeIf { s.transitStops },
+                        ).joinToString(" · ").ifEmpty { SettingsText.pick("Vyberte vrstvy", "Choose layers", lang) },
                         fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1430,50 +1434,36 @@ fun LayersSheet(
                 )
             }
             if (transitExpanded) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TransitToggleCard("Lines", lineStatus, LayerFeatureRoles.lines, s.transitLines, Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TransitToggleCard(SettingsText.pick("Linky", "Lines", lang), lineStatus,
+                        LayerFeatureRoles.lines, s.transitLines) {
                         s.transitLines = it
                         if (it) model.transitFilterOpen = true
                     }
-                    TransitToggleCard("Live positions", liveStatus, LayerFeatureRoles.liveVehicles, s.transitVehicles, Modifier.weight(1f)) {
+                    if (s.transitLines) {
+                        TransitModeChipRow(selectedModes) { s.transitFilterModes = it }
+                    }
+                    TransitToggleCard(SettingsText.pick("Vozidla živě", "Live vehicles", lang), liveStatus,
+                        LayerFeatureRoles.liveVehicles, s.transitVehicles) {
                         s.transitVehicles = it
+                        if (it) model.transitFilterOpen = true
                     }
-                    TransitToggleCard("Stops", when {
-                        !s.transitStops && s.transitLines && selectedModes.isNotEmpty() &&
-                            zoom != null && zoom < TransitLayers.LINE_OWNED_STOP_MIN_ZOOM ->
-                            "Lines need zoom ${TransitLayers.LINE_OWNED_STOP_MIN_ZOOM.toInt()}"
-                        !s.transitStops -> "Off"
-                        zoom != null && zoom < TransitLayers.STOP_MIN_ZOOM -> "Zoom in"
-                        else -> "On"
-                    }, LayerFeatureRoles.stops, s.transitStops, Modifier.weight(1f)) {
-                        s.transitStops = it
+                    if (s.transitVehicles) {
+                        if (s.transitSource == TransitProvider.TRANSITOUS) {
+                            Text(SettingsText.pick(
+                                "Pro živé polohy v Česku zvolte zdroj Automaticky nebo Oběhy.",
+                                "For live vehicles in Czechia choose Automatic or Oběhy.", lang),
+                                fontSize = KType.caption, color = secondaryText)
+                        }
+                        TransitModeChipRow(vehicleModes) { s.transitVehicleModes = it }
                     }
-                }
-                if (s.transitVehicles && s.transitSource == TransitProvider.TRANSITOUS) {
-                    Text("Transitous publishes no live positions. Switch Public transport to Automatic or Oběhy for Czech live vehicles.",
-                        fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
-                }
-                if (s.transitVehicles) {
-                    Text(
-                        if (vehicleModes.isEmpty()) {
-                            SettingsText.pick(
-                                "Druhy živých vozidel · žádný (vozidla se nekreslí)",
-                                "Live vehicle modes · none selected (no vehicles are drawn)", lang,
-                            )
-                        } else {
-                            SettingsText.pick("Druhy živých vozidel · ", "Live vehicle modes · ", lang) +
-                                vehicleModes.sortedBy { it.ordinal }.joinToString(" + ") { it.label }
-                        },
-                        fontSize = KType.caption2, fontWeight = FontWeight.SemiBold, color = secondaryText,
-                    )
-                    TransitModeChipRow(vehicleModes) { s.transitVehicleModes = it }
-                }
-                if (s.transitLines && selectedModes.isEmpty()) {
-                    Text("Pick a mode to show its lines, labels and line-owned stops. No line data is fetched until then.",
-                        fontSize = KType.caption2, color = secondaryText)
-                } else if (s.transitLines) {
-                    Text("Line mode filter: ${selectedModes.sortedBy { it.ordinal }.joinToString(" + ") { it.label }}. Stops for these lines appear from city zoom even when Stops is off.",
-                        fontSize = KType.caption2, color = secondaryText)
+                    TransitToggleCard(SettingsText.pick("Zastávky", "Stops", lang), when {
+                        !s.transitStops && s.transitLines && selectedModes.isNotEmpty() ->
+                            SettingsText.pick("Jen na vybraných linkách", "Selected lines only", lang)
+                        !s.transitStops -> SettingsText.pick("Vypnuto", "Off", lang)
+                        zoom != null && zoom < TransitLayers.STOP_MIN_ZOOM -> SettingsText.pick("Přibližte", "Zoom in", lang)
+                        else -> SettingsText.pick("Zapnuto", "On", lang)
+                    }, LayerFeatureRoles.stops, s.transitStops) { s.transitStops = it }
                 }
                 if (s.transitLines && lineNote != null) {
                     Text(lineNote, fontSize = KType.caption2, color = secondaryText)
@@ -1577,35 +1567,19 @@ private fun TransitToggleCard(
 ) {
     val dark = LocalDark.current
     val tint = featureColor(role)
-    BoxWithConstraints(
-        modifier.heightIn(min = 108.dp).clip(AuroraSettings.rowShape).background(Vela.chip(dark))
-            .border(if (checked) 2.dp else 1.dp, if (checked) tint else Aurora.border(dark), AuroraSettings.rowShape)
-            .tap { onToggle(!checked) }
-            .padding(10.dp),
-    ) {
-        val compactCard = maxWidth < 104.dp
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Below ~104dp the icon+switch row cannot fit side by side (they overlap):
-            // stack them, switch at the end, instead of SpaceBetween going negative.
-            if (compactCard) {
-                FeatureIconBox(role, size = 32)
-                Switch(
-                    checked = checked, onCheckedChange = onToggle,
-                    modifier = Modifier.align(Alignment.End).semantics { contentDescription = title },
-                )
-            } else {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    FeatureIconBox(role, size = 32)
-                    Switch(checked = checked, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = title })
-                }
-            }
-            Text(title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(status, fontSize = KType.caption2, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    val shape = RoundedCornerShape(18.dp)
+    Row(modifier.fillMaxWidth().heightIn(min = 68.dp).clip(shape)
+        .background(if (checked) tint.copy(alpha = if (dark) 0.18f else 0.09f) else Vela.chip(dark))
+        .border(1.dp, if (checked) tint.copy(alpha = 0.72f) else Aurora.border(dark), shape)
+        .toggleable(value = checked, role = Role.Switch, onValueChange = onToggle)
+        .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        FeatureIconBox(role, size = 38)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+            Text(status, fontSize = KType.caption, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

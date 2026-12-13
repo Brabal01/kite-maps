@@ -2300,6 +2300,11 @@ class AppModel {
         !m.silent && !m.leavesRoundabout
     }
 
+    fun previewPosition(n: Navigator, index: Int): Pair<Int, Int> {
+        val steps = shownSteps(n)
+        return (steps.indexOf(index) + 1) to steps.size
+    }
+
     private fun liveStep(n: Navigator, steps: List<Int>): Int {
         val next = n.progress?.nextIndex ?: return 0
         val i = steps.indexOfFirst { it >= next }
@@ -2452,10 +2457,10 @@ class AppModel {
                 .zoom(frame.zoom)
                 .bearing(frame.bearing)
                 .tilt(0.0)
-                .padding(0.0, top.toDouble(), 0.0, bottom.toDouble())
                 .build(),
+            padding = intArrayOf(0, top, 0, bottom),
             // Reduce Motion: the same direction-aware framing, applied without travel.
-            ms = if (reduceMotionEnabled()) 0 else 600,
+            ms = if (reduceMotionEnabled()) 0 else FollowReturn.DURATION_MS,
         )
     }
 
@@ -2478,7 +2483,6 @@ class AppModel {
             return
         }
         fitGeneration++ // an in-flight overview/two-finger fit must not overwrite this tap
-        cameraIntents.request(CameraOwner.FOLLOW)
         followLatestFreshOrWait(n)
     }
 
@@ -2487,6 +2491,7 @@ class AppModel {
      * is armed and the next fresh fix moves the camera. A manual pan clears this state.
      */
     private fun followLatestFreshOrWait(n: Navigator) {
+        glide.returnToLocation(reduceMotionEnabled())
         n.following = true
         cameraIntents.request(CameraOwner.FOLLOW)
         val f = location.last?.takeIf { recenterModel(it)?.fresh == true }

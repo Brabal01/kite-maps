@@ -215,7 +215,8 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         // rail keeps the alternatives and layers entries, while the secondary map/voice choices
         // move into the sheet's action grid. The speed badge keeps its place either way.
         val tight = sheet > h * 0.40f
-        val compactRail = tight || fontScale > 1.3f
+        val spaceAboveControls = h - controlsLift - model.navHeaderHeightDp.dp
+        val compactRail = tight || fontScale > 1.3f || spaceAboveControls < 232.dp
         // Live panel height, not the target: rows appear as the finger lifts the sheet and stay
         // visible through the closing animation instead of vanishing on a detent flip.
         val showExpanded = SheetReveal.showsBody(sheet.value, collapsed.value)
@@ -256,10 +257,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         }
         // After the sheet settles, keep the previewed junction inside the remaining map. A manual
         // preview pan is the user's intent and is never pulled back.
-        LaunchedEffect(sheet, expanded) {
+        LaunchedEffect(sheet, expanded, model.navHeaderHeightDp) {
             if (!previewing || model.previewManual) return@LaunchedEffect
-            delay(350)
-            if (!dragging) model.recenterPreview()
+            delay(FollowReturn.DURATION_MS.toLong())
+            if (!dragging && !model.previewManual && model.previewIndex != null) model.recenterPreview()
         }
         val animatedNow by rememberUpdatedState(shownPx)
         fun beginDrag() {
@@ -300,9 +301,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
             }
         }
         // One column, so however many warnings are up, they push the map buttons down rather than cover them.
-        Column(Modifier.fillMaxSize().statusBarsPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.padding(horizontal = 12.dp).padding(top = 8.dp).animateContentSize()
-                .onSizeChanged { model.navHeaderHeightDp = it.height / density.density + statusInset.value },
+        Column(Modifier.fillMaxSize().statusBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp).animateContentSize()
+                .onSizeChanged { model.navHeaderHeightDp = it.height / density.density + statusInset.value }
+                .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (nav.arrived) {
                     ArrivedCard(nav.destination.name, if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking() }) else null,
@@ -421,7 +423,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                     if (!nav.alternativesOpen) model.requestAlternativeRoutes()
                 }
             }
-            MapFab(Icons.Outlined.Layers, size = 48.dp) { model.showLayers = true }
+            if (spaceAboveControls >= 110.dp) MapFab(Icons.Outlined.Layers, size = 48.dp) { model.showLayers = true }
             if (!compactRail) {
                 // 3D, 2D or north up: one tap each, and the drive carries on.
                 MapLookButton(AppSettings.driveLook, size = 48.dp) {
@@ -443,16 +445,16 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         }
         // Speed is the one left-hand number, kept clear of the panel and the arrow. During a
         // preview/recentre state it yields the bottom cluster to the back-to-guidance pill.
-        if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight &&
+        if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight && spaceAboveControls >= 100.dp &&
             PreviewLayout.speedBadgeVisible(nav.following)
         ) {
             Box(Modifier.align(Alignment.BottomStart).padding(start = 16.dp).padding(bottom = controlsLift)) {
                 SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitChangeAhead)
             }
         }
-        if (!nav.following) {
+        if (!nav.following && (!previewing || nav.arrived)) {
             AuroraPrimaryButton(
-                title = if (previewing) "Back to navigation" else "Re-centre",
+                title = if (previewing) NavText.pick("Zpět k navigaci", "Back to navigation") else NavText.pick("Moje poloha", "Re-centre"),
                 icon = Icons.Filled.NearMe,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = controlsLift),
                 height = 48.dp,
@@ -549,7 +551,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                     .widthIn(max = NavHudLayout.TripPanelLayout.arrivalMaxWidthDp(w.value).dp),
                                     horizontalAlignment = Alignment.End,
                                     verticalArrangement = Arrangement.Center) {
-                                    Text("Arrive", fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(NavText.pick("Příjezd", "Arrive"), fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).first +
                                         arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).second,
                                         fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1132,7 +1134,7 @@ object Banner {
     fun headline(m: Maneuver?): String {
         m ?: return "Follow the route"
         val n = m.exit
-        if (m.type == ManeuverType.ROUNDABOUT && n != null) return "${ordinal(n)} exit"
+        if (m.type == ManeuverType.ROUNDABOUT && n != null) return NavText.pick("$n. výjezd", "${ordinal(n)} exit")
         val text = SpokenText.forScreen(m.instruction)
         // A bare "Turn right" when the street is known: name it, like driving does.
         val road = m.road
@@ -1141,7 +1143,7 @@ object Banner {
         val turns = setOf(ManeuverType.TURN_LEFT, ManeuverType.TURN_RIGHT, ManeuverType.SLIGHT_LEFT, ManeuverType.SLIGHT_RIGHT,
             ManeuverType.SHARP_LEFT, ManeuverType.SHARP_RIGHT)
         if (road != null && m.type in turns && !text.contains("exit", ignoreCase = true) &&
-            listOf(" onto ", " on ", " toward", " towards ", " at ", road).none { text.contains(it) }) return "$text onto $road"
+            listOf(" onto ", " on ", " toward", " towards ", " at ", road).none { text.contains(it) }) return NavText.pick("$text · $road", "$text onto $road")
         return text
     }
 
@@ -1180,7 +1182,7 @@ private fun Modifier.maneuverSwipe(model: AppModel, nav: Navigator, previewIndex
 @Composable
 private fun PreviewAction(icon: ImageVector, label: String, onClick: () -> Unit) {
     Box(Modifier.size(44.dp).clip(CircleShape).tap(onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = primaryText, modifier = Modifier.size(22.dp))
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -1195,38 +1197,31 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
         model.previewRouteId == nav.route.id && model.previewRouteGeneration == nav.routeGeneration
     }
     val preview = previewIndex != null
+    LaunchedEffect(nav, nav.routeGeneration, previewIndex) {
+        if (previewIndex != null) nav.loadPreviewLanes(previewIndex)
+    }
     val m = previewIndex?.let { nav.route.maneuvers.getOrNull(it) } ?: nav.nextManeuver
     val leftTraffic = Geo.drivesOnLeft(m?.location ?: LatLng(0.0, 0.0))
-    val refs = RoadRefs.find(m?.instruction ?: "")
+    val refs = remember(m?.instruction) { RoadRefs.find(m?.instruction ?: "") }
     val p = nav.progress
     val isDriving = nav.route.mode == TravelMode.DRIVE
     val distance = if (preview && m != null && p != null) max(0.0, m.alongMeters - p.alongMeters) else p?.distanceToNext
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 32.dp.toPx() }
-    var stepsExpanded by rememberSaveable(nav.route.id) { mutableStateOf(false) }
+    var stepsExpanded by rememberSaveable(nav.route.id, previewIndex) { mutableStateOf(false) }
     val reduceMotion = reduceMotionEnabled()
     val primaryIndex = previewIndex ?: p?.nextIndex
-    val steps = UpcomingSteps.after(nav.route, primaryIndex, p?.alongMeters ?: 0.0)
+    val steps = remember(nav.route.maneuvers, primaryIndex, if (stepsExpanded) p?.alongMeters else null) {
+        UpcomingSteps.after(nav.route, primaryIndex, p?.alongMeters ?: 0.0)
+    }
     val canExpand = steps.isNotEmpty()
     fun toggleSteps() { if (canExpand) stepsExpanded = !stepsExpanded }
 
-    // A closer provider straight-through intersection owns the banner while it is ahead. The next
-    // spoken turn stays visible in "Then"; once the lane point is passed this disappears by itself.
-    // Ordered provider arrows are enough for the strip; a recommended-lane phrase is optional.
+    // Keep the actual next turn in view. An earlier junction only adds a lane strip.
     val laneAhead = if (!preview && isDriving) nav.laneAhead else null
-    if (laneAhead != null) {
-        StraightLaneBanner(
-            model, nav, laneAhead, previewIndex, swipeThreshold,
-            stepsExpanded = stepsExpanded,
-            onToggleSteps = { toggleSteps() },
-            reduceMotion = reduceMotion,
-            maxStepsHeight = maxStepsHeight,
-        )
-        return
-    }
 
     // Compact pill on very long highway stretches (> 3.2 km).
-    if (!preview && isDriving && distance != null && distance > 3200 && m?.type != ManeuverType.ARRIVE) {
+    if (laneAhead == null && !preview && isDriving && distance != null && distance > 3200 && m?.type != ManeuverType.ARRIVE) {
         val head = Banner.headline(m)
         Column(
             Modifier.fillMaxWidth().maneuverSwipe(model, nav, previewIndex, swipeThreshold),
@@ -1285,7 +1280,8 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
     // Driving lane guidance only — never shown in walking mode (R09 / spec 3.4). Valid ordered
     // provider arrows render even when the provider does not name a preferred lane; only the
     // "Use … lane(s)" copy is omitted in that case.
-    val lanes = LaneGuidance.hudStrip(m, distance, nav.route.mode)
+    val lanes = laneAhead?.lanes ?: if (preview || nav.reliableForLanes)
+        LaneGuidance.display(m, distance, nav.route.mode, preview) else null
 
     Column(
         Modifier
@@ -1304,78 +1300,110 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
             },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (preview && m != null) {
-            Row(
-                Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Icon(Icons.Filled.Visibility, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
-                Text("Instruction preview", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText,
-                    maxLines = PreviewLayout.HEADER_MAX_LINES, overflow = TextOverflow.Ellipsis,
-                    lineHeight = 17.sp, modifier = Modifier.weight(1f))
-                PreviewAction(Icons.Filled.KeyboardArrowLeft, "Previous instruction") { model.previewManeuver(-1) }
-                PreviewAction(Icons.Filled.KeyboardArrowRight, "Next instruction") { model.previewManeuver(1) }
-                PreviewAction(Icons.Filled.MyLocation, "Recentre preview") { model.recenterPreview() }
-            }
-        }
-        // Main vibrant Aurora blue gradient maneuver card
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .shadow(10.dp, RoundedCornerShape(24.dp), ambientColor = Aurora.ctaMid.copy(alpha = 0.35f))
-                .clip(RoundedCornerShape(24.dp))
-                .background(Aurora.ctaGradient)
-                .border(1.dp, Color.White.copy(alpha = if (dark) 0.30f else 0.24f), RoundedCornerShape(24.dp))
-                .tap { toggleSteps() }
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (m?.type == ManeuverType.ROUNDABOUT) {
-                Box(Modifier.size(62.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-                    RoundaboutDiagram(m.roundabout, m.exit ?: 1, leftTraffic, Modifier.size(54.dp))
+        val cardShape = RoundedCornerShape(24.dp)
+        Column(Modifier.fillMaxWidth().shadow(10.dp, cardShape).clip(cardShape)
+            .background(Brush.horizontalGradient(listOf(Color(0xFF00699E), Color(0xFF0753C9), Color(0xFF4731BC))))
+            .border(if (dark) 2.dp else 1.dp, if (dark) Aurora.cyanEdge else Color.White.copy(alpha = 0.55f), cardShape)) {
+            if (previewIndex != null && m != null) {
+                val (position, total) = remember(nav.route.maneuvers, previewIndex) {
+                    model.previewPosition(nav, previewIndex)
                 }
-            } else {
-                Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-                    Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(46.dp))
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Filled.Visibility, null, tint = Color(0xFF80EDFF), modifier = Modifier.size(17.dp))
+                    Text(NavText.pick("Náhled manévru", "Maneuver preview"), fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold, color = Color(0xFFB4F5FF), maxLines = 2,
+                        overflow = TextOverflow.Ellipsis, lineHeight = 16.sp, modifier = Modifier.weight(1f))
+                    Text("$position / $total", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    PreviewAction(Icons.Filled.KeyboardArrowLeft, NavText.pick("Předchozí pokyn", "Previous instruction")) { model.previewManeuver(-1) }
+                    if (position < total) PreviewAction(Icons.Filled.KeyboardArrowRight, NavText.pick("Další pokyn", "Next instruction")) { model.previewManeuver(1) }
                 }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                val head = Banner.headline(m)
-                val parts = Banner.split(head)
-                if (parts != null) {
-                    Text(parts.first, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.86f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(parts.second, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
-                        maxLines = PreviewLayout.INSTRUCTION_MAX_LINES, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
-                } else {
-                    Text(head, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
-                        maxLines = PreviewLayout.INSTRUCTION_MAX_LINES, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stackDistance = maxWidth < (if (preview) 338.dp else 360.dp) || density.fontScale > 1.15f
+                Row(
+                    Modifier.fillMaxWidth().tap { toggleSteps() }
+                        .padding(start = 12.dp, end = 14.dp, top = if (preview) 2.dp else 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (m?.type == ManeuverType.ROUNDABOUT) {
+                        Box(Modifier.size(62.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                            RoundaboutDiagram(m.roundabout, m.exit ?: 1, leftTraffic, Modifier.size(54.dp))
+                        }
+                    } else {
+                        Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                            Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(39.dp))
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (stackDistance && distance != null) {
+                            Text(Fmt.distance(distance), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold,
+                                lineHeight = 24.sp, color = Color.White)
+                        }
+                        if (refs.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            refs.take(2).forEach { RoadShield(it) }
+                        }
+                        val head = Banner.headline(m)
+                        val parts = Banner.split(head)
+                        if (parts != null) {
+                            Text(parts.first, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.86f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(parts.second, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                                maxLines = PreviewLayout.INSTRUCTION_MAX_LINES, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+                        } else {
+                            Text(head, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                                maxLines = PreviewLayout.INSTRUCTION_MAX_LINES, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
+                        }
+                        if (refs.isEmpty() && m?.type == ManeuverType.ROUNDABOUT) m.road?.takeUnless { it.contains("roundabout", ignoreCase = true) }?.let {
+                            Text(NavText.pick("na $it", "onto $it"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (!stackDistance && distance != null) {
+                        Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
+                        Text(
+                            Fmt.distance(distance),
+                            fontSize = (24f * SpeedHudLayout.textScale(density.fontScale)).sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!preview && canExpand) Icon(
+                            if (stepsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(19.dp),
+                        )
+                    } else if (!preview && canExpand) {
+                        Icon(if (stepsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            null, tint = Color.White, modifier = Modifier.size(19.dp))
+                    }
                 }
-                if (refs.isNotEmpty()) Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { refs.forEach { RoadShield(it) } }
-                else if (m?.type == ManeuverType.ROUNDABOUT) m.road?.takeUnless { it.contains("roundabout", ignoreCase = true) }?.let {
-                    Text("onto $it", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (distance != null) {
-                Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
-                Text(
-                    Fmt.distance(distance),
-                    fontSize = (24f * SpeedHudLayout.textScale(density.fontScale)).sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (canExpand) Icon(
-                    if (stepsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(19.dp),
-                )
             }
         }
 
         // Driving-only lane bar matching R03/R08. A hint without actual lane data leaves the
         // ordinary instruction and traffic-light row; no empty lane strip is drawn.
-        if (lanes != null) LaneStrip(lanes)
+        if (lanes != null) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (laneAhead != null && p != null) {
+                    Text(NavText.pick("Pruhy před vámi", "Lanes ahead") + " · " +
+                        Fmt.distance(laneAhead.meters - p.alongMeters),
+                        modifier = Modifier.glass(CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                }
+                LaneStrip(lanes, if (laneAhead != null) ManeuverType.STRAIGHT else m?.type)
+            }
+        }
+
+        if (preview) {
+            Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Color(0xFF0753C9))
+                .tap { model.endManeuverPreview(true) }.padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Navigation, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Text(NavText.pick("Zpět k navigaci", "Back to navigation"), fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        }
 
         AnimatedVisibility(
             visible = stepsExpanded && canExpand,
@@ -1401,108 +1429,6 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
         }
     }
 }
-
-/**
- * Provider lanes for a nearer straight-through intersection, before the next spoken turn. The
- * lanes are exactly the provider's list; the "Then" row carries the actual upcoming instruction.
- */
-@Composable
-private fun StraightLaneBanner(
-    model: AppModel,
-    nav: Navigator,
-    ahead: LaneAhead,
-    previewIndex: Int?,
-    swipeThreshold: Float,
-    stepsExpanded: Boolean,
-    onToggleSteps: () -> Unit,
-    reduceMotion: Boolean,
-    maxStepsHeight: Dp,
-) {
-    val dark = LocalDark.current
-    val then = ahead.thenManeuver
-    val adviceText = NavText.useLaneAdvice(LaneGuidance.advice(ahead.lanes))
-    val steps = UpcomingSteps.after(nav.route, ahead.laneIndex, nav.progress?.alongMeters ?: 0.0)
-    val canExpand = steps.isNotEmpty()
-    Column(
-        Modifier.fillMaxWidth()
-            .maneuverSwipe(model, nav, previewIndex, swipeThreshold)
-            .semantics {
-                contentDescription = buildString {
-                    append("In ${Fmt.distance(ahead.distanceMeters)}, ${NavText.continueStraight}")
-                    adviceText?.let { append(", $it") }
-                }
-                stateDescription = if (stepsExpanded) NavText.upcomingStepsExpanded else NavText.upcomingStepsCollapsed
-                customActions = listOf(
-                    CustomAccessibilityAction(if (stepsExpanded) NavText.hideUpcomingSteps else NavText.showUpcomingSteps) {
-                        onToggleSteps(); true
-                    },
-                )
-            },
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .shadow(10.dp, RoundedCornerShape(24.dp), ambientColor = Aurora.ctaMid.copy(alpha = 0.35f))
-                .clip(RoundedCornerShape(24.dp))
-                .background(Aurora.ctaGradient)
-                .border(1.dp, Color.White.copy(alpha = if (dark) 0.30f else 0.24f), RoundedCornerShape(24.dp))
-                .tap { if (canExpand) onToggleSteps() }
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-                Icon(maneuverIcon(ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(46.dp))
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(NavText.continueStraight, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
-                    color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
-            }
-            Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
-            Text(Fmt.distance(ahead.distanceMeters),
-                fontSize = (24f * SpeedHudLayout.textScale(LocalDensity.current.fontScale)).sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (canExpand) Icon(
-                if (stepsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(19.dp),
-            )
-        }
-        if (ahead.lanes.size >= 2) LaneStrip(ahead.lanes)
-        AnimatedVisibility(
-            visible = stepsExpanded && canExpand,
-            enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-            exit = if (reduceMotion) ExitTransition.None else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-        ) {
-            UpcomingStepsPanel(model, steps, maxStepsHeight)
-        }
-        if (then != null && !(stepsExpanded && canExpand)) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .glass(RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(NavText.then, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
-                if (then.type == ManeuverType.ROUNDABOUT) {
-                    RoundaboutDiagram(then.roundabout, then.exit ?: 1, Geo.drivesOnLeft(then.location), Modifier.size(34.dp), number = false)
-                } else {
-                    Icon(maneuverIcon(then.type), null, tint = primaryText, modifier = Modifier.size(32.dp))
-                }
-                Text(Banner.headline(then), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                ahead.thenGapMeters?.takeIf { it > 0 }?.let {
-                    Text(NavText.after(Fmt.distance(it)), fontSize = 17.sp, fontWeight = FontWeight.ExtraBold,
-                        color = primaryText, maxLines = 1, softWrap = false)
-                }
-            }
-        }
-    }
-}
-
 
 /**
  * Animated, scrollable subsequent instructions immediately under the primary maneuver.

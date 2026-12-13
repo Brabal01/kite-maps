@@ -197,6 +197,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** Mapped turn-lane enrichment runs once per accepted Apple route, then on approach refreshes. */
     private var turnLaneJob: Job? = null
     private var turnLaneAt = 0L
+    private var crossingJob: Job? = null
+    private var crossingAt = 0L
+    private var coveredFrom = -2000.0
+    private var crossings by mutableStateOf(emptyList<TurnLaneGuide.Crossing>())
     /** Called after arrival; a transit phase uses [onArrived] for an immediate transition. */
     var onFinished: (() -> Unit)? = null
     var onArrived: (() -> Unit)? = null
@@ -351,6 +355,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             }
             if (route0.mode == TravelMode.DRIVE) {
                 refreshMeasuredFlow(force = route0.measuredTrafficSpans.isEmpty())
+                refreshCrossings(reset = true)
                 loadTurnLanes()
             }
         }
@@ -364,6 +369,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         itinerary = null
         itineraryApplying = false
         itineraryError = null
+        crossingJob?.cancel()
+        turnLaneJob?.cancel()
         gpsWatch.cancel()
         Voice.stop()
     }
@@ -409,15 +416,27 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             return route.maneuvers[i]
         }
 
-    /**
-     * A provider straight-ahead lane point before the next spoken turn. The standard banner owns
-     * the next turn; this is the "Continue straight" approach the driver reaches first.
-     */
-    val laneAhead: LaneAhead?
+    val reliableForLanes: Boolean
+        get() = !arrived && !gpsLost && !estimating && routeFixAccepted && progress?.offRoute == false
+
+    /** Nearest approach before the spoken step. Prefer provider evidence at the same junction. */
+    val laneAhead: TurnLaneGuide.Crossing?
         get() {
+            if (route.mode != TravelMode.DRIVE || !reliableForLanes) return null
             val p = progress ?: return null
-            if (arrived || p.offRoute) return null
-            return LaneGuidance.resolve(route.maneuvers, p.alongMeters, p.nextIndex, route.mode)
+            val next = p.nextIndex ?: return null
+            val step = route.maneuvers.getOrNull(next) ?: return null
+            val native = LaneGuidance.resolve(route.maneuvers, p.alongMeters, next, route.mode, LaneGuidance.LIVE_LEAD)
+                ?.takeIf { it.laneIndex != next && it.lanes.size >= 2 }
+            val lead = (speedMps * 8.0).coerceIn(150.0, 500.0)
+            val mapped = crossings.firstOrNull {
+                it.meters - p.alongMeters in LaneGuidance.MIN_DISTANCE_METERS..lead &&
+                    it.meters < step.alongMeters - 30.0
+            }
+            if (native != null && (mapped == null || native.lanePointMeters <= mapped.meters + 15.0)) {
+                return TurnLaneGuide.Crossing(native.lanePointMeters, native.lanes)
+            }
+            return mapped
         }
 
     /** The road being driven now, for the name under the arrow. */
@@ -566,6 +585,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
         announce(p)
         refreshMeasuredFlow()
+        if (!p.offRoute && !adoptingRoute) refreshCrossings()
         maybeLoadTurnLanes()
         rollSignalCoverage(p)
         checkTraffic(p, loc)
@@ -722,27 +742,72 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
      * Fill missing driving lanes from verified OSM turn:lanes, preserving
      * every provider instruction, shape and maneuver identity.
      */
+    private fun refreshCrossings(reset: Boolean = false) {
+        if (reset) {
+            crossingJob?.cancel()
+            coveredFrom = -2000.0
+            crossings = emptyList()
+        }
+        if (stopped || arrived || route.mode != TravelMode.DRIVE) return
+        val from = progress?.alongMeters ?: 0.0
+        if (!reset && (crossingJob?.isActive == true || since(crossingAt) < 20 ||
+                from - coveredFrom in 0.0..950.0)) return
+        crossingAt = now()
+        val generation = routeGeneration
+        val start = route.deep()
+        crossingJob = scope.launch {
+            val ways = TurnLaneGuide.corridor(start, from) ?: return@launch
+            val found = withContext(Dispatchers.Default) { TurnLaneGuide.crossings(start, from, ways) }
+            if (stopped || arrived || generation != routeGeneration || start.id != route.id) return@launch
+            coveredFrom = from
+            crossings = found
+        }
+    }
+
+    /** A swipe can jump beyond the initial batch of turns. Resolve that approach on demand. */
+    suspend fun loadPreviewLanes(index: Int) {
+        val generation = routeGeneration
+        val start = route
+        val step = start.maneuvers.getOrNull(index) ?: return
+        if (start.mode != TravelMode.DRIVE || !TurnLaneGuide.needsMapping(step)) return
+        // Let rapid swipes settle. An in-flight batch may already have filled this step.
+        delay(300)
+        if (generation != routeGeneration || stopped || arrived ||
+            route.maneuvers.getOrNull(index)?.let(TurnLaneGuide::needsMapping) != true) return
+        val ways = TurnLaneGuide.waysFor(listOf(step.location)) ?: return
+        val single = start.copy(maneuvers = mutableListOf(step.copy()))
+        val enriched = withContext(Dispatchers.Default) { TurnLaneGuide.apply(single, ways) } ?: return
+        if (generation != routeGeneration || stopped || arrived || start.id != route.id) return
+        val current = route.maneuvers.getOrNull(index) ?: return
+        if (current.type != step.type || current.alongMeters != step.alongMeters ||
+            !TurnLaneGuide.needsMapping(current)) return
+        val steps = route.maneuvers.toMutableList()
+        steps[index] = current.copy(lanes = enriched.maneuvers.single().lanes, lanesAt = current.alongMeters)
+        route = route.copy(maneuvers = steps)
+    }
+
     /** A later batch may not have covered this approach yet; refresh only when it matters. */
     private fun maybeLoadTurnLanes() {
         if (route.mode != TravelMode.DRIVE) return
         val next = progress?.nextIndex?.let { route.maneuvers.getOrNull(it) } ?: return
-        if (next.lanes.isNotEmpty() || turnLaneJob?.isActive == true) return
+        if (!TurnLaneGuide.needsMapping(next) || turnLaneJob?.isActive == true) return
         if (since(turnLaneAt) < 20) return
         loadTurnLanes()
     }
 
     private fun loadTurnLanes() {
         if (route.mode != TravelMode.DRIVE) return
-        if (route.maneuvers.none { it.lanes.isEmpty() && !it.silent }) return
+        if (route.maneuvers.none(TurnLaneGuide::needsMapping)) return
         turnLaneJob?.cancel()
         turnLaneAt = now()
+        val generation = routeGeneration
         val start = route
         turnLaneJob = scope.launch {
             val enriched = TurnLaneGuide.enrich(start.deep(), progress?.alongMeters ?: 0.0) ?: return@launch
-            if (route.id != start.id || route.maneuvers.size != enriched.maneuvers.size) return@launch
+            if (stopped || arrived || generation != routeGeneration || route.id != start.id || route.maneuvers.size != enriched.maneuvers.size) return@launch
             val steps = route.maneuvers.mapIndexed { i, m ->
                 val e = enriched.maneuvers[i]
-                if (m.lanes.isEmpty() && e.lanes.isNotEmpty() &&
+                if (TurnLaneGuide.needsMapping(m) && e.lanes.isNotEmpty() && e.lanes.all { it.mapped } &&
                     m.type == e.type && m.alongMeters == e.alongMeters &&
                     e.lanesAt == e.alongMeters
                 ) {
@@ -1846,6 +1911,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         onRouteChanged?.invoke()
         // A preview route may already carry fresh measured flow; a reroute/candidate may not.
         refreshMeasuredFlow(force = fresh.measuredTrafficSpans.isEmpty())
+        refreshCrossings(reset = true)
         loadTurnLanes()
     }
 

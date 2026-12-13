@@ -259,4 +259,37 @@ class AuroraStageCTurnLaneTests {
         assertTrue(parsed.single().points.size == points.size)
         assertTrue(abs(parsed.single().points.first().lat - points.first().lat) < 1e-6)
     }
+
+    @Test
+    fun unannouncedJunctionRequiresStraightPathAndConnectedRoad() {
+        val start = points.first()
+        fun at(m: Double) = Geo.destination(start, 90.0, m)
+        val route = route(listOf(start, at(600.0), at(850.0)), 600.0)
+        val approach = Roundabouts.Way(1, listOf(1L, 2L), listOf(start, at(200.0)),
+            baseTags + ("turn:lanes" to "left|through|through;right"))
+        val side = Roundabouts.Way(2, listOf(2L, 3L),
+            listOf(at(200.0), Geo.destination(at(200.0), 0.0, 60.0)), mapOf("highway" to "residential"))
+        fun find(r: Route, ways: List<Roundabouts.Way>) = TurnLaneGuide.crossings(r, 50.0, ways)
+        val ways = listOf(approach, side)
+        val crossing = find(route, ways).single()
+        assertEquals(200.0, crossing.meters, 0.3)
+        assertEquals(listOf(false, true, true), crossing.lanes.map { it.valid })
+        assertTrue(find(route, listOf(approach)).isEmpty())
+        assertTrue(find(route.copy(mode = TravelMode.WALK), ways).isEmpty())
+        assertTrue(find(route(route.polyline, 200.0), ways).isEmpty())
+        assertTrue(find(route.copy(polyline = listOf(start, at(200.0), side.points.last())), ways).isEmpty())
+        assertTrue(find(route, listOf(approach.copy(points = approach.points.map { Geo.destination(it, 0.0, 16.0) }), side)).isEmpty())
+        assertTrue(TurnLaneGuide.crossings(route, 230.0, ways).isEmpty())
+    }
+
+    @Test
+    fun previewShowsDistantLanesAndLiveGuidanceUsesNovaLead() {
+        val step = route(withTurn(points), Geo.length(points)).maneuvers[1]
+        step.lanes = TurnLaneGuide.parseLanes("through|right", step.type)!!
+        assertEquals(step.lanes, LaneGuidance.display(step, 5000.0, TravelMode.DRIVE, preview = true))
+        assertNull(LaneGuidance.display(step, 5000.0, TravelMode.DRIVE, preview = false))
+        assertNull(LaneGuidance.display(step, 351.0, TravelMode.DRIVE, preview = false))
+        assertEquals(step.lanes, LaneGuidance.display(step, 350.0, TravelMode.DRIVE, preview = false))
+        assertNull(LaneGuidance.display(step, 30.0, TravelMode.WALK, preview = true))
+    }
 }
