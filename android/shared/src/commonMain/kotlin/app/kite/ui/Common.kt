@@ -87,6 +87,8 @@ fun BottomSheet(
     /** Room kept clear above the sheet at full height (the directions from/to card). */
     topClearance: Dp = 0.dp,
     minimumAction: (@Composable () -> Unit)? = null,
+    fixedAction: (@Composable () -> Unit)? = null,
+    onPeekMeasured: ((Dp) -> Unit)? = null,
     header: @Composable ColumnScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -102,9 +104,7 @@ fun BottomSheet(
     var drag by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
     var dragEffective by remember { mutableStateOf<SheetDetent?>(null) }
-    // Adopt a new measured layout only when this panel opens or the user changes detent, never
-    // when an async payload makes a header taller. Content loading must not move the sheet.
-    LaunchedEffect(containerHeight, detent) {
+    LaunchedEffect(containerHeight, detent, peekHeight, topClearance, minimumHeight, dragging) {
         if (!dragging) {
             layoutMinimum = minimumHeight
             layoutPeek = peekHeight
@@ -114,23 +114,30 @@ fun BottomSheet(
     // Measured header (grabber + header content): the PEEK detent must never be
     // shorter than the header it shows, or large Dynamic Type clips the header's
     // last row (the Go button) out of the fixed peek height.
-    var headerHeightPx by remember { mutableIntStateOf(0) }
+    var contentHeight by remember { mutableIntStateOf(0) }
+    var actionHeight by remember { mutableIntStateOf(0) }
+    val headerHeightPx = contentHeight + if (fixedAction == null) 0 else actionHeight
+    val fullHeight = if (layoutTopClearance > 0.dp)
+        (containerHeight - layoutTopClearance - navInset).coerceAtLeast(layoutMinimum)
+    else containerHeight * 0.94f
+    val peek = with(density) { maxOf(layoutPeek, headerHeightPx.toDp()).coerceAtMost(fullHeight) }
+    SideEffect { onPeekMeasured?.invoke(peek + navInset + 8.dp) }
     fun rawHeight(d: SheetDetent): Float = with(density) {
         when (d) {
-            SheetDetent.MINIMUM -> layoutMinimum.toPx()
-            SheetDetent.PEEK -> maxOf(layoutPeek.toPx(), headerHeightPx.toFloat())
-            SheetDetent.HALF -> containerHeight.toPx() * 0.46f
-            SheetDetent.FULL -> if (layoutTopClearance > 0.dp) containerHeight.toPx() - layoutTopClearance.toPx() else containerHeight.toPx() * 0.94f
-        }
-    }
-    val allDetents = remember(containerHeight, layoutPeek, layoutMinimum, layoutTopClearance, headerHeightPx) {
-        SheetDetent.entries.sortedBy { rawHeight(it) }
-    }
-    val rawHeights = remember(containerHeight, layoutPeek, layoutMinimum, layoutTopClearance, headerHeightPx) {
-        allDetents.map { rawHeight(it) }
+            SheetDetent.MINIMUM -> layoutMinimum
+            SheetDetent.PEEK -> peek
+            SheetDetent.HALF -> minOf(containerHeight * 0.46f, fullHeight)
+            SheetDetent.FULL -> fullHeight
+        }.toPx()
     }
     val gapPx = with(density) { 24.dp.toPx() }
-    val usable = remember(rawHeights, gapPx) {
+    // A nearby HALF must not win over PEEK and clip the last comparison row.
+    val allDetents = SheetDetent.entries.filterNot {
+        it == SheetDetent.HALF && fixedAction != null &&
+            abs(rawHeight(it) - rawHeight(SheetDetent.PEEK)) < gapPx
+    }.sortedBy { rawHeight(it) }
+    val rawHeights = allDetents.map { rawHeight(it) }
+    val usable = remember(allDetents, rawHeights, gapPx) {
         PanelDetents.distinctIndices(rawHeights, gapPx).map { allDetents[it] }
     }
     val effective = if (detent in usable) detent else {
@@ -171,7 +178,7 @@ fun BottomSheet(
         onDetent(best)
     }
 
-    val connection = remember(effective, usable, layoutMinimum, layoutPeek, layoutTopClearance, containerHeight) {
+    val connection = remember(effective, usable, rawHeights) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 // The list owns the first drag in every band. The sheet only takes a downward drag
@@ -219,6 +226,15 @@ fun BottomSheet(
     LaunchedEffect(bodyAllowed) { if (bodyAllowed) bodyEverShown = true }
     val bodyVisible = bodyEverShown && bodyAllowed
     val bodyViewport = SheetReveal.bodyViewportDp(liveDp.value, headerDp)
+    val minimum = SheetReveal.showsMinimumAction(reveal) && minimumAction != null
+    // Measure the natural height inside the scroll viewport. The action stays
+    // outside it, even in landscape or when the text size grows.
+    val headerScroll = rememberScrollState()
+    val scrollHeader = if (fixedAction != null && !minimum) {
+        val reserved = with(density) { if (actionHeight > 0) actionHeight.toDp() else 66.dp }
+        val details = if (activeDetent == SheetDetent.FULL) minOf(120.dp, liveDp * 0.32f) else 0.dp
+        Modifier.heightIn(max = (liveDp - reserved - details).coerceAtLeast(0.dp)).verticalScroll(headerScroll)
+    } else Modifier
     Column(
         Modifier
             .padding(horizontal = if (floating) 8.dp else 0.dp)
@@ -232,9 +248,10 @@ fun BottomSheet(
     ) {
         Column(
             Modifier.fillMaxWidth()
-                .onSizeChanged { headerHeightPx = it.height }
                 .draggable(rememberDraggableState { delta -> beginDrag(); drag += delta }, Orientation.Vertical,
                     onDragStarted = { beginDrag() }, onDragStopped = { v -> settle(v) })
+                .then(scrollHeader)
+                .onSizeChanged { if (!minimum) contentHeight = it.height }
                 .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {
                     val i = usable.indexOf(effective)
                     usable.getOrNull(i + 1)?.let { if (it != effective) onDetent(it) }
@@ -264,6 +281,10 @@ fun BottomSheet(
                 Column(Modifier.fillMaxWidth()) { header() }
             }
         }
+        if (fixedAction != null && !minimum) {
+            Box(Modifier.fillMaxWidth().onSizeChanged { actionHeight = it.height }
+                .padding(horizontal = 16.dp).padding(bottom = 10.dp)) { fixedAction() }
+        }
         // Once the body has been revealed it stays composed at zero height, so collapsing the
         // panel cannot restart a route/photo load. Visibility comes from the live height only.
         if (bodyEverShown) {
@@ -271,7 +292,7 @@ fun BottomSheet(
                 Modifier.fillMaxWidth()
                     .then(if (bodyVisible) Modifier.weight(1f) else Modifier.height(0.dp))
                     .clipToBounds()
-                    .then(if (!bodyVisible || bodyViewport < 1f) Modifier.clearAndSetSemantics {} else Modifier)
+                    .then(if (!bodyVisible || (bodyViewport < 1f && fixedAction == null)) Modifier.clearAndSetSemantics {} else Modifier)
             ) {
                 Column(Modifier.fillMaxSize()) { content() }
             }

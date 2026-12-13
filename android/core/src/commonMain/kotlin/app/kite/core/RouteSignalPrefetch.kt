@@ -3,6 +3,10 @@ package app.kite.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 
@@ -12,7 +16,7 @@ import kotlin.coroutines.coroutineContext
  * Stage C: verified traffic lights from this evidence are shown in planning (both
  * renderers, via `Signals.planningLights`); STOP signs and crossings stay
  * guidance-only. The same generation-scoped evidence is shared into Start/reroute
- * (`take`/`await` in Navigator), so guidance does not open empty while the full road
+ * via the window callback, so guidance does not open empty while the full road
  * query waits for speed-limit matching. Only the newest route identity is kept; a
  * replacement invalidates it, and browse/search never warms this with viewport
  * objects. [warm]'s `onReady` fires on the caller's scope when each stretch of this
@@ -33,14 +37,9 @@ import kotlin.coroutines.coroutineContext
  * ([Status.READY_FROM_CACHE]), or no window answered and nothing cached
  * ([Status.FAILED]). No coordinates appear in any of it.
  *
- * Stage A follow-up: one generation asks only a bounded batch of windows. Short
- * routes (≤20 km) are fetched whole at planning; longer routes fetch the first
- * ~8 km, then [extend] rolls coverage forward as guidance progress advances
- * (horizon ≈ progress + 8 km), coalescing into the single in-flight job instead of
- * launching per-tick or per-reroute duplicates. Coverage is monotonic per
- * generation: a window is asked once, partial/failed batches stop at the first
- * uncovered window and retry only after progress moves past a small backoff.
- * Partial answers (including HTTP-200 remark bodies) never count as complete.
+ * Walk the selected route once, near first. Publish each window immediately,
+ * retain bounded requests and retry gaps on progress. A new selection cancels
+ * the old generation, even when it returns to the same route id.
  */
 object RouteSignalPrefetch {
 
@@ -55,19 +54,17 @@ object RouteSignalPrefetch {
         val totalMeters: Double = 0.0,
     )
 
-    private const val INITIAL_COVERAGE_METERS = 8_000.0
-    private const val WHOLE_ROUTE_COVERAGE_METERS = 20_000.0
-    private const val LOOKAHEAD_METERS = 8_000.0
     private const val RETRY_BACKOFF_METERS = 500.0
 
     private var key: String? = null
     private var loaded = false
     private var ready: List<RoadSignal> = emptyList()
     private var job: Job? = null
+    private var plannedWindows: List<Pair<Double, List<LatLng>>>? = null
+    private val answered = mutableSetOf<Double>()
     private var readyCallback: (() -> Unit)? = null
     private var coveredUntil = -1.0
     private var totalMeters = 0.0
-    private var pendingHorizon = -1.0
     private var retryAfterMeters = 0.0
 
     var status: Status = Status.IDLE
@@ -99,10 +96,26 @@ object RouteSignalPrefetch {
      */
     internal var detailedFetcher: suspend (Route, Double, suspend (List<RoadSignal>) -> Unit) -> DetailedResult? =
         { route, fromMeters, onWindow ->
-            Overpass.signalsAlongRoute(route.polyline, onWindow, fromMeters = fromMeters)
-                ?.let {
-                    DetailedResult(it.signals, it.complete, it.exhausted, it.coveredUntilMeters, it.totalMeters)
-                }
+            // Slice the route once off the UI thread, not once per batch. A failed
+            // window cannot block the rest of the country. After the first pass,
+            // retry only the holes, and retain the progress backoff on outages.
+            val plan = plannedWindows ?: withContext(Dispatchers.Default) {
+                Overpass.signalWindows(route.polyline)
+            }.also { plannedWindows = it }
+            val outstanding = plan.filterNot { it.first in answered }
+            val batch = outstanding.filter { it.first >= fromMeters - 1.0 }.take(Overpass.SIGNAL_BATCH_WINDOWS)
+            val response = Overpass.signalsAlongRoute(route.polyline, onWindow, fromMeters = fromMeters,
+                planned = batch, onAnswered = { answered.add(it) })
+            if (response == null) null else {
+                val remaining = outstanding.filterNot { it.first in answered }
+                val next = remaining.firstOrNull { it.first > (batch.lastOrNull()?.first ?: fromMeters) }
+                DetailedResult(
+                    response.signals, complete = next != null || remaining.isEmpty(),
+                    exhausted = remaining.isEmpty(),
+                    coveredUntilMeters = next?.first ?: remaining.firstOrNull()?.first ?: response.totalMeters,
+                    totalMeters = response.totalMeters,
+                )
+            }
         }
 
     /** Cached usable evidence for this exact route, already direction/topology checked when stored. */
@@ -130,20 +143,20 @@ object RouteSignalPrefetch {
         loaded = false
         ready = emptyList()
         coveredUntil = -1.0
-        pendingHorizon = -1.0
+        plannedWindows = null
+        answered.clear()
         retryAfterMeters = 0.0
         totalMeters = if (route.polyline.size >= 2) Geo.length(route.polyline) else 0.0
         status = Status.LOADING
         if (onReady != null) readyCallback = onReady
         job?.cancel()
-        job = scope.launch {
+        job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 if (fetcher === productionFetcher) {
-                    val target = if (totalMeters in 1.0..WHOLE_ROUTE_COVERAGE_METERS) totalMeters
-                    else INITIAL_COVERAGE_METERS
-                    runBatches(route, target)
+                    runBatches(route)
                 } else {
                     val found = fetcher(route)
+                    coroutineContext.ensureActive()
                     if (key == route.id && found != null) {
                         ready = found
                         loaded = true
@@ -158,65 +171,57 @@ object RouteSignalPrefetch {
                 throw e
             } catch (_: Exception) {
                 if (key == route.id && coveredUntil < 0.0) publishCacheOrFailure(route)
+            } finally {
+                if (job === coroutineContext[Job]) job = null
             }
-            if (job === coroutineContext[Job]) job = null
         }
+        job?.start()
     }
 
-    /**
-     * Roll this generation's coverage forward so the stretch around [nearMeters]
-     * (current guidance progress) is fetched well ahead of the puck. Coalesced:
-     * while a batch job runs this only raises the horizon it will honour next;
-     * when already covered, exhausted, or in failure backoff it asks nothing.
-     * A mismatched route id starts that route's generation instead.
-     */
+    /** Subscribe to the running generation, or resume a failed stretch after backoff. */
     fun extend(scope: CoroutineScope, route: Route, nearMeters: Double, onReady: (() -> Unit)? = null) {
-        val target = nearMeters + LOOKAHEAD_METERS
-        if (key != route.id) {
+        if (key != route.id || job != null) {
             warm(scope, route, onReady)
-            pendingHorizon = maxOf(pendingHorizon, target)
-            return
-        }
-        if (job != null) {
-            if (onReady != null) readyCallback = onReady
-            pendingHorizon = maxOf(pendingHorizon, target)
             return
         }
         if (totalMeters > 0.0 && coveredUntil >= totalMeters - 1.0) {
-            // Already exhausted: hand the current evidence to this consumer now
-            // instead of dropping its registration until progress moves again.
             onReady?.invoke()
             return
         }
-        if (target <= coveredUntil || nearMeters < retryAfterMeters) {
+        if (nearMeters < retryAfterMeters) {
             onReady?.invoke()
             return
         }
         if (onReady != null) readyCallback = onReady
-        job = scope.launch {
+        job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                runBatches(route, target)
+                runBatches(route)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 if (key == route.id && coveredUntil < 0.0) publishCacheOrFailure(route)
+            } finally {
+                if (job === coroutineContext[Job]) job = null
             }
-            if (job === coroutineContext[Job]) job = null
         }
+        job?.start()
     }
 
-    private suspend fun runBatches(route: Route, firstTarget: Double) {
-        var target = firstTarget
+    private suspend fun runBatches(route: Route) {
         while (key == route.id) {
             val from = if (coveredUntil < 0.0) 0.0 else coveredUntil
             if (totalMeters > 0.0 && from >= totalMeters - 1.0) break
             val result = try {
-                detailedFetcher(route, from) { piece -> publishPiece(route.id, piece) }
+                detailedFetcher(route, from) { piece ->
+                    coroutineContext.ensureActive()
+                    publishPiece(route.id, piece)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
+            coroutineContext.ensureActive()
             if (key != route.id) return
             if (result == null) {
                 if (coveredUntil < 0.0) publishCacheOrFailure(route)
@@ -224,7 +229,7 @@ object RouteSignalPrefetch {
                 break
             }
             if (result.coveredUntilMeters >= 0.0) {
-                coveredUntil = maxOf(coveredUntil, result.coveredUntilMeters)
+                coveredUntil = result.coveredUntilMeters
             }
             if (result.totalMeters > 0.0) totalMeters = result.totalMeters
             if (result.signals.isNotEmpty()) {
@@ -254,13 +259,10 @@ object RouteSignalPrefetch {
                         status = Status.NO_EVIDENCE
                     }
                 }
-                retryAfterMeters = coveredUntil.coerceAtLeast(from) + RETRY_BACKOFF_METERS
+                retryAfterMeters = coveredUntil.coerceAtLeast(0.0) + RETRY_BACKOFF_METERS
                 break
             }
-            val desired = maxOf(target, pendingHorizon)
-            pendingHorizon = -1.0
-            if (coveredUntil >= desired) break
-            target = desired
+            if (coveredUntil <= from) break // never spin on a non-advancing answer
         }
     }
 
@@ -323,8 +325,9 @@ object RouteSignalPrefetch {
         ready = emptyList()
         status = Status.IDLE
         coveredUntil = -1.0
+        plannedWindows = null
+        answered.clear()
         totalMeters = 0.0
-        pendingHorizon = -1.0
         retryAfterMeters = 0.0
         readyCallback = null
         job?.cancel()

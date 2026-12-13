@@ -202,6 +202,49 @@ object TrafficRefreshPolicy {
  * single path used by preview, Start, reroute and the periodic refresh.
  */
 object TrafficFlowRoute {
+    /** Build short, directed links only from reported congestion. An unrelated ETA,
+     * or a directions reply with just endpoints, cannot colour a route. */
+    fun directionsSegments(routes: List<Route>, receivedAt: Long): List<TrafficFlowSegment> = buildList {
+        for (route in routes) {
+            if (route.mode != TravelMode.DRIVE || route.polyline.size < 3 || route.trafficSpans.isEmpty()) continue
+            val cum = Geo.cumulative(route.polyline)
+            for (interval in RouteTraffic.intervals(route.trafficSpans, cum.last())) {
+                // Short links retain common stretches where two routes diverge, and
+                // sampling inside each link rejects shortcuts across a long bend.
+                val pieces = kotlin.math.ceil(interval.lengthMeters / 250.0).toInt().coerceAtLeast(1)
+                val step = interval.lengthMeters / pieces
+                for (i in 0 until pieces) {
+                    val line = List(6) { j ->
+                        Geo.point(route.polyline, interval.startMeters + step * (i + j / 5.0), cum)
+                    }
+                    add(TrafficFlowSegment(line = line, level = interval.level, observedAtMillis = receivedAt))
+                }
+            }
+        }
+    }
+
+    /** Null denotes an unsuccessful request. Keep each source's last fresh reply independently. */
+    fun combine(route: Route, regional: TrafficFlowFetch, directions: List<TrafficFlowSegment>?, now: Long): Route {
+        if (route.mode != TravelMode.DRIVE) return route
+        val current = expire(route, now)
+        val local = apply(current, regional, now).measuredTrafficSpans.filterNot { it.fromDirections }
+        val global = if (directions == null) current.measuredTrafficSpans.filter { it.fromDirections }
+        else TrafficFlowMatcher.match(route.polyline, directions, now,
+            TrafficFlowPolicy(minCoveredFraction = 1.0, maxRouteStretchFactor = 1.3, minMatchedMeters = 10.0))
+            .map { MeasuredTrafficSpan(it.span, it.observedAtMillis, fromDirections = true) }
+        val labels = listOfNotNull(
+            regional.source.attribution.takeIf { local.isNotEmpty() },
+            "Google Maps".takeIf { global.isNotEmpty() },
+        )
+        return current.copy(
+            measuredTrafficSpans = local + global,
+            trafficAttribution = labels.takeIf { it.isNotEmpty() }?.joinToString(" · "),
+            // A successful refresh supersedes a Google route's original, untimed snapshot.
+            trafficSpans = if (directions != null && route.source == "google") emptyList() else current.trafficSpans,
+        )
+    }
+
+
     fun apply(route: Route, fetch: TrafficFlowFetch, nowMillis: Long): Route {
         if (route.mode != TravelMode.DRIVE) return route
         // Expire old observations even on a failed refresh: each span owns its source UTC.

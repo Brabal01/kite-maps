@@ -412,7 +412,7 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                     tint = if (nav.alternativesOpen) Aurora.accent(dark) else null,
                     size = 48.dp,
                     modifier = Modifier.semantics {
-                        contentDescription = "Alternative routes. Compare ETAs without leaving guidance"
+                        contentDescription = NavText.pick("Porovnat alternativní trasy", "Alternative routes. Compare ETAs without leaving guidance")
                     },
                 ) {
                     // One entry in both collapsed and expanded states; an already-open comparison
@@ -609,10 +609,29 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                             }
                             else -> {
                                 TripItinerarySummary(nav) { model.openItinerary() }
+                                if (AppSettings.traffic && nav.route.mode == TravelMode.DRIVE) {
+                                    val intervals = remember(nav.route) { RouteTraffic.intervals(nav.route) }
+                                    val progress = nav.progress?.alongMeters ?: 0.0
+                                    intervals.firstOrNull { it.endMeters > progress }?.let { jam ->
+                                        val label = when (jam.level) {
+                                            1 -> NavText.pick("Zpomalení", "Slow traffic")
+                                            2 -> NavText.pick("Hustý provoz", "Heavy traffic")
+                                            else -> NavText.pick("Kolona", "Standstill")
+                                        }
+                                        val distance = if (progress < jam.startMeters)
+                                            NavText.pick("za ", "in ") + Fmt.distance(jam.startMeters - progress)
+                                        else NavText.pick("ještě ", "for ") + Fmt.distance(jam.endMeters - progress)
+                                        Row(verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(Modifier.size(12.dp).clip(CircleShape).background(hex(RouteTraffic.colorHex(jam.level))))
+                                            Text("$label · $distance", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                                        }
+                                    }
+                                }
                                 // Stage B: the actual route/guidance provider stays visible in guidance,
                                 // including a Valhalla bundle standing in for an Apple plan.
-                                Text(routeSourceLabel(nav.route), fontSize = 12.sp, color = secondaryText,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOfNotNull(routeSourceLabel(nav.route), nav.route.trafficAttribution).joinToString(" · "),
+                                    fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     TripAction(Icons.AutoMirrored.Filled.List, "Steps") { expanded = false; showSteps = true }
                                     TripAction(Icons.Filled.ZoomOutMap, "Overview") { expanded = false; model.overviewNav() }
@@ -1267,7 +1286,6 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
     // provider arrows render even when the provider does not name a preferred lane; only the
     // "Use … lane(s)" copy is omitted in that case.
     val lanes = LaneGuidance.hudStrip(m, distance, nav.route.mode)
-    val laneAdvice = lanes?.let { LaneGuidance.advice(it) }
 
     Column(
         Modifier
@@ -1357,24 +1375,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
 
         // Driving-only lane bar matching R03/R08. A hint without actual lane data leaves the
         // ordinary instruction and traffic-light row; no empty lane strip is drawn.
-        if (lanes != null && m != null) {
-            Row(
-                Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xE81C2B54))
-                    .border(1.dp, Aurora.cyanEdge.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                LaneStrip(lanes, m.type, m.roundabout?.let { it.exits.getOrNull(it.taken) }, reserveForAdvice = laneAdvice != null)
-                NavText.useLaneAdvice(laneAdvice)?.let {
-                    Text(it, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
+        if (lanes != null) LaneStrip(lanes)
 
         AnimatedVisibility(
             visible = stepsExpanded && canExpand,
@@ -1468,24 +1469,7 @@ private fun StraightLaneBanner(
                 null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(19.dp),
             )
         }
-        if (ahead.lanes.size >= 2) {
-            Row(
-                Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xE81C2B54))
-                    .border(1.dp, Aurora.cyanEdge.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                LaneStrip(ahead.lanes, ManeuverType.STRAIGHT, null, reserveForAdvice = adviceText != null)
-                adviceText?.let {
-                    Text(it, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
+        if (ahead.lanes.size >= 2) LaneStrip(ahead.lanes)
         AnimatedVisibility(
             visible = stepsExpanded && canExpand,
             enter = if (reduceMotion) EnterTransition.None else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
@@ -2702,87 +2686,6 @@ private val ShieldShape = GenericShape { size, _ ->
     cubicTo(w * 1.05f, h * 0.6f, w * 0.8f, h * 0.95f, w / 2, h)
     cubicTo(w * 0.2f, h * 0.95f, -w * 0.05f, h * 0.6f, 0f, h * 0.08f)
     close()
-}
-
-/** Which lanes to be in, the way Waze and Google draw it: the right ones lit up, the rest dim. */
-@Composable
-fun LaneStrip(lanes: List<Lane>, turn: ManeuverType, exitAngle: Double?, reserveForAdvice: Boolean = false) {
-    // A lane that goes several ways shows the way this turn goes when it's a good lane.
-    fun pick(lane: Lane): String {
-        if (!lane.valid || lane.indications.size <= 1) return lane.indications.firstOrNull() ?: "straight"
-        var t = turn
-        if (t == ManeuverType.ROUNDABOUT && exitAngle != null) {
-            t = if (exitAngle > 200 && exitAngle < 340) ManeuverType.TURN_LEFT else if (exitAngle > 20 && exitAngle < 160) ManeuverType.TURN_RIGHT else ManeuverType.STRAIGHT
-        }
-        val want = when (t) {
-            ManeuverType.TURN_LEFT, ManeuverType.SHARP_LEFT, ManeuverType.RAMP_LEFT -> listOf("left", "sharp left", "slight left")
-            ManeuverType.SLIGHT_LEFT, ManeuverType.FORK_LEFT, ManeuverType.KEEP_LEFT -> listOf("slight left", "left")
-            ManeuverType.TURN_RIGHT, ManeuverType.SHARP_RIGHT, ManeuverType.RAMP_RIGHT -> listOf("right", "sharp right", "slight right")
-            ManeuverType.SLIGHT_RIGHT, ManeuverType.FORK_RIGHT, ManeuverType.KEEP_RIGHT -> listOf("slight right", "right")
-            ManeuverType.UTURN -> listOf("uturn")
-            else -> listOf("straight")
-        }
-        return want.firstOrNull { it in lane.indications } ?: lane.indications[0]
-    }
-    // Width-derived sizing: the tier width is a maximum, shrunk to the budget the
-    // screen actually offers (less when advice text shares the lane bar), so outer
-    // lanes never draw off the right edge at compact widths.
-    BoxWithConstraints {
-        val budget = maxWidth.value * if (reserveForAdvice) 0.72f else 1f
-        val laneWDp = LaneHudLayout.laneWidthDp(lanes.size, budget)
-        val laneW = laneWDp.dp
-        val laneH = if (laneWDp >= 40f) 38.dp else 32.dp
-        val laneIconDp = (laneWDp * 0.8f).coerceAtMost(26f).dp
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        val anyActive = lanes.any { it.known && it.active }
-        val anyInvalid = lanes.any { it.known && !it.valid }
-        // An unknown lane is neutral evidence, not an invalid one: it must never create the
-        // explicit valid/invalid split that LaneGuidance.advice withholds.
-        val anyUnknown = lanes.any { !it.known }
-        // Every provider lane is drawn in its physical left-to-right order: trimming the strip
-        // would make a right-lane recommendation point at a lane that is not on screen.
-        lanes.forEach { lane ->
-            if (lane.indications.isEmpty()) {
-                Box(Modifier.size(laneW, laneH).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.08f)))
-                return@forEach
-            }
-            val usable = lane.known && (lane.valid || lane.active)
-            // A provider-active lane is the strongest recommendation. Without one, an explicit
-            // invalid/valid split also distinguishes the usable lanes; all-valid or any-unknown
-            // lanes remain honest neutral arrows, never a fabricated preferred lane.
-            val recommended = lane.known && !anyUnknown &&
-                (lane.active || (!anyActive && anyInvalid && lane.valid))
-            Box(
-                Modifier
-                    .size(laneW, laneH)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        when {
-                            recommended -> Color(0xFF0084FF)
-                            usable -> Color(0xFF0084FF).copy(alpha = 0.42f)
-                            else -> Color.White.copy(alpha = 0.08f)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(laneIcon(pick(lane)), null,
-                    tint = if (recommended) Color.White else Color.White.copy(alpha = if (usable) 0.86f else 0.45f),
-                    modifier = Modifier.size(laneIconDp))
-            }
-        }
-    }
-    }
-}
-
-fun laneIcon(indication: String): ImageVector = when (indication) {
-    "left" -> Icons.Filled.TurnLeft
-    "sharp left" -> Icons.Filled.TurnSharpLeft
-    "slight left" -> Icons.Filled.TurnSlightLeft
-    "right" -> Icons.Filled.TurnRight
-    "sharp right" -> Icons.Filled.TurnSharpRight
-    "slight right" -> Icons.Filled.TurnSlightRight
-    "uturn" -> Icons.Filled.UTurnLeft
-    else -> Icons.Filled.ArrowUpward
 }
 
 /**

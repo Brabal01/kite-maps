@@ -60,17 +60,16 @@ object MapLineStyle {
     const val DONE_COLOR = 0x64748BL
     /** Same core width as the active route: only colour/alpha marks progress, never a width step. */
     const val DONE_WIDTH = RouteLineScale.NAVIGATION_CORE_WIDTH
-    const val DONE_ALPHA = 0.45
-    const val ALT_WIDTH = 4.8
-    const val ALT_ALPHA = 0.72
-    /**
-     * Explicit alternatives are deliberately gray so the one accepted, remaining drive stays the
-     * blue reference. The previewed row is darker for selection, never a second blue route.
-     */
-    fun alternativeColor(@Suppress("UNUSED_PARAMETER") index: Int, dark: Boolean): Long =
-        if (dark) 0x94A3B8L else 0x8B97ADL
+    const val DONE_ALPHA = 0.85
+    const val ALT_WIDTH = 5.8
+    const val ALT_ALPHA = 1.0
 
-    fun alternativePreviewColor(dark: Boolean): Long = if (dark) 0xE2E8F0L else 0x475569L
+    fun alternativeColor(index: Int, dark: Boolean): Long = when {
+        index % 2 == 0 -> if (dark) 0xD5A1FFL else 0x8531D8L
+        else -> if (dark) 0xFF96D2L else 0xBC248FL
+    }
+
+    fun alternativePreviewColor(dark: Boolean): Long = if (dark) 0xFFDAF5L else 0x891770L
     const val HIGHLIGHT_COLOR = 0x009FF5L
     const val HIGHLIGHT_WIDTH = 8.6
     const val CASING_TOTAL = 2.0
@@ -121,9 +120,8 @@ data class MapPolylineItem(
     val isAlternative: Boolean,
     val routeIndex: Int,
     /**
-     * Changes whenever the geometry, the accepted route or the driven part of it changes.
-     * Native renderers must treat this as the identity of the shape: two snapshots can have the
-     * same id and point count and still describe different roads (re-routes, progress slicing).
+     * Geometry identity, independent of progress. Equal id and point count
+     * may still describe a new road after a reroute.
      */
     val revision: Long = 0L,
     /** Paint opacity for this role (driven part faded, alternative dimmed, active line opaque). */
@@ -132,6 +130,9 @@ data class MapPolylineItem(
     val casing: Boolean = false,
     /** Casing paint; 0 keeps the route renderer's dark default. Transit uses a light casing on dark. */
     val casingColorHex: Long = 0L,
+    /** Fractional vertex positions, independent of geometry identity. Negative end = entire line. */
+    val startVertex: Double = 0.0,
+    val endVertex: Double = -1.0,
 )
 
 /** Geometry cache: cumulative distances and a cheap full-geometry hash for one route revision. */
@@ -139,6 +140,8 @@ private class RouteGeometry(val routeId: String, val count: Int, val cum: Double
     val total: Double get() = if (cum.isEmpty()) 0.0 else cum[cum.size - 1]
 }
 
+private var timeLabelRoutes = emptyList<String>()
+private var timeLabelPoints = emptyMap<String, LatLng>()
 private var geometryCache: RouteGeometry? = null
 /**
  * One stable traveled boundary across progress noise; reset by route/geometry identity.
@@ -274,7 +277,6 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     // Apple Maps-like blue is the committed route core in both themes; dark uses the public
     // UIColor.systemBlue dark appearance. The cyan token stays reserved for the maneuver highlight.
     val routeColor = MapLineStyle.activeColor(dark)
-    val altColor = if (dark) 0x64748BL else 0x8B97ADL
     val cameraZoom = model.map?.cameraPosition?.zoom ?: 0.0
     val viewport = model.map?.visibleBounds
     val center = model.map?.cameraPosition?.target
@@ -387,7 +389,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         data class PreviewAlternative(val index: Int, val route: Route, val color: Long, val explicit: Boolean)
         val alternatives = if (nav == null && dir != null) {
             dir.current.mapIndexedNotNull { idx, r ->
-                if (r.id == mainRoute?.id) null else PreviewAlternative(idx, r, altColor, explicit = false)
+                if (r.id == mainRoute?.id) null else PreviewAlternative(idx, r, MapLineStyle.alternativeColor(idx, dark), explicit = false)
             }
         } else {
             val preview = nav?.alternativePreviewIndex
@@ -405,6 +407,28 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             }
         }
 
+        if (alternatives.isNotEmpty()) {
+            val labelKey = listOfNotNull(mainRoute?.id) + alternatives.map { it.route.id }
+            val compared = listOfNotNull(mainRoute) + alternatives.map { it.route }
+            if (labelKey != timeLabelRoutes) {
+                timeLabelRoutes = labelKey
+                val visible = compared.map { route ->
+                    if (nav != null && route.id == mainRoute?.id)
+                        route.copy(polyline = Geo.slice(route.polyline, nav.progress?.alongMeters ?: 0.0, Geo.length(route.polyline)))
+                    else route
+                }.filter { it.polyline.size >= 2 }
+                timeLabelPoints = visible.associate { route ->
+                    route.id to NavAlternatives.labelPoint(route, visible.filter { it.id != route.id })
+                }
+            }
+            compared.forEach { route ->
+                val point = timeLabelPoints[route.id] ?: return@forEach
+                val alt = alternatives.firstOrNull { it.route.id == route.id }
+                val seconds = if (alt == null) nav?.progress?.remainingSeconds ?: route.durationSeconds else route.durationSeconds
+                pins += MapPinItem("route-time:${route.id}", point.lat, point.lng,
+                    Fmt.duration(seconds), "", "route-time", alt?.color ?: routeColor, alt == null)
+            }
+        }
         alternatives.forEach { alt ->
             val route = alt.route
             if (route.polyline.size >= 2) {
@@ -419,7 +443,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     },
                     dashed = false,
                     isAlternative = true,
-                    routeIndex = if (alt.explicit) -1 else alt.index,
+                    routeIndex = alt.index,
+                    casing = true,
+                    casingColorHex = if (dark) 0x301347L else 0xFFFFFFL,
                     revision = Geo.revision(route.polyline),
                     alpha = if (alt.explicit && nav?.alternativePreviewIndex == alt.index) 0.98 else MapLineStyle.ALT_ALPHA,
                 )
@@ -457,27 +483,17 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 }
                 else -> traveledProgressHold.update("${mainRoute.id}:${geo.hash}", rawFrom, total)
             }
-            val ahead: List<LatLng> = when {
-                arrived && total > 2.0 -> Geo.slice(mainRoute.polyline, max(0.0, total - 30.0), total, geo.cum)
-                from > 1.0 && total > from + 1.0 -> Geo.slice(mainRoute.polyline, from, total, geo.cum)
-                else -> mainRoute.polyline
-            }
-            if (nav != null && from > 1.0) {
-                val done = Geo.slice(mainRoute.polyline, 0.0, min(from, total), geo.cum)
-                if (done.size >= 2) {
-                    polylines += MapPolylineItem(
-                        id = "route-done",
-                        coords = done,
-                        colorHex = MapLineStyle.DONE_COLOR,
-                        width = MapLineStyle.DONE_WIDTH,
-                        dashed = false,
-                        isAlternative = false,
-                        routeIndex = -1,
-                        revision = sliceRevision(geo, 0.0, from),
-                        alpha = MapLineStyle.DONE_ALPHA,
-                        casing = true,
-                    )
-                }
+            // Keep both native vectors attached for the lifetime of the route.
+            // Only their shared trim point moves. Never detach a stroke at a GPS tick.
+            val cut = Geo.vertexAt(geo.cum, if (arrived) max(0.0, total - 30.0) else from)
+            if (nav != null && cut > 0.0) {
+                polylines += MapPolylineItem(
+                    id = "route-done", coords = mainRoute.polyline,
+                    colorHex = MapLineStyle.DONE_COLOR, width = MapLineStyle.DONE_WIDTH,
+                    dashed = false, isAlternative = false, routeIndex = -1,
+                    revision = geo.hash, alpha = MapLineStyle.DONE_ALPHA,
+                    casing = true, endVertex = cut,
+                )
             }
             // Solid Aurora blue core for both driving and walking (R03/R08/R09). Width is in MapKit
             // points, not MapLibre pixels: 6.7 pt plus the coherent native casing matches the
@@ -487,16 +503,17 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 navigating -> MapLineStyle.ACTIVE_WIDTH
                 else -> MapLineStyle.PREVIEW_WIDTH
             }
-            if (ahead.size >= 2) {
+            if (cut < mainRoute.polyline.lastIndex) {
                 polylines += MapPolylineItem(
                     id = "route-main-${mainRoute.id}",
-                    coords = ahead,
+                    coords = mainRoute.polyline,
+                    startVertex = cut,
                     colorHex = mainRoute.colorHex ?: routeColor,
                     width = activeWidth,
                     dashed = false,
                     isAlternative = false,
                     routeIndex = dir?.selected ?: 0,
-                    revision = sliceRevision(geo, if (arrived) max(0.0, total - 30.0) else from, total),
+                    revision = geo.hash,
                     alpha = MapLineStyle.ACTIVE_ALPHA,
                     casing = true,
                 )
@@ -505,15 +522,17 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             // shared slicer clips to the untraveled part and resolves overlaps by severity; an
             // Apple/Valhalla route without measured spans draws no invented colours.
             val intervals = if (s.traffic && mainRoute.mode == TravelMode.DRIVE && mainRoute.colorHex == null) {
-                RouteTraffic.intervals(mainRoute, from)
+                RouteTraffic.intervals(mainRoute).filter { it.endMeters > from + 1.0 }
             } else emptyList()
             routeTrafficIntervals = intervals
             val trafficRevision = RouteTraffic.trafficRevision(mainRoute)
-            intervals.forEachIndexed { idx, interval ->
+            intervals.forEach { interval ->
                 val piece = Geo.slice(mainRoute.polyline, interval.startMeters, interval.endMeters, geo.cum)
                 if (piece.size >= 2) {
                     polylines += MapPolylineItem(
-                        id = "traffic-$idx",
+                        id = "traffic-${interval.startMeters}-${interval.endMeters}",
+                        startVertex = if (from <= interval.startMeters) 0.0 else
+                            Geo.vertexAt(Geo.cumulative(piece), from - interval.startMeters),
                         coords = piece,
                         colorHex = RouteTraffic.colorHex(interval.level),
                         width = activeWidth,
@@ -855,6 +874,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         zoom = cameraZoom,
         center = center,
         traveledMeters = nav.progress?.alongMeters ?: 0.0,
+        overview = !nav.following,
     ) else if (dir != null) {
         // Stage C planning: only verified route-attached traffic lights from the exact-route
         // prefetch for the selected route — no viewport objects, no STOP/crossings here.
@@ -968,9 +988,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     return MapRenderSnapshot(
         dark = dark,
         satellite = s.satellite,
-        // Public MapKit traffic is a surrounding-road fallback only when the accepted route has
-        // no measured full-width spans. It is never used to invent route colours, and Traffic off
-        // always disables it.
+        // Keep the basemap configuration stable across changes in traffic coverage.
         showTraffic = RouteTraffic.useNativeAppleTraffic(s.traffic, navigating, routeTrafficIntervals),
         hasUserLocation = showUser,
         userLat = validFix?.lat ?: 0.0,

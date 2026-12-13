@@ -92,6 +92,16 @@ sealed interface AlternativeOutcome {
  * includes the route already being driven or a cosmetic geometry duplicate.
  */
 object NavAlternatives {
+    /** Prefer the most separated branch, measuring against segments so a
+     * sparse, shared straight road cannot look like a fork. */
+    fun labelPoint(route: Route, others: List<Route>): LatLng {
+        val cum = Geo.cumulative(route.polyline)
+        val lines = others.filter { it.polyline.size >= 2 }.map { it.polyline to Geo.cumulative(it.polyline) }
+        return (2..18).map { Geo.point(route.polyline, cum.last() * it / 20, cum) }.maxBy { point ->
+            lines.minOfOrNull { (line, lengths) -> Geo.project(point, line, lengths).offset } ?: 0.0
+        }
+    }
+
     /** A candidate must visibly leave the active route; a returned copy is not a choice. */
     const val MIN_DIVERGENCE = 0.04
 
@@ -105,7 +115,16 @@ object NavAlternatives {
         val seen = mutableSetOf<Long>()
         return routes.asSequence()
             .filter { it.polyline.size >= 2 && it.durationSeconds.isFinite() && it.durationSeconds > 0.0 }
-            .filter { FasterRoutes.divergence(it.polyline, currentPolyline) >= MIN_DIVERGENCE }
+            .filter {
+                // A distinct footpath can stay within a single city block of the original.
+                if (it.mode == TravelMode.WALK) {
+                    val cum = Geo.cumulative(it.polyline)
+                    val current = Geo.cumulative(currentPolyline)
+                    (1..39).count { i ->
+                        Geo.project(Geo.point(it.polyline, cum.last() * i / 40, cum), currentPolyline, current).offset >= 15.0
+                    } >= 2
+                } else FasterRoutes.divergence(it.polyline, currentPolyline) >= MIN_DIVERGENCE
+            }
             .filter { seen.add(Geo.revision(it.polyline)) }
             .map {
                 AlternativeRoute(

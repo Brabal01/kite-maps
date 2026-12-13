@@ -95,7 +95,7 @@ class AuroraStageH1RouteTrafficTests {
     }
 
     @Test
-    fun trafficOffClearsSegmentsAndNativeAppleFallbackFollowsTheAcceptedRouteData() {
+    fun nativeTrafficConfigurationStaysStableAcrossChangingJamCoverage() {
         val spans = listOf(TrafficSpan(2, 100.0, 300.0))
         val on = RouteTraffic.intervals(route(spans), 0.0)
         assertTrue(on.isNotEmpty())
@@ -104,8 +104,8 @@ class AuroraStageH1RouteTrafficTests {
 
         // Guidance with no measured route data (Valhalla/Apple): public basemap traffic fallback.
         assertTrue(RouteTraffic.useNativeAppleTraffic(trafficOn = true, navigating = true, intervals = emptyList()))
-        // Guidance with full-width measured spans: do not double-paint the basemap under them.
-        assertFalse(RouteTraffic.useNativeAppleTraffic(trafficOn = true, navigating = true, intervals = on))
+        // Crossing the end of a jam must not reload the basemap and detach all overlays.
+        assertTrue(RouteTraffic.useNativeAppleTraffic(trafficOn = true, navigating = true, intervals = on))
         // Preview keeps the surrounding native layer on; off always wins.
         assertTrue(RouteTraffic.useNativeAppleTraffic(trafficOn = true, navigating = false, intervals = on))
         assertFalse(RouteTraffic.useNativeAppleTraffic(trafficOn = false, navigating = false, intervals = on))

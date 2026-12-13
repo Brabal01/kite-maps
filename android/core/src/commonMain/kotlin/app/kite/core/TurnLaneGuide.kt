@@ -9,7 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Mapped `turn:lanes` enrichment for Apple driving routes that carry no lane payload.
+ * Mapped `turn:lanes` enrichment for driving routes that carry no lane payload.
  *
  * OSM turn-lane values are ordered in travel direction. `/forward` and `/backward` are resolved
  * from the way's node orientation, and `oneway=-1` means travel runs against that orientation.
@@ -35,9 +35,9 @@ object TurnLaneGuide {
     private val gate = Mutex()
 
     /** Fetch and apply mapped lanes; null when nothing was found or the route is not eligible. */
-    suspend fun enrich(route: Route): Route? {
-        if (route.mode != TravelMode.DRIVE || route.source != "apple") return null
-        val spots = spots(route)
+    suspend fun enrich(route: Route, fromMeters: Double = 0.0): Route? {
+        if (route.mode != TravelMode.DRIVE) return null
+        val spots = spots(route, fromMeters)
         if (spots.isEmpty()) return null
         val ways = waysFor(spots) ?: return null
         return withContext(Dispatchers.Default) { apply(route, ways) }
@@ -71,8 +71,8 @@ object TurnLaneGuide {
         cacheLock.locked { cache.clear() }
     }
 
-    fun spots(route: Route): List<LatLng> = route.maneuvers
-        .filter { it.lanes.isEmpty() && supported(it.type) && !it.silent }
+    fun spots(route: Route, fromMeters: Double = 0.0): List<LatLng> = route.maneuvers
+        .filter { it.alongMeters >= fromMeters && it.lanes.isEmpty() && supported(it.type) && !it.silent }
         .map { it.location }
         .take(MAX_SPOTS)
 

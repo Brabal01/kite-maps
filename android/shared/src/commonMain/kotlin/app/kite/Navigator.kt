@@ -155,6 +155,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var aircraftNear by mutableStateOf<AircraftNear?>(null); private set
     var averageCheck by mutableStateOf<AverageCheck?>(null); private set
     /** Traffic lights on the route, one per junction, drawn on the map like Waze. */
+    private var lastSignalBatch: List<RoadSignal>? = null
     var routeSignals by mutableStateOf<List<RoadSignal>>(emptyList()); private set
     /** A quiet transit ride keeps the tunnel estimator but shows no road-object guidance. */
     val signalsActive: Boolean get() = !quiet
@@ -356,6 +357,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     fun stop() {
+        RouteSignalPrefetch.invalidate()
         stopped = true
         clearAlternatives()
         itineraryRequest++
@@ -717,12 +719,12 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     /**
-     * Apple supplies the route and its steps but no lane payload. Fill only missing lane fields
-     * from verified OSM `turn:lanes`; every instruction, shape and maneuver identity stays Apple's.
+     * Fill missing driving lanes from verified OSM turn:lanes, preserving
+     * every provider instruction, shape and maneuver identity.
      */
     /** A later batch may not have covered this approach yet; refresh only when it matters. */
     private fun maybeLoadTurnLanes() {
-        if (route.mode != TravelMode.DRIVE || route.source != "apple") return
+        if (route.mode != TravelMode.DRIVE) return
         val next = progress?.nextIndex?.let { route.maneuvers.getOrNull(it) } ?: return
         if (next.lanes.isNotEmpty() || turnLaneJob?.isActive == true) return
         if (since(turnLaneAt) < 20) return
@@ -730,13 +732,13 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     private fun loadTurnLanes() {
-        if (route.mode != TravelMode.DRIVE || route.source != "apple") return
+        if (route.mode != TravelMode.DRIVE) return
         if (route.maneuvers.none { it.lanes.isEmpty() && !it.silent }) return
         turnLaneJob?.cancel()
         turnLaneAt = now()
         val start = route
         turnLaneJob = scope.launch {
-            val enriched = TurnLaneGuide.enrich(start.deep()) ?: return@launch
+            val enriched = TurnLaneGuide.enrich(start.deep(), progress?.alongMeters ?: 0.0) ?: return@launch
             if (route.id != start.id || route.maneuvers.size != enriched.maneuvers.size) return@launch
             val steps = route.maneuvers.mapIndexed { i, m ->
                 val e = enriched.maneuvers[i]
@@ -793,7 +795,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         // A quiet transit ride is not road guidance: no lights, STOP signs, crossings or cameras.
         if (quiet) return
         if (route.mode != TravelMode.DRIVE) {
-            loadWalkingCrossings(line, id)
+            subscribeToSignals(id)
             return
         }
         val s = AppSettings
@@ -854,25 +856,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         // exact-route evidence warmed by the route preview (or join its in-flight request); only
         // with no such evidence start the bounded signals-only route query. The full route answer
         // below then refreshes the same set. A replaced route id invalidates the prefetch.
-        val prefetched = RouteSignalPrefetch.take(id)
-        prefetched?.let { mergeSignals(it) }
-        scope.launch {
-            // Coalesce with the prefetch generation instead of asking the mirrors again
-            // behind its back: join its batches, or (reroute/new generation) warm it once.
-            // Coverage then rolls forward with progress via rollSignalCoverage, bounded to
-            // the near horizon — a 1000 km route never queues hundreds of windows at Start.
-            var signals = prefetched ?: RouteSignalPrefetch.await(id)
-            if (signals == null && route.id == id) {
-                // Explicit merge callback: per-window publishes must reach guidance
-                // while standing at Start, not only at batch end.
-                RouteSignalPrefetch.warm(scope, route) {
-                    RouteSignalPrefetch.peek(route.id)?.let { mergeSignals(it) }
-                }
-                signals = RouteSignalPrefetch.await(id)
-            }
-            if (signals == null || route.id != id) return@launch
-            mergeSignals(signals)
-        }
+        subscribeToSignals(id)
         scope.launch {
             val limits = !matcher.await()
             var result = Overpass.alongRoute(line, speed, plate, limits)
@@ -894,43 +878,25 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         }
     }
 
-    /**
-     * Walking/cycling navigation: pedestrian crossings and the two railway-crossing kinds are
-     * route context, and only when the provider actually placed them on this route. No cameras or
-     * road-light query is run.
-     */
-    private fun loadWalkingCrossings(line: List<LatLng>, id: String) {
-        fun crossings(signals: List<RoadSignal>) = signals.filter {
-            it.kind == RoadSignalKind.LEVEL_CROSSING ||
-                it.kind == RoadSignalKind.RAILWAY_CROSSING ||
-                it.kind == RoadSignalKind.PEDESTRIAN_CROSSING
-        }
-        val prefetched = RouteSignalPrefetch.take(id)
-        prefetched?.let { mergeSignals(crossings(it)) }
-        scope.launch {
-            var found = prefetched ?: RouteSignalPrefetch.await(id)
-            if (found == null && route.id == id) {
-                RouteSignalPrefetch.warm(scope, route) {
-                    RouteSignalPrefetch.peek(route.id)?.let { mergeSignals(crossings(it)) }
-                }
-                found = RouteSignalPrefetch.await(id)
-            }
-            if (found == null || route.id != id) return@launch
-            mergeSignals(crossings(found))
-        }
+    private fun publishSignals(id: String) {
+        if (route.id != id || stopped) return
+        val batch = RouteSignalPrefetch.peek(id) ?: return
+        if (batch === lastSignalBatch) return
+        lastSignalBatch = batch
+        mergeSignals(Signals.forMode(batch, route.mode))
     }
 
-    /**
-     * Roll the shared prefetch generation's window coverage forward with progress.
-     * Coalesced inside [RouteSignalPrefetch]: a call while batches run only raises
-     * the horizon, a call when covered asks nothing — never a request per GPS tick.
-     * Newly published windows merge into the guidance set by stable id.
-     */
+    private fun subscribeToSignals(id: String) {
+        if (route.id != id || stopped) return
+        lastSignalBatch = null
+        publishSignals(id)
+        RouteSignalPrefetch.warm(scope, route) { publishSignals(id) }
+    }
+
     private fun rollSignalCoverage(p: RouteTracker.Progress) {
         if (quiet || demoAlerts) return
-        RouteSignalPrefetch.extend(scope, route, p.alongMeters) {
-            RouteSignalPrefetch.peek(route.id)?.let { mergeSignals(it) }
-        }
+        val id = route.id
+        RouteSignalPrefetch.extend(scope, route, p.alongMeters) { publishSignals(id) }
     }
 
     private fun checkCameras(p: RouteTracker.Progress) {
@@ -1250,14 +1216,17 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         val request = flowRequest
         scope.launch {
             try {
-                val decorated = route.attachMeasuredFlow(true)
-                if (request != flowRequest) return@launch
+                val origin = lastFix?.takeIf { it.freshForRoute }?.coord
+                    ?: LocationService.last?.takeIf { it.freshForRoute }?.coord
+                val plan = origin?.let { RouteEndpoints(it, destination.location, stops.map { stop -> stop.location }) }
+                val decorated = listOf(route).withLiveFlow(plan).single()
+                if (request != flowRequest || !AppSettings.traffic) return@launch
                 if (stopped || arrived || route.id != routeId || routeGeneration != generation) return@launch
                 val next = TrafficFlowRoute.expire(decorated, now())
-                if (next.measuredTrafficSpans != route.measuredTrafficSpans ||
+                if (next.trafficSpans != route.trafficSpans || next.measuredTrafficSpans != route.measuredTrafficSpans ||
                     next.trafficAttribution != route.trafficAttribution
                 ) {
-                    route = next
+                    route = route.withFlowFrom(next)
                 }
             } finally {
                 if (request == flowRequest) flowLoading = false
@@ -1402,7 +1371,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
      * present route keeps running, and no candidate is adopted until [selectAlternative].
      */
     fun requestAlternatives() {
-        if (quiet || route.mode != TravelMode.DRIVE || stopped || arrived) return
+        if (quiet || !PreviewLayout.supportsAlternatives(route.mode) || arrived || stopped) return
         // The automatic card, the itinerary editor and the explicit panel must never compete.
         if (itinerary != null) {
             itineraryRequest++
@@ -1421,7 +1390,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         onAlternativesChanged?.invoke()
         val p = progress
         val loc = lastFix
-        val origin = loc?.let { AlternativeOrigin.snapshot(it.coord, heading(it), it.accuracy, it.ageMs) }
+        val origin = loc?.let { AlternativeOrigin.snapshot(it.coord, if (route.mode == TravelMode.DRIVE) heading(it) else null, it.accuracy, it.ageMs) }
         alternativeRequest++
         val req = alternativeRequest
         if (origin == null || p == null) {
@@ -1484,7 +1453,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 return@launch
             }
             val routes = result.routes.filter { r ->
-                mode != TravelMode.DRIVE || avoidRoads.isEmpty() || !Directions.touches(r.polyline, avoidRoads)
+                r.mode == mode && (mode != TravelMode.DRIVE || avoidRoads.isEmpty() || !Directions.touches(r.polyline, avoidRoads))
             }
             val providerError = if (routes.isEmpty()) {
                 result.reason ?: result.error?.takeIf { it.isNotBlank() && !it.startsWith("No route found") }

@@ -1,0 +1,108 @@
+package app.kite.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import app.kite.LocalDark
+import app.kite.core.Lane
+import app.kite.core.LaneGuidance
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Compose counterpart of Nova's LaneGuidanceStripView. Each physical lane
+ * keeps all its branches on a single stem, in travel order. */
+@Composable
+internal fun LaneStrip(lanes: List<Lane>) {
+    val dark = LocalDark.current
+    val glyph = when {
+        lanes.size > 8 -> 18.dp
+        lanes.size > 5 -> 22.dp
+        else -> 28.dp
+    }
+    val shape = RoundedCornerShape(16.dp)
+    val fill = if (dark) Color(0xFF00CCFF) else Color(0xFF007AFF)
+    val edge = if (dark) Color(0x8040DAF7) else Color.White.copy(alpha = 0.22f)
+    val advice = LaneGuidance.advice(lanes)
+    val summary = NavText.useLaneAdvice(advice) ?: NavText.pick("Počet pruhů ${lanes.size}", "${lanes.size} lanes")
+    Row(
+        Modifier.fillMaxWidth().semantics { contentDescription = summary }
+            .shadow(8.dp, shape).background(if (dark) Color(0xFF10203C) else Color(0xFF25386F), shape)
+            .border(1.1.dp, edge, shape).padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        lanes.forEachIndexed { index, lane ->
+            if (index > 0) Canvas(Modifier.size(1.5.dp, glyph * 1.15f)) {
+                drawLine(Color.White.copy(alpha = if (dark) 0.28f else 0.34f),
+                    Offset(center.x, 0f), Offset(center.x, size.height), 1.25.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())))
+            }
+            val preferred = advice != null && lane.active
+            val recommended = advice != null && lane.valid
+            val tile = RoundedCornerShape(10.dp)
+            val background = when {
+                preferred -> Modifier.shadow(8.dp, tile, ambientColor = fill, spotColor = fill).background(fill, tile)
+                recommended -> Modifier.background(fill.copy(alpha = 0.62f), tile)
+                else -> Modifier
+            }
+            val opacity = when {
+                !lane.known || lane.indications.isEmpty() -> 0.38f
+                preferred -> 1f
+                recommended -> 0.96f
+                lane.valid -> 0.68f
+                else -> 0.50f
+            }
+            Box(Modifier.weight(1f).padding(horizontal = if (preferred || recommended) 3.dp else 1.dp)
+                .then(background).padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(glyph)) {
+                    val side = size.minDimension
+                    val ink = Color.White.copy(alpha = opacity)
+                    val width = maxOf(2.2.dp.toPx(), side * 0.105f)
+                    fun point(x: Float, y: Float) = center + Offset((x - 0.5f) * side, (y - 0.5f) * side)
+                    val fork = point(0.5f, 0.56f)
+                    drawLine(ink, point(0.5f, 0.88f), fork, width, StrokeCap.Round)
+                    for (direction in lane.indications.distinct().ifEmpty { listOf("unknown") }) {
+                        val (tip, control) = when (direction) {
+                            "straight", "through" -> point(0.50f, 0.14f) to null
+                            "left" -> point(0.14f, 0.36f) to point(0.50f, 0.36f)
+                            "right" -> point(0.86f, 0.36f) to point(0.50f, 0.36f)
+                            "slight left", "merge left" -> point(0.24f, 0.18f) to point(0.50f, 0.38f)
+                            "slight right", "merge right" -> point(0.76f, 0.18f) to point(0.50f, 0.38f)
+                            "sharp left" -> point(0.16f, 0.62f) to point(0.36f, 0.28f)
+                            "sharp right" -> point(0.84f, 0.62f) to point(0.64f, 0.28f)
+                            "uturn", "reverse" -> point(0.22f, 0.68f) to point(0.22f, 0.18f)
+                            else -> {
+                                drawCircle(ink, maxOf(1.8.dp.toPx(), width * 0.72f), fork)
+                                continue
+                            }
+                        }
+                        val stem = Path().apply {
+                            moveTo(fork.x, fork.y)
+                            if (control == null) lineTo(tip.x, tip.y)
+                            else quadraticTo(control.x, control.y, tip.x, tip.y)
+                        }
+                        drawPath(stem, ink, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        val delta = tip - (control ?: fork)
+                        val angle = atan2(delta.y, delta.x)
+                        val length = maxOf(4.2.dp.toPx(), side * 0.22f)
+                        fun wing(a: Float) = tip + Offset(cos(a), sin(a)) * length
+                        drawLine(ink, wing(angle + 2.45f), tip, width * 0.92f, StrokeCap.Round)
+                        drawLine(ink, tip, wing(angle - 2.45f), width * 0.92f, StrokeCap.Round)
+                    }
+                }
+            }
+        }
+    }
+}

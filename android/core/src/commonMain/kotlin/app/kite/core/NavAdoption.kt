@@ -78,6 +78,9 @@ object NavAdoption {
         // Do not let a self-crossing or later rejoin masquerade as the early approach.
         if (abs(p.along - expected) > max(ALONG_WINDOW_METERS, f.accuracyMeters * 2)) return false
 
+        // An explicitly chosen footpath may start with a turn back. Pedestrians
+        // standing at the fork also have no reliable vehicle heading.
+        if (candidate.mode == TravelMode.WALK) return true
         val before = Geo.point(candidate.polyline, max(0.0, p.along - 12.0), cum)
         val after = Geo.point(candidate.polyline, min(total, p.along + 20.0), cum)
         if (before.distanceTo(after) < 6.0) return false

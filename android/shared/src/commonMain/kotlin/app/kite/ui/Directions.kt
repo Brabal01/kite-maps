@@ -82,17 +82,16 @@ fun DirectionsOverlay(model: AppModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val d = model.directions
         val full = maxHeight
-        val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp().value }
-        if (d != null) SideEffect {
-            // The collapsed sheet is the target height when "whole route" folds the panel.
-            model.directionsPeekInsetDp = tripPeek(d).value + navBottom + 8f
-        }
         AuroraTopVeil(height = statusTop + 128.dp)
         Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {
             model.directionsBottomInsetDp = with(density) { it.height.toDp().value }
         }) {
             BottomSheet(model.detent, { model.detent = it }, full, tripPeek(d),
                 minimumHeight = 112.dp,
+                onPeekMeasured = { model.measurePlanPeek(it.value) },
+                fixedAction = if (d != null && !d.transit && d.route != null) {
+                    { if (d.previewOnly) PreviewLine(model, d) else GoButton(model) }
+                } else null,
                 topClearance = statusTop + 6.dp + cardHeight + 16.dp,
                 minimumAction = {
                     val dir = model.directions
@@ -279,7 +278,7 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
         else -> "Your location"
     }
     val toValue = if (state.reversed) "Your location" else state.destination.name
-    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 72.dp).glass(RoundedCornerShape(30.dp))
+    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 72.dp).glass(RoundedCornerShape(30.dp)).padding(vertical = 6.dp)
         .padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
@@ -446,7 +445,7 @@ private fun RouteOptionsButton(model: AppModel) {
 @Composable
 private fun GoButton(model: AppModel) {
     AuroraPrimaryButton(
-        title = "Start",
+        title = NavText.pick("Spustit navigaci", "Start"),
         icon = Icons.Filled.NearMe,
         modifier = Modifier.fillMaxWidth(),
         height = 56.dp,
@@ -546,7 +545,7 @@ fun TripHeader(model: AppModel) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Route to destination", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                    Text(NavText.pick("Cíl trasy", "Route to"), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
                     Text(d.destination.name, fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 RouteOptionsButton(model)
@@ -556,9 +555,13 @@ fun TripHeader(model: AppModel) {
                 }
             }
             // Selectable Aurora route variant cards (up to 2 visible in header, full list in TripBody).
-            d.current.take(2).forEachIndexed { i, route ->
+            val shown = if (d.selected > 1 && d.selected in d.current.indices) listOf(0, d.selected) else d.current.indices.take(2)
+            shown.forEach { i ->
+                val route = d.current[i]
                 val isSelected = route.id == picked.id
-                val isFastest = route.durationSeconds <= bestSec + 30
+                val isFastest = route.durationSeconds == bestSec
+                val routeTint = Color(0xFF000000 or
+                    (if (isSelected) MapLineStyle.activeColor(dark) else MapLineStyle.alternativeColor(i, dark)))
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -569,9 +572,9 @@ fun TripHeader(model: AppModel) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Vela.tonal(dark)), contentAlignment = Alignment.Center) {
-                        Icon(modeIcon(route.mode), null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
+                        Icon(modeIcon(route.mode), null, tint = routeTint, modifier = Modifier.size(20.dp))
                     }
-                    Column(Modifier.widthIn(min = 68.dp)) {
+                    Column(Modifier.widthIn(min = 64.dp, max = 112.dp)) {
                         Text(Fmt.duration(route.durationSeconds), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = if (isSelected) Aurora.accent(dark) else primaryText, maxLines = 1)
                         Text(Fmt.distance(route.distanceMeters), fontSize = 13.sp, color = secondaryText, maxLines = 1)
                     }
@@ -580,11 +583,15 @@ fun TripHeader(model: AppModel) {
                             Icon(
                                 if (isFastest) Icons.Filled.Bolt else Icons.AutoMirrored.Filled.CallSplit,
                                 null,
-                                tint = if (isFastest) Aurora.violet(dark) else secondaryText,
+                                tint = routeTint,
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                if (isFastest) "Fastest route" else "Alternative route",
+                                when {
+                                    isFastest -> NavText.pick("Nejrychlejší", "Fastest route")
+                                    route.durationSeconds - bestSec < 60 -> NavText.pick("Do minuty", "Under 1 min")
+                                    else -> "+${Fmt.shortDuration(route.durationSeconds - bestSec)}"
+                                },
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = primaryText,
@@ -611,7 +618,6 @@ fun TripHeader(model: AppModel) {
                 }
             }
             ClosingLine(d)
-            if (!d.previewOnly) GoButton(model) else PreviewLine(model, d)
         }
         return
     }
@@ -691,8 +697,8 @@ private fun PreviewLine(model: AppModel, d: DirectionsState) {
     val dark = LocalDark.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Filled.Visibility, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-        Text("Preview plan. Keep it, or navigate from where you are.", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-            color = secondaryText, modifier = Modifier.weight(1f))
+        Text(NavText.pick("Náhled", "Preview"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Box(
             Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.navigateFromCurrentLocation() }
                 .padding(horizontal = 12.dp),

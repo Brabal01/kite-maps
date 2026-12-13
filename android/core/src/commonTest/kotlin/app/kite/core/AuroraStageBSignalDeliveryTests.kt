@@ -201,4 +201,16 @@ class AuroraStageBSignalDeliveryTests {
             scope.cancel()
         }
     }
+
+    @Test
+    fun panToDistantJunctionKeepsUpcomingButHidesPassedLights() {
+        val ahead = light("tokyo", 42_000.0, 35.68, 139.76)
+        val passed = ahead.copy(id = "passed", alongMeters = 200.0)
+        val visible = Signals.guidance(true, listOf(passed, ahead), emptyList(),
+            SignalBounds(35.69, 139.77, 35.67, 139.75), 15.0, ahead.location, 500.0)
+        assertEquals(listOf(ahead), visible.signals)
+        val overview = Signals.guidance(true, listOf(passed, ahead), emptyList(),
+            SignalBounds(35.69, 139.77, 35.67, 139.75), 11.0, ahead.location, 500.0, overview = true)
+        assertEquals(listOf(ahead), overview.signals)
+    }
 }

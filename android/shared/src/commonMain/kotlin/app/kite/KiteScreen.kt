@@ -122,10 +122,9 @@ fun KiteScreen(model: AppModel = Kite.model) {
 
     val useAppleMaps = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE
     // Measured flow follows the Traffic switch in preview and active guidance.
-    LaunchedEffect(s.traffic) {
-        if (!s.traffic) {
-            model.clearMeasuredTraffic()
-        } else {
+    LaunchedEffect(s.traffic, s.noGoogle) {
+        if (!s.traffic || s.noGoogle) model.clearMeasuredTraffic()
+        if (s.traffic) {
             model.refreshPreviewFlow()
             model.nav?.refreshMeasuredFlow(force = true)
         }
@@ -142,7 +141,7 @@ fun KiteScreen(model: AppModel = Kite.model) {
                 s.home, s.work, s.parking, s.saved, LocationService.authorized, model.tab,
                 s.welcomed, s.noGoogle, s.surveillanceCameras,
                 s.liveCams, s.liveRoadCams, s.liveWebcams, LiveCamStore.version, model.cruise, model.routeReports, model.measure,
-                model.measureFirst, model.previewIndex, model.nav?.route?.id, model.nav?.routeGeneration,
+                model.measureFirst, model.previewIndex, model.nav?.route, model.nav?.routeGeneration,
                 model.nav?.progress?.alongMeters, model.nav?.fasterOffer,
                 model.nav?.alternativesOpen, model.nav?.alternativeCandidates, model.nav?.alternativePreviewIndex,
                 model.nav?.itinerary, model.nav?.itineraryApplying, model.nav?.stops,

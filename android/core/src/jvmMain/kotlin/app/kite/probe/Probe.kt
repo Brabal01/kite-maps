@@ -26,7 +26,23 @@ private suspend fun run(args: Array<String>) {
         "merges" -> mergeCheck()
         "ramps" -> rampAudit(args.getOrNull(1)?.toIntOrNull())
         "live" -> liveCheck()
-        else -> println("Usage: probe uk | audit | turns [n] | merges | ramps [n] | live   (TURNSET=2 for the second junction set)")
+        "traffic" -> {
+            // Fixed public locations, never a user's trip. A valid reply may have no jams.
+            val start = LatLng(50.0755, 14.4378)
+            val end = LatLng(50.1067, 14.2674)
+            val routes = GoogleClient.shared.directions(start, end, TravelMode.DRIVE)
+            val time = nowMillis()
+            val links = TrafficFlowRoute.directionsSegments(routes, time)
+            println("Traffic routes=${routes.size} spans=${routes.sumOf { it.trafficSpans.size }} links=${links.size}")
+            val independent = ValhallaRouting.routes(start, end, TravelMode.DRIVE, false, false, emptyList(), true)
+            val outside = TrafficFlowFetch(BrnoWazeFlow.source, state = TrafficFlowFetchState.NOT_COVERED)
+            for (route in routes + independent.orEmpty()) {
+                val painted = TrafficFlowRoute.combine(route, outside, links, time)
+                val matches = RouteTraffic.intervals(painted)
+                println("${route.source} points=${route.polyline.size} matched=${matches.size} levels=${matches.map { it.level }.distinct()}")
+            }
+        }
+        else -> println("Usage: probe uk | audit | turns [n] | merges | ramps [n] | live | traffic   (TURNSET=2 for the second junction set)")
     }
 }
 

@@ -18,9 +18,11 @@ class AuroraStageFAlternativesTests {
         Route(TravelMode.DRIVE, line, Geo.length(line), seconds, null, summary, mutableListOf(), source = "test")
 
     @Test
-    fun theOnlyEntryLivesOnTheActiveDrivingRailAndNotInWalkOrArrivedHud() {
+    fun comparisonOnActiveDrivingAndWalkingRail() {
         assertTrue(PreviewLayout.alternativeRoutesActionVisible(TravelMode.DRIVE, false, true, false))
-        assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.WALK, false, true, false))
+        assertTrue(PreviewLayout.alternativeRoutesActionVisible(TravelMode.WALK, false, true, false))
+        assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.WALK, false, true, true))
+        assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.WALK, true, true, false))
         assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.BIKE, false, true, false))
         assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.DRIVE, true, true, false))
         assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.DRIVE, false, false, false))

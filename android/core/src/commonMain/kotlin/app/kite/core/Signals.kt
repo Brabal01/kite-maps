@@ -302,9 +302,16 @@ object Signals {
         center: LatLng? = null,
         traveledMeters: Double? = null,
         limit: Int = MAX_MARKERS,
+        overview: Boolean = false,
     ): SignalSelection =
         if (!active) SignalSelection(emptyList(), 0, 0, 0, 0L)
-        else selection(route, viewport, bounds, zoom, center, traveledMeters, limit)
+        else if (overview && zoom < GUIDANCE_MIN_ZOOM) {
+            val cutoff = (traveledMeters ?: 0.0) - PASSED_TOLERANCE_METERS
+            planningLights(route.filter { (it.alongMeters ?: 0.0) >= cutoff }, bounds, zoom, center, limit)
+        } else selection(route, viewport, bounds, zoom, center, traveledMeters, limit,
+            // A panned map has its own spatial window. Keep the near horizon only
+            // until the renderer has reported actual bounds.
+            lookaheadMeters = if (bounds != null) Double.POSITIVE_INFINITY else ROUTE_LOOKAHEAD_METERS)
 
     /**
      * Planning route-overview zoom floor: lights stay readable on a whole-route fit.
@@ -345,7 +352,12 @@ object Signals {
             compareBy<RoadSignal>({ it.alongMeters ?: Double.MAX_VALUE }, { it.id }),
         )
         val cap = min(limit, planningLimitForZoom(zoom))
-        val shown = if (cap <= 0) emptyList() else sorted.take(cap)
+        // At overview zoom distribute the budget along the entire visible route.
+        val shown = when {
+            cap <= 1 -> sorted.take(cap.coerceAtLeast(0))
+            sorted.size <= cap -> sorted
+            else -> List(cap) { sorted[it * sorted.lastIndex / (cap - 1)] }
+        }
         return SignalSelection(shown, total, inView.size, inView.size - shown.size, revision(shown))
     }
 

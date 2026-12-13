@@ -185,7 +185,7 @@ class AuroraStageAFollowUpTests {
     )
 
     @Test
-    fun coverageRollsForwardWithProgressEachWindowOnce() = runBlocking {
+    fun planningCoversTheEntireRouteEachWindowOnce() = runBlocking {
         val scope = CoroutineScope(Dispatchers.Default + Job())
         val calls = mutableListOf<Double>()
         val origDetailed = RouteSignalPrefetch.detailedFetcher
@@ -208,17 +208,9 @@ class AuroraStageAFollowUpTests {
             val r = longRoute("route-roll")
             RouteSignalPrefetch.warm(scope, r)
             val initial = withTimeout(5_000) { RouteSignalPrefetch.await(r.id) }
-            assertEquals(4, initial?.size, "initial generation covers ~8 km in 2 km batches: $calls")
-            assertEquals(listOf(0.0, 2000.0, 4000.0, 6000.0), calls.toList())
-            assertTrue(RouteSignalPrefetch.diagnostics().contains("covered=8000"), RouteSignalPrefetch.diagnostics())
-
-            // Progress advanced to 50 km: coverage rolls to ~58 km, each batch once.
-            RouteSignalPrefetch.extend(scope, r, nearMeters = 50_000.0)
-            withTimeout(5_000) { RouteSignalPrefetch.await(r.id) }
-            assertEquals((0..28).map { it * 2000.0 }, calls.toList(),
-                "batches are strictly sequential from coveredUntil, none repeated: $calls")
-            assertTrue(RouteSignalPrefetch.diagnostics().contains("covered=58000"), RouteSignalPrefetch.diagnostics())
-
+            val count = kotlin.math.ceil(Geo.length(r.polyline) / 2000.0).toInt()
+            assertEquals(count, initial?.size, "Planning should reach the destination before movement")
+            assertEquals((0 until count).map { it * 2000.0 }, calls.toList())
             // Same progress again: already covered, asks nothing.
             val before = calls.size
             RouteSignalPrefetch.extend(scope, r, nearMeters = 50_000.0)
@@ -263,8 +255,8 @@ class AuroraStageAFollowUpTests {
             RouteSignalPrefetch.extend(scope, r, nearMeters = 90_000.0)
             gate.complete(Unit)
             val got = withTimeout(5_000) { RouteSignalPrefetch.await(r.id) }
-            assertEquals(49, got?.size, "coverage honoured the coalesced horizon (90 km progress + 8 km lookahead)")
-            assertEquals(49, calls, "one 2 km batch per window up to the horizon, none duplicated")
+            assertEquals(kotlin.math.ceil(Geo.length(r.polyline) / 2000.0).toInt(), got?.size)
+            assertEquals(got?.size, calls, "one 2 km batch per window up to the horizon, none duplicated")
 
             // Failure backoff: a dead source is retried only after progress moves on.
             RouteSignalPrefetch.invalidate()

@@ -462,7 +462,7 @@ class KiteMap(private val model: AppModel) {
 
         val done = line("vela-route-done", "vela-route-done", c(0x64748B), 10f)
             .withProperties(lineOpacity(0.5f), lineWidth(routeWidth(10f)))
-        // Routes you could take instead: grey and thinner, so the picked blue one stands out.
+        // Routes you could take instead: violet or pink and thinner, so the picked blue one stands out.
         val altEdge = line("vela-route-alt-edge", "vela-route-alt", c(0x334155), 9f)
             .withProperties(lineOpacity(0.9f), lineWidth(routeWidth(9f)))
         val altFill = line("vela-route-alt", "vela-route-alt", c(0x8391A5), 6f)
@@ -1153,6 +1153,7 @@ class KiteMap(private val model: AppModel) {
             zoom = zoom,
             center = m?.cameraPosition?.target,
             traveledMeters = nav.progress?.alongMeters ?: 0.0,
+            overview = !nav.following,
         ) else if (model.directions != null) {
             // Stage C planning: verified route-attached traffic lights only, same selection
             // as Apple Maps (exact-route prefetch for the selected route; no viewport set).
@@ -2255,7 +2256,9 @@ class KiteMap(private val model: AppModel) {
             lineWidth(routeWidth(activeBase + 2f)),
         )
         val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null
-        val previewAlts = alts.map { polyline(it.polyline, mapOf("color" to hex(if (dark) 0x64748BL else 0x8B97ADL))) }
+        val previewAlts = alts.mapIndexed { i, route ->
+            polyline(route.polyline, mapOf("color" to hex(MapLineStyle.alternativeColor(i, dark))))
+        }
         val explicitAlts = NavAlternatives.visibleRoutes(
             open = n?.alternativesOpen == true,
             candidates = n?.alternativeCandidates.orEmpty(),
@@ -2333,16 +2336,7 @@ class KiteMap(private val model: AppModel) {
         }
         if (n != null || d == null) { setShape(style, "vela-route-bubbles", emptyList()); return }
         val bubbles = d.current.mapIndexed { i, route ->
-            val others = d.current.filterIndexed { j, _ -> j != i }.map { it.polyline }
-            val cc = Geo.cumulative(route.polyline)
-            val len = cc.last()
-            var spot = Geo.point(route.polyline, len * 0.5, cc)
-            // Routes often share most of their roads: look along the whole route (middle first) for a spot only
-            // this one passes, so each time bubble sits on its own line and none hides under another.
-            for (f in listOf(0.5, 0.6, 0.4, 0.7, 0.3, 0.8, 0.2, 0.9, 0.15, 0.85, 0.1)) {
-                val pt = Geo.point(route.polyline, len * f, cc)
-                if (others.none { o -> o.any { it.distanceTo(pt) < 120 } }) { spot = pt; break }
-            }
+            val spot = NavAlternatives.labelPoint(route, d.current.filterIndexed { j, _ -> j != i })
             point(spot, mapOf("label" to Fmt.duration(route.durationSeconds), "sel" to if (route.id == r.id) 1 else 0, "idx" to i))
         }
         setShape(style, "vela-route-bubbles", bubbles)

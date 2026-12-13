@@ -155,6 +155,7 @@ data class TrafficSpan(val level: Int, val startMeters: Double, val lengthMeters
 data class MeasuredTrafficSpan(
     val span: TrafficSpan,
     val observedAtMillis: Long,
+    val fromDirections: Boolean = false,
 )
 
 data class Route(
@@ -169,7 +170,7 @@ data class Route(
     var maneuvers: MutableList<Maneuver>,
     /** Provider-native measured spans (for example Google's own congestion). */
     var trafficSpans: List<TrafficSpan> = emptyList(),
-    /** Separately owned regional flow spans (Brno Waze); expiry never touches [trafficSpans]. */
+    /** Separately refreshed, direction-matched flow spans; expiry never touches [trafficSpans]. */
     var measuredTrafficSpans: List<MeasuredTrafficSpan> = emptyList(),
     /** Speed limits along the route, from OpenStreetMap. */
     var speedLimits: List<SpeedLimit> = emptyList(),

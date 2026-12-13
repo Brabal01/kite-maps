@@ -1349,9 +1349,9 @@ fun LayersSheet(
             }, LayerFeatureRoles.traffic, s.traffic) { s.traffic = it }
             if (s.traffic) {
                 Text(
-                    "Route colours appear only where the route provider supplies measured traffic segments. " +
+                    "Amber means slow traffic, red means heavy traffic and dark red means a standstill. " +
                         if (appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE) {
-                            "Apple's public basemap traffic covers surrounding roads when the route has no measured segments. "
+                            "Apple Maps also shows traffic on surrounding roads. "
                         } else "",
                     fontSize = KType.caption2, color = secondaryText,
                 )
@@ -1360,7 +1360,8 @@ fun LayersSheet(
                     fontSize = KType.caption2, color = secondaryText,
                 )
                 Text(
-                    "Brno measured jams: Waze + City of Brno · CC BY. Other regions use native Apple traffic.",
+                    (if (s.noGoogle) "" else "Traffic along your route · Google Maps. ") +
+                        "Brno · Waze + City of Brno · CC BY.",
                     fontSize = KType.caption2, color = secondaryText,
                 )
             }

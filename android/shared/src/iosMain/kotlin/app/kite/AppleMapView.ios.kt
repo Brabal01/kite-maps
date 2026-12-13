@@ -228,6 +228,17 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
             override fun onPinTapped(pinId: String) {
                 when {
+                    pinId.startsWith("route-time:") -> {
+                        val id = pinId.removePrefix("route-time:")
+                        val nav = model.nav
+                        if (nav == null) {
+                            val index = model.directions?.current?.indexOfFirst { it.id == id } ?: -1
+                            if (index >= 0) { haptic(); model.selectRoute(index) }
+                        } else if (nav.alternativesOpen) {
+                            val index = nav.alternativeCandidates.indexOfFirst { it.route.id == id }
+                            if (index >= 0) { haptic(); model.previewAlternativeRoute(index) }
+                        }
+                    }
                     pinId.startsWith("result:") -> {
                         if (model.nav != null) return
                         val id = pinId.removePrefix("result:")
@@ -279,6 +290,11 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             }
 
             override fun onRouteTapped(routeIndex: Int, isAlternative: Boolean, lat: Double, lng: Double) {
+                if (model.nav?.alternativesOpen == true && isAlternative && routeIndex >= 0) {
+                    haptic()
+                    model.previewAlternativeRoute(routeIndex)
+                    return
+                }
                 if (model.nav != null || model.directions == null) return
                 if (isAlternative && routeIndex >= 0) {
                     haptic()

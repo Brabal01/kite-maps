@@ -184,6 +184,7 @@ class AppModel {
     private var plannerFitAllowed = true
     /** A long-open preview must refresh its measured flow without waiting for a new route request. */
     private var previewFlowJob: Job? = null
+    private var flowUpdate: Job? = null
     /** Bounded pedestrian-geometry cache for preview walk legs; never a second planner. */
     private class CachedWalk(val at: Long, val path: List<LatLng>)
     private val walkGeometryCache = LinkedHashMap<String, CachedWalk>()
@@ -830,6 +831,8 @@ class AppModel {
     }
 
     fun closeDirections() {
+        flowUpdate?.cancel()
+        if (nav == null) RouteSignalPrefetch.invalidate()
         closeTransitLine()
         cancelPendingRecenter()
         cancelRouteFrameIntent()
@@ -874,9 +877,12 @@ class AppModel {
 
     fun setMode(m: TravelMode) {
         // For this trip only: the default stays as set in Settings (Matteo, 2026-11-22).
+        val enteringDrive = m == TravelMode.DRIVE && (directions?.mode != m || directions?.transit == true)
         if (directions?.transit == true) detent = SheetDetent.PEEK
         cancelRouteFrameIntent()
         edit { it.copy(transit = false, mode = m, selected = 0) }
+        if (enteringDrive) refreshPreviewFlow()
+        if (m != TravelMode.DRIVE) flowUpdate?.cancel()
         directions?.route?.let { RouteSignalPrefetch.warm(scope, it) { mapTick++ } }
         plannerFitAllowed = true
         frameRoute()
@@ -906,6 +912,8 @@ class AppModel {
     }
 
     fun showTransit() {
+        flowUpdate?.cancel()
+        if (nav == null) RouteSignalPrefetch.invalidate()
         cancelRouteFrameIntent()
         edit { it.copy(transit = true) }
         plannerFitAllowed = true
@@ -940,25 +948,34 @@ class AppModel {
         loadAllModes()
     }
 
-    /** Re-summarise measured flow for a long-open preview; no provider route is re-requested. */
     fun refreshPreviewFlow() {
-        if (!settings.traffic || nav != null) return
         val d = directions ?: return
-        val current = d.current
-        if (current.isEmpty()) return
-        val ids = current.map { it.id }
-        scope.launch {
-            val decorated = current.map { if (it.mode == TravelMode.DRIVE) it.attachMeasuredFlow(true) else it }
-            if (!settings.traffic || nav != null) return@launch
-            val nowD = directions ?: return@launch
-            if (nowD.current.map { it.id } != ids) return@launch
-            edit { it.copy(routes = it.routes + (nowD.mode to decorated)) }
+        if (!settings.traffic || nav != null || d.mode != TravelMode.DRIVE || d.transit) return
+        val plan = RoutePlanning.endpoints(d.origin?.location, d.destination.location,
+            userLatLngForRoute, d.reversed, d.stops.map { it.location })
+        updatePlanFlow(d.current, plan)
+    }
+
+    private fun updatePlanFlow(routes: List<Route>, plan: RouteEndpoints?) {
+        flowUpdate?.cancel()
+        if (!settings.traffic || routes.isEmpty() || nav != null) return
+        flowUpdate = scope.launch {
+            val result = routes.withLiveFlow(plan).associateBy { it.id }
+            if (!settings.traffic || nav != null || !isActive) return@launch
+            edit { state ->
+                val current = state.routes[TravelMode.DRIVE].orEmpty()
+                if (current.map { it.id } != routes.map { it.id }) return@edit state
+                state.copy(routes = state.routes + (TravelMode.DRIVE to current.map { route ->
+                    result[route.id]?.let { route.withFlowFrom(it) } ?: route
+                }))
+            }
             mapTick++
         }
     }
 
     /** Traffic OFF must clear painted flow, not leave the last measured colour behind. */
     fun clearMeasuredTraffic() {
+        flowUpdate?.cancel()
         nav?.clearMeasuredFlow()
         val d = directions ?: return
         val cleared = d.routes.mapValues { (_, routes) ->
@@ -1191,6 +1208,8 @@ class AppModel {
     private fun appleBasemap(): Boolean = appleMapsAvailable && settings.mapEngine == MapEngineKind.APPLE
 
     private fun loadAllModes() {
+        flowUpdate?.cancel()
+        if (nav == null) RouteSignalPrefetch.invalidate()
         val d = directions ?: return
         val me = d.origin?.location ?: location.last?.takeIf { it.freshForRoute }?.coord
         if (me == null) {
@@ -1280,29 +1299,8 @@ class AppModel {
                     // while one 5 min faster sat below it).
                     it.copy(loading = it.loading - m, routes = it.routes + (m to sorted), errors = e)
                 }
-                // Measured Brno flow is a second, bounded step: publish the provider route at once,
-                // then repaint the same route objects when the feed answers. A failure leaves the
-                // route provider untouched.
                 if (m == TravelMode.DRIVE && sorted.isNotEmpty()) {
-                    scope.launch {
-                        val decorated = sorted.map { it.attachMeasuredFlow(settings.traffic) }
-                        if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
-                        // Keep any lane enrichment that landed meanwhile: this update owns only
-                        // measured-flow fields, not the whole route object.
-                        val byId = decorated.associateBy { it.id }
-                        edit { state ->
-                            val current = state.routes[m].orEmpty()
-                            state.copy(routes = state.routes + (m to current.map { cur ->
-                                byId[cur.id]?.let {
-                                    cur.copy(
-                                        measuredTrafficSpans = it.measuredTrafficSpans,
-                                        trafficAttribution = it.trafficAttribution,
-                                    )
-                                } ?: cur
-                            }))
-                        }
-                        mapTick++
-                    }
+                    if (directions?.mode == m && directions?.transit == false) updatePlanFlow(sorted, plan)
                     if (sorted.any { it.source == "apple" }) scope.launch {
                         val enriched = sorted.map { if (it.source == "apple") TurnLaneGuide.enrich(it) ?: it else it }
                         if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
@@ -1318,9 +1316,8 @@ class AppModel {
                         mapTick++
                     }
                 }
-                if (m == directions?.mode) {
-                    // Warm exact-route signals while the route is only being previewed; they stay
-                    // hidden here but Start can publish them without a cold overlay.
+                if (m == directions?.mode && nav == null) {
+                    // Display route lights now and share the same generation with guidance.
                     directions?.route?.let { RouteSignalPrefetch.warm(scope, it) { mapTick++ } }
                     frameRoute()
                     if (autoStart && r.routes.isNotEmpty()) {
@@ -1662,6 +1659,17 @@ class AppModel {
         frameSelectedRoute(d, explicit)
     }
 
+    /** A loaded route can add a second card after the initial fit. Correct that
+     * fit with the measured height, unless the user has since moved the map. */
+    fun measurePlanPeek(height: Float) {
+        val changed = abs(directionsPeekInsetDp - height) > 4f
+        directionsPeekInsetDp = height
+        val d = directions ?: return
+        if (!changed || nav != null || detent != SheetDetent.PEEK || d.route == null ||
+            cameraIntents.owner != CameraOwner.OVERVIEW || routeFrameRequest.routeKey != selectedRouteKey(d)) return
+        frameSelectedRoute(d, explicit = true)
+    }
+
     private fun frameSelectedRoute(d: DirectionsState, explicit: Boolean) {
         val trip = d.pickedTrip
         val route = d.route
@@ -1675,13 +1683,14 @@ class AppModel {
             RouteFrame.transitPoints(trip, origin, stops, destination)
         } else {
             val r = route ?: return
-            RouteFrame.drivingPoints(r, origin ?: r.polyline.firstOrNull(), stops, destination)
+            RouteFrame.drivingPoints(r, origin ?: r.polyline.firstOrNull(), stops, destination) +
+                d.current.filter { it.id != r.id }.flatMap { it.polyline }
         }
         if (points.size < 2) { mapTick++; return }
         val top = directionsTopInsetDp.toInt()
             .coerceIn(96, (mapHeightDp * 0.45f).toInt().coerceAtLeast(96))
         val maxBottom = (mapHeightDp * 0.62f).toInt().coerceAtLeast(150)
-        val bottom = (if (explicit) directionsPeekInsetDp else directionsBottomInsetDp)
+        val bottom = (if (explicit || detent == SheetDetent.PEEK) directionsPeekInsetDp else directionsBottomInsetDp)
             .toInt().coerceIn(150, maxBottom)
             .coerceAtMost((mapHeightDp.toInt() - top - 120).coerceAtLeast(120))
         frame(points, top = top, bottom = bottom, left = 24, right = 24,
@@ -2392,6 +2401,7 @@ class AppModel {
         cameraIntents.request(CameraOwner.MANUAL)
         if (recenterIntent.waiting) recenterIntent.onManualGesture()
         if (nav == null) {
+            routeFrameRequest.invalidate()
             plannerFitAllowed = false
             firstFixCenterAllowed = false
             fitGeneration++

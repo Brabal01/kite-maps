@@ -162,14 +162,12 @@ object RouteTraffic {
             "${(fromMeters / 5.0).toInt()}:${route.effectiveTrafficSpans.size}"
     }
 
-    /**
-     * Apple's public basemap traffic is the only fallback when the accepted route has no measured
-     * per-segment data (for example Valhalla or Apple Directions). It never fabricates route
-     * spans and is always off with the Traffic setting. MapLibre has no equivalent native layer.
-     */
+    /** Stable native configuration. Passing the last measured jam must never
+     * trigger a map rebuild. Opaque route strokes cover the native layer. */
+    @Suppress("UNUSED_PARAMETER")
     fun useNativeAppleTraffic(
         trafficOn: Boolean,
         navigating: Boolean,
         intervals: List<RouteTrafficInterval>,
-    ): Boolean = trafficOn && (!navigating || intervals.isEmpty())
+    ): Boolean = trafficOn
 }

@@ -229,6 +229,8 @@ object ValhallaRouting {
         if (dirs and 32 != 0) ind += "slight right"
         if (dirs and 64 != 0) ind += "right"
         if (dirs and 128 != 0) ind += "sharp right"
+        if (dirs and 512 != 0) ind += "merge left"
+        if (dirs and 1024 != 0) ind += "merge right"
         Lane(ind.distinct(), valid = valid, active = active)
     }
 

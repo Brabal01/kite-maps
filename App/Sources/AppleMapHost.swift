@@ -63,6 +63,27 @@ private final class AuroraPolyline: MKPolyline {
     var isAlternative: Bool = false
     var routeIndex: Int32 = -1
     var revision: Int64 = 0
+    var trimStart: CGFloat = 0
+    var trimEnd: CGFloat = 1
+
+    private func unitLocation(_ vertex: Double) -> CGFloat {
+        guard vertex.isFinite, vertex > 0 else { return 0 }
+        guard vertex < Double(pointCount - 1) else { return 1 }
+        let index = Int(vertex)
+        let a = location(atPointIndex: index)
+        let b = location(atPointIndex: index + 1)
+        return a + (b - a) * CGFloat(vertex - Double(index))
+    }
+
+    func trim(to item: MapPolylineItem, renderer: MKPolylineRenderer? = nil) {
+        let start = unitLocation(item.startVertex)
+        let end: CGFloat = item.endVertex < 0 ? 1 : unitLocation(item.endVertex)
+        guard start != trimStart || end != trimEnd else { return }
+        trimStart = start
+        trimEnd = end
+        renderer?.strokeStart = start
+        renderer?.strokeEnd = end
+    }
 }
 
 /**
@@ -170,7 +191,7 @@ private func polylineStyleKey(_ item: MapPolylineItem) -> String {
 /** Ordered identity of the whole desired owned-polyline set, cheap to compare every snapshot. */
 private func polylineSignature(_ items: [MapPolylineItem]) -> String {
     items.map {
-        "\($0.id)\u{1F}\($0.revision)\u{1F}\($0.coords.count)\u{1F}\(polylineStyleKey($0))"
+        "\($0.id)\u{1F}\($0.revision)\u{1F}\($0.coords.count)\u{1F}\(polylineStyleKey($0))|\($0.startVertex)|\($0.endVertex)"
     }.joined(separator: "\u{1E}")
 }
 
@@ -579,6 +600,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let sameStyle = renderedPolylineStyle[item.id] == styleKey
             let stillOnMap = existing.map { isOverlayAttached($0) } ?? false
             if count >= 2, let existing, sameStyle, existing.pointCount == count, stillOnMap {
+                // Keep the Metal vector and both casings attached while progress moves.
+                existing.trim(to: item, renderer: mapView.renderer(for: existing) as? MKPolylineRenderer)
                 previousDesired = existing
                 continue
             }
@@ -601,6 +624,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             }
             let poly = AuroraPolyline(coordinates: &coords, count: coords.count)
             poly.lineId = item.id
+            poly.trim(to: item)
             poly.colorHex = item.colorHex
             poly.baseWidth = CGFloat(item.width)
             applyRouteWidths(poly, zoom: routeZoom())
@@ -853,6 +877,30 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     /** Marker appearance from its stable annotation, used both on create and on a style-only update. */
     private func configureMarker(_ view: MKAnnotationView, ann: AuroraAnnotation) {
+        if ann.kind == "route-time" {
+            let text = ann.title ?? ""
+            view.image = cachedTransitImage("route-time|\(text)|\(ann.colorHex)") {
+                let font = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .bold)
+                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+                let size = (text as NSString).size(withAttributes: attributes)
+                let rect = CGRect(x: 0, y: 0, width: ceil(size.width) + 22, height: 34)
+                return UIGraphicsImageRenderer(size: rect.size).image { _ in
+                    let pill = UIBezierPath(roundedRect: rect.insetBy(dx: 1.5, dy: 1.5), cornerRadius: 15)
+                    UIColor(red: 0.045, green: 0.09, blue: 0.19, alpha: 0.98).setFill()
+                    pill.fill()
+                    uiColor(ann.colorHex).setStroke()
+                    pill.lineWidth = 3
+                    pill.stroke()
+                    (text as NSString).draw(at: CGPoint(x: 11, y: (34 - size.height) / 2), withAttributes: attributes)
+                }
+            }
+            view.centerOffset = CGPoint(x: 0, y: -21)
+            view.displayPriority = .required
+            view.collisionMode = .rectangle
+            view.accessibilityLabel = text
+            view.accessibilityTraits = .button
+            return
+        }
         if ann.kind == "transit-stop-dot" {
             view.image = makeTransitStopDotImage(colorHex: ann.colorHex)
             view.accessibilityLabel = accessibilityTransitLabel(ann)
@@ -1417,6 +1465,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         // Pure native MapKit vector renderer: no custom raster `draw` pass, so 3D-pitched tile
         // LODs and bends share one uniform stroke width. Casing is its own paired overlay below.
         let renderer = MKPolylineRenderer(polyline: poly)
+        renderer.strokeStart = poly.trimStart
+        renderer.strokeEnd = poly.trimEnd
         renderer.strokeColor = uiColor(poly.colorHex).withAlphaComponent(poly.lineAlpha)
         renderer.lineWidth = poly.lineWidth
         renderer.lineCap = .round
@@ -1459,6 +1509,15 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             v.displayPriority = .required
             v.zPriority = .max
             return v
+        }
+
+        if ann.kind == "route-time" {
+            let id = "aurora.route-time"
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            view.annotation = ann
+            view.canShowCallout = false
+            configureMarker(view, ann: ann)
+            return view
         }
 
         if ann.kind == "origin" {

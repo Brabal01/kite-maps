@@ -89,6 +89,20 @@ object Geo {
         return LatLng(a.lat + (b.lat - a.lat) * f, a.lng + (b.lng - a.lng) * f)
     }
 
+    /** Fractional vertex for MapKit, whose unit distance is in projected map
+     * space. The native renderer interpolates its own adjacent unit locations. */
+    fun vertexAt(cumulative: DoubleArray, meters: Double): Double {
+        if (cumulative.size < 2 || !meters.isFinite() || meters <= 0.0) return 0.0
+        if (meters >= cumulative.last()) return cumulative.lastIndex.toDouble()
+        var i = 1
+        var last = cumulative.lastIndex
+        while (i < last) {
+            val mid = (i + last) / 2
+            if (cumulative[mid] < meters) i = mid + 1 else last = mid
+        }
+        return i - 1 + (meters - cumulative[i - 1]) / (cumulative[i] - cumulative[i - 1])
+    }
+
     /** The part of [line] between two along-distances. */
     fun slice(line: List<LatLng>, from: Double, to: Double, cum: DoubleArray? = null): List<LatLng> {
         if (line.size < 2 || to <= from) return emptyList()

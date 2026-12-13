@@ -272,8 +272,7 @@ object Overpass {
     /**
      * Signals for one bounded batch of a route, fetched window by window nearest-first so
      * planning and Start see the near stretch without waiting for the far end (or for one
-     * route-wide question to time out), and a 1000 km route never triggers hundreds of
-     * windows in one generation: at most [maxWindows] windows from [fromMeters] are asked.
+     * route-wide question to time out). Each call asks at most [maxWindows] windows.
      * Each window is validated against its own slice, offset back onto the whole route,
      * merged by stable id, remembered in the road cache with its parent-way topology, and
      * reported through [onWindow] before the next window starts. Windows answered only
@@ -286,9 +285,12 @@ object Overpass {
         onWindow: suspend (List<RoadSignal>) -> Unit = {},
         fromMeters: Double = 0.0,
         maxWindows: Int = SIGNAL_BATCH_WINDOWS,
+        planned: List<Pair<Double, List<LatLng>>>? = null,
+        onAnswered: (Double) -> Unit = {},
     ): RouteSignalsResult? {
         val total = if (line.size >= 2) Geo.cumulative(line).last() else 0.0
-        val windows = signalBatchWindows(line, fromMeters, maxWindows)
+        val windows = planned?.take(maxWindows.coerceAtLeast(0))
+            ?: signalBatchWindows(line, fromMeters, maxWindows)
         if (windows.isEmpty()) {
             // Nothing fetchable at/after fromMeters (route end, or only single-point
             // antimeridian runs remain): the covered stretch is everything there is.
@@ -309,6 +311,7 @@ object Overpass {
             val usable = datas.filterNotNull()
             if (clean) {
                 answered++
+                onAnswered(start)
                 if (!prefixBroken) coveredUntil = start + Geo.length(slice)
             } else {
                 partial++
