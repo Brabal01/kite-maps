@@ -649,7 +649,7 @@ class AppModel {
     fun openSaved(saved: Place) {
         val p = saved.copy(statusText = null, openNow = null)
         select(p)
-        if (settings.noGoogle) return
+        if (settings.noGoogle || p.isTransitStopSheet) return
         val q = listOfNotNull(p.name, p.address).joinToString(" ")
         scope.launch {
             val found = runCatching { GoogleClient.shared.search(q, p.location, 1_000.0, pages = 1) }.getOrDefault(emptyList())

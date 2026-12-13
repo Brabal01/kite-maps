@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +51,9 @@ fun ResultsHeader(model: AppModel) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                Text("(${model.visibleResults.size})", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
+                Text(model.visibleResults.size.toString(), fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold, color = Aurora.accent(dark),
+                    modifier = Modifier.clip(CircleShape).background(Vela.tonal(dark)).padding(horizontal = 10.dp, vertical = 4.dp))
             }
             CircleIconButton(if (model.detent == SheetDetent.FULL) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp) {
                 model.detent = if (model.detent == SheetDetent.FULL) SheetDetent.HALF else SheetDetent.FULL
@@ -57,6 +61,16 @@ fun ResultsHeader(model: AppModel) {
             CircleIconButton(Icons.Filled.Close) { model.clearSearch() }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (model.openNowOnly || model.rating4Only || model.sort != SortMode.RELEVANCE) {
+                Box(Modifier.size(44.dp).clip(CircleShape).background(Aurora.card(dark)).tap {
+                    model.openNowOnly = false
+                    model.rating4Only = false
+                    model.sort = SortMode.RELEVANCE
+                    model.mapTick++
+                }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.FilterAltOff, "Reset filters", tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
+                }
+            }
             FilterChipLabel("Open now", model.openNowOnly, menu = false) { model.openNowOnly = !model.openNowOnly; model.mapTick++ }
             var open by remember { mutableStateOf(false) }
             Box {
@@ -86,7 +100,7 @@ fun FilterChipLabel(title: String, on: Boolean, menu: Boolean, onClick: () -> Un
                     .background(Aurora.card(dark))
                     .border(BorderStroke(1.dp, Aurora.border(dark)), CircleShape)
             )
-            .tap(onClick)
+            .tap(onClick).semantics { selected = on }
             .padding(horizontal = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -165,6 +179,7 @@ fun ResultsList(model: AppModel, modifier: Modifier = Modifier) {
 @Composable
 fun ResultRow(model: AppModel, place: Place) {
     val dark = LocalDark.current
+    val saved = AppSettings.isSaved(place)
     val photoUrl = remember(place.id, place.photoUrls, AppSettings.noGoogle) {
         val allowed = if (AppSettings.noGoogle) place.photoUrls.filterNot(::isGooglePhoto) else place.photoUrls
         allowed.firstOrNull()
@@ -183,16 +198,25 @@ fun ResultRow(model: AppModel, place: Place) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (photoUrl != null) {
-            AsyncImage(
+        Box(Modifier.size(if (photoUrl != null) 66.dp else 44.dp)
+            .clip(RoundedCornerShape(15.dp)).background(Vela.tonal(dark)), contentAlignment = Alignment.Center) {
+            if (photoUrl != null) AsyncImage(
                 model = photoUrl,
                 contentDescription = place.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .fillMaxSize()
                     .background(secondaryText.copy(alpha = 0.16f)),
             )
+            Box(Modifier.align(if (photoUrl == null) Alignment.Center else Alignment.BottomEnd)
+                .size(44.dp).clip(CircleShape).tap { AppSettings.toggleSaved(place) },
+                contentAlignment = Alignment.Center) {
+                Icon(if (saved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                    if (saved) "Remove ${place.name} from Saved" else "Save ${place.name}",
+                    tint = if (saved) Aurora.favoritePink(dark) else primaryText,
+                    modifier = if (photoUrl == null) Modifier.size(23.dp)
+                        else Modifier.size(30.dp).clip(CircleShape).background(Aurora.panel(dark)).padding(5.dp))
+            }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(

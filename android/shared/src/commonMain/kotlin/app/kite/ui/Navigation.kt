@@ -168,7 +168,11 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
         val tripRowHeight = NavHudLayout.TripPanelLayout.rowDp(fontScale).dp
         val tripArrivalHeight = NavHudLayout.TripPanelLayout.arrivalRowDp(fontScale).dp
         val collapsed = NavHudLayout.TripPanelLayout.collapsedSheetDp(fontScale, arrivalRow = !nav.arrived).dp
-        val expandedBase = minOf(h * 0.58f, 440.dp)
+        val sideInsets = WindowInsets.safeDrawing.asPaddingValues()
+        val sheetWidth = w - 12.dp - sideInsets.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr) -
+            sideInsets.calculateEndPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+        val quickControls = NavHudLayout.TripPanelLayout.quickControls(sheetWidth.value, fontScale)
+        val expandedBase = minOf(h * 0.56f, 460.dp)
         val offer = nav.fasterOffer?.takeIf { !nav.arrived }
         val alternativesOpen = nav.alternativesOpen && !nav.arrived
         val itineraryOpen = nav.itinerary != null && !nav.arrived
@@ -306,6 +310,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                 .onSizeChanged { model.navHeaderHeightDp = it.height / density.density + statusInset.value }
                 .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (h >= 780.dp && !tight && !nav.arrived && mainAlert == null && !gpsStatus.visible &&
+                    model.navPlace == null && fontScale <= 1.15f) {
+                    KiteBrandHeader(Modifier.padding(start = 2.dp), compact = true)
+                }
                 if (nav.arrived) {
                     ArrivedCard(nav.destination.name, if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking() }) else null,
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
@@ -431,15 +439,12 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                     val look = AppSettings.driveLook
                     buttonNote = look.title to look.detail
                 }
-                val icon = when (nav.voiceMode) {
-                    VoiceMode.ALL -> Icons.AutoMirrored.Filled.VolumeUp
-                    VoiceMode.ALERTS -> Icons.Filled.Notifications
-                    VoiceMode.OFF -> Icons.AutoMirrored.Filled.VolumeOff
-                }
-                MapFab(icon, tint = if (nav.voiceMode == VoiceMode.ALERTS) Aurora.accent(dark) else null, size = 48.dp,
-                    modifier = Modifier.semantics { contentDescription = "Voice: ${nav.voiceMode.title}" }) {
-                    nav.voiceMode = nav.voiceMode.next
-                    buttonNote = nav.voiceMode.title to nav.voiceMode.detail
+                if (!quickControls) {
+                    MapFab(voiceIcon(nav.voiceMode), tint = if (nav.voiceMode == VoiceMode.ALERTS) Aurora.accent(dark) else null,
+                        size = 48.dp, modifier = Modifier.semantics { contentDescription = nav.voiceMode.title }) {
+                        nav.voiceMode = nav.voiceMode.next
+                        buttonNote = nav.voiceMode.title to nav.voiceMode.detail
+                    }
                 }
             }
         }
@@ -477,7 +482,8 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                     if (abs(measured - measuredBottomCoverDp) > 0.5f) measuredBottomCoverDp = measured
                 }
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp).padding(bottom = 6.dp),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 6.dp).padding(bottom = 6.dp),
         ) {
             val shape = RoundedCornerShape(28.dp)
             Column(
@@ -536,8 +542,10 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         } else {
+                            val left = nav.progress?.remainingSeconds ?: nav.route.durationSeconds
+                            val arrival = arrivalParts(left)
                             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
-                                Text(Fmt.duration(nav.progress?.remainingSeconds ?: nav.route.durationSeconds),
+                                Text(if (quickControls) Fmt.shortDuration(left) else Fmt.duration(left),
                                     fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark),
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(Fmt.distance(nav.progress?.remainingMeters ?: nav.route.distanceMeters),
@@ -547,18 +555,27 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                             if (!tripStacked) {
                                 // Width-budgeted from the measured text width: the arrival column
                                 // must never squeeze the duration column out at compact widths.
+                                if (quickControls) Box(Modifier.width(1.dp).height(34.dp).background(Aurora.border(dark)))
                                 Column(Modifier.fillMaxHeight()
-                                    .widthIn(max = NavHudLayout.TripPanelLayout.arrivalMaxWidthDp(w.value).dp),
-                                    horizontalAlignment = Alignment.End,
+                                    .widthIn(max = NavHudLayout.TripPanelLayout.arrivalMaxWidthDp(sheetWidth.value).dp),
+                                    horizontalAlignment = Alignment.Start,
                                     verticalArrangement = Arrangement.Center) {
-                                    Text(NavText.pick("Příjezd", "Arrive"), fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).first +
-                                        arrivalParts(nav.progress?.remainingSeconds ?: nav.route.durationSeconds).second,
+                                    Text("ETA", fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                        color = Aurora.mint(dark), lineHeight = 14.sp)
+                                    Text(arrival.first + arrival.second,
                                         fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
-                        Box(Modifier.fillMaxHeight().width(NavHudLayout.TripPanelLayout.CHEVRON_BOX_DP.dp),
+                        if (quickControls && !nav.arrived) {
+                            NavigationCircle(voiceIcon(nav.voiceMode), nav.voiceMode.title) {
+                                nav.voiceMode = nav.voiceMode.next
+                            }
+                            NavigationCircle(Icons.Filled.MyLocation, "Back to my location") {
+                                expanded = false
+                                model.recenterNav()
+                            }
+                        } else Box(Modifier.fillMaxHeight().width(NavHudLayout.TripPanelLayout.CHEVRON_BOX_DP.dp),
                             contentAlignment = Alignment.Center) {
                             Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null,
                                 tint = primaryText, modifier = Modifier.size(26.dp))
@@ -610,7 +627,48 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                 model.endNavigation()
                             }
                             else -> {
-                                TripItinerarySummary(nav) { model.openItinerary() }
+                                HorizontalDivider(color = Aurora.border(dark))
+                                val actions = remember(nav, nav.route.mode, nav.voiceMode, previewing, quickControls,
+                                    AppSettings.driveLook, nav.route.id) {
+                                    buildList {
+                                        add(TripShortcut("Stops & itinerary", Icons.AutoMirrored.Filled.List, Color(0xFF037DAE)) { model.openItinerary() })
+                                        add(TripShortcut("Repeat instruction", Icons.Filled.Replay, Color(0xFF6254CD)) {
+                                            expanded = false
+                                            nav.repeatInstruction()
+                                        })
+                                        if (nav.route.mode == TravelMode.DRIVE || nav.route.mode == TravelMode.WALK) {
+                                            add(TripShortcut("Other routes", Icons.Filled.AltRoute, Color(0xFF007D79)) {
+                                                model.requestAlternativeRoutes()
+                                            })
+                                        }
+                                        add(TripShortcut("Map layers", Icons.Filled.Layers, Color(0xFF0866C7)) { model.showLayers = true })
+                                        add(TripShortcut("Route overview", Icons.Filled.ZoomOutMap, Color(0xFF375AD2)) {
+                                            expanded = false; model.overviewNav()
+                                        })
+                                        add(TripShortcut("Find on route", Icons.Filled.Search, Color(0xFF007D79)) { showAlong = true })
+                                        add(TripShortcut("All steps", Icons.Filled.FormatListNumbered, Color(0xFF4566C3)) {
+                                            expanded = false; showSteps = true
+                                        })
+                                        add(TripShortcut("Share ETA", Icons.Filled.Share, Color(0xFF8A41BB)) { ctx.share(etaText()) })
+                                        add(TripShortcut(if (previewing) "Follow route" else "Preview turn",
+                                            Icons.Filled.Visibility, Color(0xFF116C9E)) {
+                                            expanded = false
+                                            if (previewing) model.endManeuverPreview(true) else model.previewManeuver(1)
+                                        })
+                                        add(TripShortcut(if (AppSettings.driveLook == MapLook.TILTED) "Switch to 2D" else "Map angle",
+                                            Icons.Filled.ViewInAr, Color(0xFF017986)) { model.cycleDriveLook() })
+                                        if (!quickControls) {
+                                            add(TripShortcut(nav.voiceMode.title, voiceIcon(nav.voiceMode), Color(0xFFAC560F)) {
+                                                nav.voiceMode = nav.voiceMode.next
+                                            })
+                                            add(TripShortcut("My location", Icons.Filled.MyLocation, Color(0xFF315EDB)) {
+                                                expanded = false; model.recenterNav()
+                                            })
+                                        }
+                                    }
+                                }
+                                TripShortcutGrid(actions)
+                                if (nav.stops.isNotEmpty()) TripItinerarySummary(nav) { model.openItinerary() }
                                 if (AppSettings.traffic && nav.route.mode == TravelMode.DRIVE) {
                                     val intervals = remember(nav.route) { RouteTraffic.intervals(nav.route) }
                                     val progress = nav.progress?.alongMeters ?: 0.0
@@ -634,32 +692,6 @@ fun NavigationOverlay(model: AppModel, nav: Navigator) {
                                 // including a Valhalla bundle standing in for an Apple plan.
                                 Text(listOfNotNull(routeSourceLabel(nav.route), nav.route.trafficAttribution).joinToString(" · "),
                                     fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    TripAction(Icons.AutoMirrored.Filled.List, "Steps") { expanded = false; showSteps = true }
-                                    TripAction(Icons.Filled.ZoomOutMap, "Overview") { expanded = false; model.overviewNav() }
-                                    TripAction(Icons.Filled.Share, "Share ETA") { ctx.share(etaText()) }
-                                }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    TripAction(Icons.Filled.Search, "Find on route") { showAlong = true }
-                                    TripAction(Icons.Filled.NearMe, "Re-centre") { expanded = false; model.recenterNav() }
-                                    TripAction(if (previewing) Icons.Filled.Visibility else Icons.Filled.MoreHoriz,
-                                        if (previewing) "Follow" else "Preview") {
-                                        if (previewing) model.endManeuverPreview(true) else { expanded = false; model.previewManeuver(1) }
-                                    }
-                                }
-                                if (compactRail) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        TripAction(Icons.Filled.Layers, AppSettings.driveLook.title) { model.cycleDriveLook() }
-                                        TripAction(
-                                            when (nav.voiceMode) {
-                                                VoiceMode.ALL -> Icons.AutoMirrored.Filled.VolumeUp
-                                                VoiceMode.ALERTS -> Icons.Filled.Notifications
-                                                VoiceMode.OFF -> Icons.AutoMirrored.Filled.VolumeOff
-                                            },
-                                            if (nav.voiceMode == VoiceMode.OFF) "Voice on" else "Mute",
-                                        ) { nav.voiceMode = if (nav.voiceMode == VoiceMode.OFF) VoiceMode.ALL else VoiceMode.OFF }
-                                    }
-                                }
                                 Row(
                                     Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape)
                                         .background(Vela.closed.copy(alpha = if (dark) 0.22f else 0.12f))
@@ -1050,6 +1082,50 @@ fun TripSheet(title: String, button: String, close: () -> Unit, content: @Compos
     }
 }
 
+private fun voiceIcon(mode: VoiceMode) = when (mode) {
+    VoiceMode.ALL -> Icons.AutoMirrored.Filled.VolumeUp
+    VoiceMode.ALERTS -> Icons.Filled.Notifications
+    VoiceMode.OFF -> Icons.AutoMirrored.Filled.VolumeOff
+}
+
+@Composable
+private fun NavigationCircle(icon: ImageVector, label: String, onTap: () -> Unit) {
+    Box(Modifier.size(44.dp).clip(CircleShape).background(Aurora.cardElevated(LocalDark.current))
+        .border(1.dp, Aurora.border(LocalDark.current), CircleShape).tap(onTap),
+        contentAlignment = Alignment.Center) {
+        Icon(icon, label, tint = primaryText, modifier = Modifier.size(21.dp))
+    }
+}
+
+private data class TripShortcut(val label: String, val icon: ImageVector, val color: Color, val action: () -> Unit)
+
+@Composable
+private fun TripShortcutGrid(items: List<TripShortcut>) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = NavHudLayout.TripPanelLayout.actionColumns(maxWidth.value, LocalDensity.current.fontScale)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (pair in items.chunked(columns)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    for (item in pair) {
+                        Row(Modifier.weight(1f).fillMaxHeight().heightIn(min = 56.dp)
+                            .auroraCard(RoundedCornerShape(16.dp)).tap(item.action)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp))
+                                .background(Brush.verticalGradient(listOf(lerp(item.color, Color.White, 0.18f), item.color))),
+                                contentAlignment = Alignment.Center) {
+                                Icon(item.icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Text(item.label, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold,
+                                color = primaryText, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun RowScope.TripAction(icon: ImageVector, title: String, onClick: () -> Unit) {
     val dark = LocalDark.current
@@ -1302,7 +1378,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
     ) {
         val cardShape = RoundedCornerShape(24.dp)
         Column(Modifier.fillMaxWidth().shadow(10.dp, cardShape).clip(cardShape)
-            .background(Brush.horizontalGradient(listOf(Color(0xFF00699E), Color(0xFF0753C9), Color(0xFF4731BC))))
+            .background(Aurora.guidanceGradient)
             .border(if (dark) 2.dp else 1.dp, if (dark) Aurora.cyanEdge else Color.White.copy(alpha = 0.55f), cardShape)) {
             if (previewIndex != null && m != null) {
                 val (position, total) = remember(nav.route.maneuvers, previewIndex) {

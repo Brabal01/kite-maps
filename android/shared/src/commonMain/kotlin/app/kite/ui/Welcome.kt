@@ -1,6 +1,5 @@
 package app.kite.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -21,9 +20,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import org.jetbrains.compose.resources.painterResource
-import app.kite.resources.Res
-import app.kite.resources.kite_logo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,25 +33,21 @@ private fun IntroPage(button: String, onButton: () -> Unit, content: @Composable
     // the screen on a Pixel, which hid the button. Back does nothing here; the choice comes first.
     androidx.compose.ui.backhandler.BackHandler {}
     val dark = LocalDark.current
-    Column(Modifier.fillMaxSize().background(Aurora.canvas(dark)).pointerInput(Unit) { }.systemBarsPadding()) {
-        AuroraTopVeil(height = 128.dp)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            content()
+    Box(Modifier.fillMaxSize().background(Aurora.canvas(dark)).pointerInput(Unit) { }) {
+        AuroraTopVeil(height = 192.dp)
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)) { content() }
+            AuroraPrimaryButton(title = button, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp).fillMaxWidth(),
+                height = 54.dp, onClick = onButton)
         }
-        AuroraPrimaryButton(
-            title = button,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp).fillMaxWidth(),
-            height = 54.dp,
-            onClick = onButton,
-        )
     }
 }
 
 @Composable
 private fun IntroOption(title: String, detail: String, icon: ImageVector, picked: Boolean, tap: () -> Unit) {
     val dark = LocalDark.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-        .border(if (picked) 2.dp else 1.dp, if (picked) Vela.accent(dark) else secondaryText.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+    Row(Modifier.fillMaxWidth().auroraCard(RoundedCornerShape(20.dp), selected = picked)
         .tap(tap).padding(16.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Icon(icon, null, tint = if (picked) Vela.accent(dark) else secondaryText, modifier = Modifier.size(26.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -77,13 +69,11 @@ fun WelcomeScreen() {
         if (openOnly) s.wazeAsked = true
         s.welcomed = true
     }) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Image(painterResource(Res.drawable.kite_logo), null, Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)))
-            NovaBrandHeader()
-        }
+        KiteBrandHeader()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Welcome to Nova Maps Aurora", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = primaryText)
-            Text("Powered by Kite Maps: search, native Apple Maps or MapLibre, and turn-by-turn navigation with no account and no tracking.", fontSize = 18.sp, color = secondaryText)
+            Text("Choose your map data", fontSize = 30.sp, lineHeight = 35.sp, fontWeight = FontWeight.Bold, color = primaryText)
+            Text("Pick a source for search, places and directions. You can change it later in Settings.",
+                fontSize = 17.sp, color = secondaryText)
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             IntroOption("Best results", "Search, place details, live traffic and routes from Google, asked anonymously. The map itself is open data.",
@@ -91,7 +81,7 @@ fun WelcomeScreen() {
             IntroOption("Open data only", "Nothing is sent to Google. Search from OpenStreetMap and routes from open servers.",
                 Icons.Filled.Security, openOnly) { openOnly = true }
         }
-        Text("You can change this any time in Settings. Next, Kite asks to use your location, so it can show where you are and guide you.",
+        Text("Next, Kite asks to use your location, so it can show where you are and guide you.",
             fontSize = KType.footnote, color = secondaryText)
     }
 }

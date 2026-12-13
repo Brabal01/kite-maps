@@ -82,6 +82,11 @@ object AppSettings {
     var voiceAlertsOnly by bool("voiceAlertsOnly")
     var traffic by bool("traffic", true)
     var satellite by bool("satellite")
+    // Existing imagery users keep their labels on upgrade.
+    var satelliteLabels by bool("satelliteLabels", true)
+    var appleTerrain by bool("appleTerrain", true)
+    var applePointsOfInterest by bool("applePointsOfInterest", true)
+    var mutedBasemap by bool("mutedBasemap")
     /** Hill shading, and transit lines in their provider colors. */
     var terrain by bool("terrain")
     var transitLines by bool("transitLines")

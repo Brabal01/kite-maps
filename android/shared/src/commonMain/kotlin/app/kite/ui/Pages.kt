@@ -5,6 +5,9 @@ package app.kite.ui
 import kotlinx.coroutines.IO
 
 import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -57,6 +60,11 @@ private fun hex(v: Long) = Color(0xFF000000 or v)
 fun SavedPage(model: AppModel) {
     val dark = LocalDark.current
     val s = AppSettings
+    var filterSaved by rememberSaveable { mutableStateOf("") }
+    val needle = foldAccents(filterSaved.trim().lowercase())
+    val savedPlaces = remember(s.saved, needle) {
+        s.saved.filter { p -> needle.isEmpty() || foldAccents(listOfNotNull(p.name, p.address, p.category).joinToString(" ").lowercase()).contains(needle) }
+    }
     var renaming by remember { mutableStateOf<Place?>(null) }
     // The cursor starts at the end of the name, ready to type (Android put it at the start).
     var newName by remember { mutableStateOf(TextFieldValue("")) }
@@ -71,9 +79,9 @@ fun SavedPage(model: AppModel) {
         AuroraTopVeil(height = 156.dp)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            NovaBrandHeader(compact = true)
+            KiteBrandHeader(compact = true)
             Text("Saved places", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, modifier = Modifier.padding(horizontal = 2.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MineTile(model, Icons.Filled.Home, Vela.routeBlue, "Home", s.home, PickKind.HOME, ::go, ::distance) {
                     val was = s.home ?: return@MineTile
                     model.setHome(null); undo = "Home removed" to { model.setHome(was); model.notice = null }
@@ -88,7 +96,17 @@ fun SavedPage(model: AppModel) {
                     SavedRow(car, Icons.Filled.LocalParking, Vela.routeBlue, distance(car), null, ::show, ::go)
                 }
             }
-            if (s.saved.isEmpty()) {
+            if (s.saved.isNotEmpty() || filterSaved.isNotEmpty()) {
+                OutlinedTextField(filterSaved, { filterSaved = it }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+                    placeholder = { Text("Search saved places") }, leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    trailingIcon = { if (filterSaved.isNotEmpty()) IconButton(onClick = { filterSaved = "" }) {
+                        Icon(Icons.Filled.Close, "Clear search")
+                    } })
+            }
+            if (needle.isNotEmpty() && savedPlaces.isEmpty()) {
+                Text("No matching places", color = secondaryText)
+            } else if (s.saved.isEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Outlined.BookmarkBorder, null, tint = Vela.muted(dark), modifier = Modifier.size(44.dp))
                     Text("No saved places yet", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = primaryText)
@@ -96,20 +114,21 @@ fun SavedPage(model: AppModel) {
                 }
             } else {
                 Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Vela.surface(dark))) {
-                    s.saved.forEachIndexed { i, p ->
+                    savedPlaces.forEachIndexed { i, p ->
                         if (i > 0) HorizontalDivider(Modifier.padding(start = 78.dp))
-                        SavedRow(p, Icons.Filled.Bookmark, hex(0xF59E0B), distance(p), { action ->
+                        SavedRow(p, if (p.isTransitStopSheet) Icons.Filled.Tram else Icons.Filled.Bookmark, if (p.isTransitStopSheet) Aurora.accent(dark) else hex(0xF59E0B), distance(p), { action ->
                             if (action == 0) { newName = TextFieldValue(p.name, TextRange(p.name.length)); renaming = p } else {
+                                val originalIndex = s.saved.indexOfFirst { it.id == p.id }.coerceAtLeast(0)
                                 s.saved = s.saved.filter { it.id != p.id }
                                 // Back where it was in the list.
-                                undo = "Removed" to { if (s.saved.none { it.id == p.id }) s.saved = s.saved.toMutableList().apply { add(minOf(i, size), p) } }
+                                undo = "Removed" to { if (s.saved.none { it.id == p.id }) s.saved = s.saved.toMutableList().apply { add(minOf(originalIndex, size), p) } }
                             }
                         }, ::show, ::go)
                     }
                 }
                 Text("Hold a place to rename or remove it.", fontSize = KType.subheadline, color = Vela.muted(dark), modifier = Modifier.padding(horizontal = 4.dp))
             }
-            if (s.recentPlaces.isNotEmpty()) {
+            if (needle.isEmpty() && s.recentPlaces.isNotEmpty()) {
                 Text("Recent places", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
                     modifier = Modifier.padding(horizontal = 2.dp))
                 Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Vela.surface(dark))) {
@@ -153,17 +172,24 @@ private fun RowScope.MineTile(model: AppModel, icon: ImageVector, color: Color, 
     val dark = LocalDark.current
     var menu by remember { mutableStateOf(false) }
     Box(Modifier.weight(1f)) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 118.dp).clip(RoundedCornerShape(24.dp)).background(Vela.surface(dark))
+        Column(Modifier.fillMaxWidth().fillMaxHeight().heightIn(min = 118.dp).auroraCard(RoundedCornerShape(22.dp))
             .combinedClickable(onClick = { if (place != null) go(place) else model.picking = kind }, onLongClick = { if (place != null) menu = true })
             .padding(16.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Box(Modifier.size(48.dp).clip(CircleShape).background(if (place == null) Color.Gray else color), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = Color.White, modifier = Modifier.size(24.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = if (dark) androidx.compose.ui.graphics.lerp(color, Color.White, 0.40f) else color,
+                        modifier = Modifier.size(21.dp))
+                }
+                Icon(if (place == null) Icons.Filled.Add else Icons.Filled.NearMe,
+                    if (place == null) "Set $title" else "Directions to $title",
+                    tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
             }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(title, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
-                Text(place?.let(distance) ?: (if (place == null) "Set" else ""), fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Vela.muted(dark))
-            }
+            Spacer(Modifier.height(9.dp))
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = primaryText)
+            Text(place?.let(distance) ?: place?.name ?: "Set address", fontSize = 14.sp,
+                color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem(text = { Text("Change ${title.lowercase()}") }, leadingIcon = { Icon(Icons.Filled.Edit, null) },
@@ -179,9 +205,9 @@ private fun RowScope.MineTile(model: AppModel, icon: ImageVector, color: Color, 
 @Composable
 private fun SavedRow(p: Place, icon: ImageVector, color: Color, distance: String?, edit: ((Int) -> Unit)?, show: (Place) -> Unit, go: (Place) -> Unit) {
     val dark = LocalDark.current
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(p.id) { mutableStateOf(false) }
     Box {
-        Row(Modifier.fillMaxWidth().heightIn(min = 88.dp).padding(start = 14.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(start = 14.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.weight(1f).combinedClickable(onClick = { show(p) }, onLongClick = { if (edit != null) menu = true }),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -193,8 +219,8 @@ private fun SavedRow(p: Place, icon: ImageVector, color: Color, distance: String
                     (distance ?: p.address ?: p.category)?.let { Text(it, fontSize = 16.sp, color = Vela.muted(dark), maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
-            Box(Modifier.size(60.dp).clip(CircleShape).background(Vela.accent(dark)).tap { go(p) }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Navigation, "Go to ${p.name}", tint = Vela.onAccent(dark), modifier = Modifier.size(28.dp))
+            Box(Modifier.size(46.dp).clip(CircleShape).background(Vela.tonal(dark)).tap { go(p) }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.NearMe, "Directions to ${p.name}", tint = Aurora.accent(dark), modifier = Modifier.size(23.dp))
             }
         }
         if (edit != null) DropdownMenu(menu, { menu = false }) {
@@ -225,7 +251,7 @@ fun SettingsPage(model: AppModel) {
     Box(Modifier.fillMaxSize().background(Aurora.canvas(dark))) {
         AuroraTopVeil(height = 156.dp)
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            NovaBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            KiteBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             if (screen == SettingsSection.MENU) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 8.dp),
@@ -319,14 +345,13 @@ private fun settingsSummaryInput(lang: AppLanguage): SettingsSummaryInput {
 /** Aurora grouped settings card with a compact header and readable footer. */
 @Composable
 fun SettingsGroup(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    val dark = LocalDark.current
     Column(Modifier.padding(top = AuroraSettings.groupGap)) {
         if (header != null) Text(
-            header.uppercase(),
-            fontSize = KType.caption2,
+            header,
+            fontSize = KType.headline,
             fontWeight = FontWeight.Bold,
-            color = if (dark) Aurora.mintDark else Aurora.lightAccent,
-            modifier = Modifier.padding(start = 4.dp, bottom = 7.dp),
+            color = secondaryText,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
         )
         Column(Modifier.fillMaxWidth().auroraCard(AuroraSettings.groupShape)) { content() }
         if (footer != null) Text(
@@ -354,30 +379,13 @@ fun ToggleRow(
     detail: String? = null,
     set: (Boolean) -> Unit,
 ) {
-    val dark = LocalDark.current
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = SettingsLayout.MIN_TOUCH_TARGET_DP.dp)
-            .tap { if (enabled) set(!on) }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (role != null) {
-            FeatureIconBox(role); Spacer(Modifier.width(12.dp))
-        }
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+        .toggleable(value = on, enabled = enabled, role = Role.Switch, onValueChange = set)
+        .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (role != null) FeatureIconBox(role)
         RowTitle(title, detail, Modifier.weight(1f))
-        Switch(
-            checked = on,
-            onCheckedChange = { if (enabled) set(it) },
-            enabled = enabled,
-            modifier = Modifier.semantics { contentDescription = title },
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = if (dark) Aurora.mintBright else Aurora.lightAccent,
-                checkedThumbColor = Color.White,
-                uncheckedTrackColor = if (dark) Color(0xFF283E61) else Color(0xFFD9DFF0),
-                uncheckedThumbColor = Color.White,
-                uncheckedBorderColor = Color.Transparent,
-            ),
-        )
+        KiteSwitch(on, enabled)
     }
 }
 
@@ -459,11 +467,11 @@ fun SettingsActionRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (role != null) FeatureIconBox(role)
-        RowTitle(title, detail, Modifier.weight(1f))
-        if (!value.isNullOrBlank()) Text(
-            value, fontSize = KType.subheadline, color = secondaryText,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp),
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            RowTitle(title, detail)
+            if (!value.isNullOrBlank()) Text(value, fontSize = KType.caption, color = Aurora.accent(LocalDark.current),
+                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         if (showChevron) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText)
     }
 }
@@ -491,9 +499,25 @@ private fun RowDivider() = HorizontalDivider(Modifier.padding(start = 62.dp))
 @Composable
 private fun SettingsMenu(summary: SettingsSummaryInput, open: (SettingsSection) -> Unit) {
     val lang = SettingsText.language
+    var query by rememberSaveable { mutableStateOf("") }
+    OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+        shape = RoundedCornerShape(20.dp), leadingIcon = { Icon(Icons.Filled.Search, null) },
+        placeholder = { Text(SettingsText.pick("Hledat v nastavení", "Search settings", lang)) },
+        trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+            Icon(Icons.Filled.Close, "Clear search")
+        } })
+    val needle = foldAccents(query.trim().lowercase())
+    var matched = false
     SettingsMenuModel.groups.forEach { group ->
+        val sections = group.items.filter { section ->
+            val text = listOfNotNull(group.title.text(lang), section.title.text(lang), SettingsCopy.detail(section, lang),
+                SettingsSummaries.menuValue(section, summary, lang)).joinToString(" ")
+            needle.isBlank() || foldAccents(text.lowercase()).contains(needle)
+        }
+        if (sections.isEmpty()) return@forEach
+        matched = true
         SettingsGroup(group.title.text(lang)) {
-            group.items.forEachIndexed { index, section ->
+            sections.forEachIndexed { index, section ->
                 SettingsActionRow(
                     title = section.title.text(lang),
                     role = section.role,
@@ -501,10 +525,12 @@ private fun SettingsMenu(summary: SettingsSummaryInput, open: (SettingsSection) 
                     value = SettingsSummaries.menuValue(section, summary, lang),
                     onClick = { open(section) },
                 )
-                if (index != group.items.lastIndex) RowDivider()
+                if (index != sections.lastIndex) RowDivider()
             }
         }
     }
+    if (!matched) Text(SettingsText.pick("Žádné odpovídající nastavení", "No matching settings", lang),
+        modifier = Modifier.padding(12.dp), color = secondaryText)
 }
 
 @Composable
@@ -1300,59 +1326,62 @@ fun LayersSheet(
             "Transit lines are unavailable (offline or provider error); the last loaded lines stay on screen.", lang,
         )
     }
-    ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark), dragHandle = { AuroraSheetGrabber() }) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Map layers", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
-                    Text("Basemap, map display and live data", fontSize = KType.caption, color = secondaryText)
-                }
-                CircleIconButton(Icons.Filled.Close, onClick = close)
-            }
+    val apple = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE
+    val pureImagery = apple && s.satellite && !s.satelliteLabels
+    ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark),
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        dragHandle = { Box(Modifier.padding(vertical = 10.dp)) { AuroraSheetGrabber() } }) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Map layers", fontSize = 23.sp, fontWeight = FontWeight.Bold,
+                color = primaryText, modifier = Modifier.weight(1f))
+            SheetDoneButton("Close", close)
+        }
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+            .navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (appleMapsAvailable) {
-                Text("Map renderer", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
                 Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { model.selectMapEngine(it) }
             }
-            Text("Basemap", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
-            val base = BasemapChoice.of(s.satellite)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.weight(1f)) {
-                    LayerTile(BasemapChoice.DEFAULT.label, base == BasemapChoice.DEFAULT, LayerFeatureRoles.basemap) {
-                        s.satellite = BasemapChoice.DEFAULT.satellite
-                    }
+            LayerHeading("Map style")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LayerPreview("Standard", !s.satellite, imagery = false, roads = true) { s.satellite = false }
+                LayerPreview("Satellite", s.satellite && (!apple || !s.satelliteLabels), imagery = true, roads = false) {
+                    if (apple) s.satelliteLabels = false
+                    s.satellite = true
                 }
-                Box(Modifier.weight(1f)) {
-                    LayerTile(BasemapChoice.SATELLITE.label, base == BasemapChoice.SATELLITE, LayerFeatureRoles.satellite) {
-                        s.satellite = BasemapChoice.SATELLITE.satellite
-                    }
+                if (apple) LayerPreview("Hybrid", s.satellite && s.satelliteLabels, imagery = true, roads = true) {
+                    s.satelliteLabels = true
+                    s.satellite = true
                 }
             }
-            Text("Display", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.weight(1f)) {
-                    LayerTile("3D view", model.browseLook == MapLook.TILTED, LayerFeatureRoles.threeD) {
-                        model.setBrowseLook(if (model.browseLook == MapLook.TILTED) MapLook.FLAT else MapLook.TILTED)
-                    }
-                }
-                Box(Modifier.weight(1f)) {
-                    LayerTile("Terrain", s.terrain, LayerFeatureRoles.terrain) {
-                        s.terrain = !s.terrain
-                    }
-                }
+            LayerHeading("Display")
+            val driving = model.nav != null
+            val tilted = (if (driving) s.driveLook else model.browseLook) == MapLook.TILTED
+            DataLayerRow("3D view", "", LayerFeatureRoles.threeD, tilted) {
+                val look = if (it) MapLook.TILTED else MapLook.FLAT
+                if (driving) { s.driveLook = look; model.glide.look = look } else model.setBrowseLook(look)
             }
-            Text("Data layers", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = secondaryText)
+            if (apple || !s.satellite) DataLayerRow("Terrain", if (apple && driving) "Flat during navigation" else "",
+                LayerFeatureRoles.terrain, if (apple) s.appleTerrain else s.terrain) {
+                if (apple) s.appleTerrain = it else s.terrain = it
+            }
+            if (apple && !pureImagery && !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable)) {
+                DataLayerRow("Points of interest", "", FeatureRole.TRANSIT_STOPS, s.applePointsOfInterest) { s.applePointsOfInterest = it }
+            }
+            if (apple && !s.satellite) {
+                DataLayerRow("Muted map", "", FeatureRole.THEME, s.mutedBasemap) { s.mutedBasemap = it }
+            }
+            LayerHeading("Live data")
             DataLayerRow("Traffic", when {
                 !s.traffic -> "Off"
+                pureImagery -> "Route traffic only"
                 s.noGoogle -> "Open data only"
                 else -> "On"
             }, LayerFeatureRoles.traffic, s.traffic) { s.traffic = it }
             if (s.traffic) {
                 Text(
                     "Amber means slow traffic, red means heavy traffic and dark red means a standstill. " +
-                        if (appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE) {
+                        if (apple && !pureImagery) {
                             "Apple Maps also shows traffic on surrounding roads. "
                         } else "",
                     fontSize = KType.caption2, color = secondaryText,
@@ -1401,7 +1430,7 @@ fun LayersSheet(
                 }
             }
 
-            // One MHD row, expandable to the three independent provider layers.
+            LayerHeading("Transit")
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Vela.chip(dark))
                     .tap {
@@ -1435,7 +1464,7 @@ fun LayersSheet(
             }
             if (transitExpanded) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TransitToggleCard(SettingsText.pick("Linky", "Lines", lang), lineStatus,
+                    DataLayerRow(SettingsText.pick("Linky", "Lines", lang), lineStatus,
                         LayerFeatureRoles.lines, s.transitLines) {
                         s.transitLines = it
                         if (it) model.transitFilterOpen = true
@@ -1443,7 +1472,7 @@ fun LayersSheet(
                     if (s.transitLines) {
                         TransitModeChipRow(selectedModes) { s.transitFilterModes = it }
                     }
-                    TransitToggleCard(SettingsText.pick("Vozidla živě", "Live vehicles", lang), liveStatus,
+                    DataLayerRow(SettingsText.pick("Vozidla živě", "Live vehicles", lang), liveStatus,
                         LayerFeatureRoles.liveVehicles, s.transitVehicles) {
                         s.transitVehicles = it
                         if (it) model.transitFilterOpen = true
@@ -1457,7 +1486,7 @@ fun LayersSheet(
                         }
                         TransitModeChipRow(vehicleModes) { s.transitVehicleModes = it }
                     }
-                    TransitToggleCard(SettingsText.pick("Zastávky", "Stops", lang), when {
+                    DataLayerRow(SettingsText.pick("Zastávky", "Stops", lang), when {
                         !s.transitStops && s.transitLines && selectedModes.isNotEmpty() ->
                             SettingsText.pick("Jen na vybraných linkách", "Selected lines only", lang)
                         !s.transitStops -> SettingsText.pick("Vypnuto", "Off", lang)
@@ -1540,74 +1569,68 @@ private fun DataLayerRow(
     onToggle: (Boolean) -> Unit,
 ) {
     val dark = LocalDark.current
-    Row(
-        Modifier.fillMaxWidth().clip(AuroraSettings.rowShape).background(Vela.chip(dark))
-            .tap { onToggle(!checked) }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        FeatureIconBox(role)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
-            Text(status, fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Switch(checked = checked, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = title })
-    }
-}
-
-@Composable
-private fun TransitToggleCard(
-    title: String,
-    status: String,
-    role: FeatureRole,
-    checked: Boolean,
-    modifier: Modifier = Modifier,
-    onToggle: (Boolean) -> Unit,
-) {
-    val dark = LocalDark.current
-    val tint = featureColor(role)
-    val shape = RoundedCornerShape(18.dp)
-    Row(modifier.fillMaxWidth().heightIn(min = 68.dp).clip(shape)
-        .background(if (checked) tint.copy(alpha = if (dark) 0.18f else 0.09f) else Vela.chip(dark))
-        .border(1.dp, if (checked) tint.copy(alpha = 0.72f) else Aurora.border(dark), shape)
+    val mint = Aurora.mint(dark)
+    val shape = RoundedCornerShape(16.dp)
+    val tint = if (checked) mint else if (dark) Aurora.cyanEdge else Aurora.lightAccent
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(shape).background(Aurora.card(dark))
+        .border(1.dp, if (checked) mint.copy(alpha = 0.62f) else Aurora.border(dark), shape)
         .toggleable(value = checked, role = Role.Switch, onValueChange = onToggle)
         .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        FeatureIconBox(role, size = 38)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
-            Text(status, fontSize = KType.caption, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (checked) tint else tint.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
+            Icon(featureIconVector(role), null, modifier = Modifier.size(21.dp),
+                tint = if (!checked) tint else if (dark) Aurora.mintOnFill else Color.White)
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
+            if (status.isNotBlank() && status != "On" && status != "Off") {
+                Text(status, fontSize = 13.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        KiteSwitch(checked)
     }
 }
 
 @Composable
-private fun LayerTile(title: String, on: Boolean, role: FeatureRole, onClick: () -> Unit) {
+private fun LayerHeading(title: String) {
+    Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = secondaryText,
+        modifier = Modifier.padding(top = 8.dp))
+}
+
+@Composable
+private fun RowScope.LayerPreview(title: String, on: Boolean, imagery: Boolean, roads: Boolean, select: () -> Unit) {
     val dark = LocalDark.current
-    // The whole cell wide, so a two-word name has room and every tile lines up with the ones above.
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).tap(onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            Modifier.size(74.dp, 64.dp).clip(RoundedCornerShape(14.dp)).background(Vela.chip(dark))
-                .border(3.dp, if (on) featureColor(role) else Color.Transparent, RoundedCornerShape(14.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                featureIconVector(role), null, tint = featureColor(role),
-                modifier = Modifier.size(30.dp),
-            )
+    val mint = Aurora.mint(dark)
+    val shape = RoundedCornerShape(16.dp)
+    Column(Modifier.weight(1f).clip(shape).tap(select).semantics { selected = on },
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.fillMaxWidth().height(70.dp).clip(shape).border(if (on) 3.dp else 1.dp,
+            if (on) mint else Aurora.border(dark), shape)) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                fun p(x: Float, y: Float) = Offset(w * x, h * y)
+                drawRect(if (imagery) Color(0xFF264D46) else Color(0xFFD8E4E6))
+                drawCircle(if (imagery) Color(0xFF36734F) else Color(0xFF99D6A9), h * 0.6f, p(0.20f, 0.88f))
+                drawCircle(if (imagery) Color(0xFF183D3A) else Color(0xFFAFDCAF), h * 0.55f, p(0.82f, 0.08f))
+                val water = Path().apply {
+                    moveTo(0f, h * 0.18f)
+                    cubicTo(w * 0.42f, h * 0.08f, w * 0.53f, h * 1.10f, w, h * 0.77f)
+                }
+                drawPath(water, if (imagery) Color(0xFF1E3856) else Color(0xFF64BDE5),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(10.dp.toPx()))
+                if (roads) {
+                    drawLine(Color.White, p(-0.02f, 0.77f), p(1.02f, 0.28f), 5.dp.toPx())
+                    drawLine(Color.White, p(0.27f, -0.02f), p(0.60f, 1.02f), 7.dp.toPx())
+                    drawLine(Color(0xFFFFBD46), p(0.27f, -0.02f), p(0.60f, 1.02f), 4.dp.toPx())
+                }
+            }
+            if (on) Icon(Icons.Filled.CheckCircle, null, tint = mint,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(20.dp).background(Color.White, CircleShape))
         }
-        Text(
-            title, fontSize = KType.caption,
-            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (on) featureColor(role) else primaryText,
-            textAlign = TextAlign.Center, maxLines = 2,
-        )
+        Text(title, fontSize = 13.sp, color = if (on) mint else primaryText, fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center)
     }
 }
 

@@ -229,6 +229,9 @@ private fun normalizeOverlayPolylines(items: List<MapPolylineItem>): List<MapPol
 data class MapRenderSnapshot(
     val dark: Boolean,
     val satellite: Boolean,
+    val satelliteLabels: Boolean,
+    val realisticTerrain: Boolean,
+    val mutedBasemap: Boolean,
     val showTraffic: Boolean,
     val hasUserLocation: Boolean,
     val userLat: Double,
@@ -241,7 +244,7 @@ data class MapRenderSnapshot(
     val hasUserCone: Boolean,
     val userConeHeading: Double,
     val userConeOpacity: Double,
-    /** Apple's own passive POIs. False only when an authorised Google map layer is really active. */
+    /** Passive Apple POIs, independent of explicitly selected results and transit layers. */
     val showApplePoi: Boolean,
     /**
      * Reserved for a future authoritative native-stop replacement. The public MapKit API cannot
@@ -978,7 +981,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 "kinds=$kinds source=osm ${RouteSignalPrefetch.diagnostics()}")
         }
     }
-    val showApplePoi = !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable)
+    val showApplePoi = s.applePointsOfInterest && !(s.satellite && !s.satelliteLabels) && !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable)
     // MapKit cannot hide one native POI: the category filter applies to the whole viewport.
     // The public API cannot prove that Aurora's own (cap/filter-limited) pins cover every native
     // stop, so the native category is always preserved and an overlapping stop may be drawn
@@ -988,6 +991,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     return MapRenderSnapshot(
         dark = dark,
         satellite = s.satellite,
+        satelliteLabels = s.satelliteLabels,
+        realisticTerrain = s.appleTerrain && !navigating,
+        mutedBasemap = s.mutedBasemap && !s.satellite,
         // Keep the basemap configuration stable across changes in traffic coverage.
         showTraffic = RouteTraffic.useNativeAppleTraffic(s.traffic, navigating, routeTrafficIntervals),
         hasUserLocation = showUser,

@@ -16,6 +16,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
@@ -89,16 +91,20 @@ fun FeatureIconBox(
 ) {
     val dark = LocalDark.current
     val tint = featureColor(role)
+    val ink = lerp(tint, if (dark) Color.White else Color.Black, if (dark) 0.38f else 0.24f)
     val shape = RoundedCornerShape((size * 0.3f).dp)
     Box(
         modifier.size(size.dp).clip(shape)
-            .background(tint.copy(alpha = if (dark) 0.22f else 0.11f))
+            .background(Brush.verticalGradient(listOf(
+                tint.copy(alpha = if (dark) 0.34f else 0.18f),
+                tint.copy(alpha = if (dark) 0.16f else 0.08f),
+            )))
             .border(1.dp, tint.copy(alpha = if (dark) 0.42f else 0.22f), shape)
             .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            featureIconVector(role), null, tint = tint,
+            featureIconVector(role), null, tint = ink,
             modifier = Modifier.size((size * 0.56f).dp),
         )
     }

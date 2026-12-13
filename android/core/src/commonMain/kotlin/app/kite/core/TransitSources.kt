@@ -826,3 +826,13 @@ object TransitVehicleSelection {
         return vehicles.firstOrNull { matches(it) && it.isLive } ?: vehicles.firstOrNull(::matches)
     }
 }
+
+/** A displayed line number is unique only within a vehicle type at the current stop. */
+data class DepartureLine(val vehicle: TransitLeg.Vehicle, val line: String)
+
+class StopDepartures(departures: List<Transitous.Departure>, requested: DepartureLine?) {
+    private fun key(d: Transitous.Departure) = DepartureLine(d.vehicle, d.line)
+    val lines = departures.map(::key).distinct()
+    val selected = requested?.takeIf { it in lines }
+    val rows = if (selected == null) departures else departures.filter { key(it) == selected }
+}

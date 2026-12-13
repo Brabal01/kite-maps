@@ -477,6 +477,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.measureFirst
             s.traffic
             s.satellite
+            s.satelliteLabels
+            s.appleTerrain
+            s.applePointsOfInterest
+            s.mutedBasemap
             s.mapPlaces
             s.wazeOnMap
             s.speedCameras

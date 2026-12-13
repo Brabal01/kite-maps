@@ -44,6 +44,17 @@ object NavHudLayout {
 
         fun stacked(fontScale: Float): Boolean = fontScale > STACK_AT_FONT_SCALE
 
+        /** The sheet width excludes outer margins and the device's horizontal safe area. */
+        fun quickControls(widthDp: Float, fontScale: Float): Boolean {
+            val buttons = 2 * MIN_TOUCH_TARGET_DP
+            val fixed = 2 * ROW_HORIZONTAL_PADDING_DP + ICON_BOX_DP + 5 * ROW_ITEM_GAP_DP + 1 + buttons
+            // Leave room for "1 h 25 min" and a 12-hour arrival time including AM/PM.
+            return fontScale <= 1.15f && widthDp >= fixed + 172f * scale(fontScale)
+        }
+
+        fun actionColumns(availableDp: Float, fontScale: Float): Int =
+            if (availableDp >= 9f + 2 * (61f + 90f * scale(fontScale)) && fontScale <= 1.3f) 2 else 1
+
         private fun scale(fontScale: Float): Float = fontScale.coerceIn(1f, 3.2f)
 
         /** The icon/time/chevron row; the arrival column shares this row unless stacked. */

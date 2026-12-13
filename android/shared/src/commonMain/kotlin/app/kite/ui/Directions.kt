@@ -82,8 +82,10 @@ fun DirectionsOverlay(model: AppModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val d = model.directions
         val full = maxHeight
+        val safeSides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+        val maxHeader = ((full - statusTop) * 0.36f).coerceIn(102.dp, 280.dp)
         AuroraTopVeil(height = statusTop + 128.dp)
-        Box(Modifier.align(Alignment.BottomCenter).onSizeChanged {
+        Box(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(safeSides).onSizeChanged {
             model.directionsBottomInsetDp = with(density) { it.height.toDp().value }
         }) {
             BottomSheet(model.detent, { model.detent = it }, full, tripPeek(d),
@@ -92,7 +94,7 @@ fun DirectionsOverlay(model: AppModel) {
                 fixedAction = if (d != null && !d.transit && d.route != null) {
                     { if (d.previewOnly) PreviewLine(model, d) else GoButton(model) }
                 } else null,
-                topClearance = statusTop + 6.dp + cardHeight + 16.dp,
+                topClearance = statusTop + 8.dp + cardHeight + 16.dp,
                 minimumAction = {
                     val dir = model.directions
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -113,13 +115,14 @@ fun DirectionsOverlay(model: AppModel) {
         if (d != null) {
             Column(
                 Modifier
-                    .statusBarsPadding()
+                    .statusBarsPadding().windowInsetsPadding(safeSides)
                     .padding(top = 8.dp)
+                    .heightIn(max = maxHeader)
                     .onSizeChanged {
                         val measured = with(density) { it.height.toDp() }
                         cardHeight = measured
                         model.directionsTopInsetDp = statusTop.value + 8f + measured.value + 16f
-                    },
+                    }.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val pickedTrip = d.pickedTrip
@@ -129,13 +132,14 @@ fun DirectionsOverlay(model: AppModel) {
                     EndpointsCard(model, d)
                 }
             }
-            Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 12.dp).padding(horizontal = 16.dp).fillMaxWidth(),
+            Box(Modifier.statusBarsPadding().windowInsetsPadding(safeSides).padding(top = 8.dp + cardHeight + 12.dp).padding(horizontal = 16.dp).fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter) {
                 AvoidRoadCard(model, d)
             }
             // The avoid card owns this corner while it is up: no Locate button on top of it.
-            if (model.avoidAsk == null && !model.avoidBusy && (d.avoidNames.isEmpty() || d.mode != TravelMode.DRIVE || d.transit)) {
-                Box(Modifier.statusBarsPadding().padding(top = 6.dp + cardHeight + 12.dp).padding(end = 16.dp)
+            val free = full - statusTop - cardHeight - model.directionsBottomInsetDp.dp
+            if (free >= 76.dp && model.avoidAsk == null && !model.avoidBusy && (d.avoidNames.isEmpty() || d.mode != TravelMode.DRIVE || d.transit)) {
+                Box(Modifier.statusBarsPadding().windowInsetsPadding(safeSides).padding(top = 8.dp + cardHeight + 12.dp).padding(end = 16.dp)
                     .align(Alignment.TopEnd)) {
                     LocateButton(model)
                 }
@@ -234,8 +238,8 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
             if (state.reversed) DestinationRow(model, state, "From ${state.destination.name}") else OriginRow(model, state)
             state.stops.forEachIndexed { i, stop ->
                 HorizontalDivider(Modifier.padding(start = 30.dp))
-                Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(18.dp).clip(CircleShape).background(secondaryText), contentAlignment = Alignment.Center) {
+                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(21.dp).clip(CircleShape).background(Aurora.ctaMid), contentAlignment = Alignment.Center) {
                         Text("${i + 1}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                     Text(stop.name, fontSize = KType.body, fontWeight = FontWeight.Medium, color = primaryText, maxLines = 1,
@@ -278,8 +282,8 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
         else -> NavText.pick("Moje poloha", "Your location")
     }
     val toValue = if (state.reversed) NavText.pick("Moje poloha", "Your location") else state.destination.name
-    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(min = 72.dp).glass(RoundedCornerShape(30.dp)).padding(vertical = 6.dp)
-        .padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+    Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(min = 72.dp)
+        .auroraPanel(RoundedCornerShape(26.dp)).padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
@@ -288,15 +292,17 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
             Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
                 if (state.reversed) model.pickingDestination = true else model.pickingOrigin = true
             }, verticalArrangement = Arrangement.Center) {
-                Text(NavText.pick("Odkud", "From"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = secondaryText)
+                Text(NavText.pick("Odkud", "From"), fontSize = 12.sp, lineHeight = 14.sp,
+                    fontWeight = FontWeight.SemiBold, color = Aurora.accent(dark))
                 Text(fromValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
                 model.pickingDestination = true
             }, verticalArrangement = Arrangement.Center) {
-                Text(NavText.pick("Kam", "To"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = secondaryText)
-                Text(toValue, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                Text(NavText.pick("Kam", "To"), fontSize = 12.sp, lineHeight = 14.sp,
+                    fontWeight = FontWeight.SemiBold, color = Aurora.mint(dark))
+                Text(toValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

@@ -61,7 +61,7 @@ import app.kite.core.*
 
 /**
  * Aurora Home & Browse screen (References R01, R05, R10):
- * - Top Aurora atmospheric veil + Nova Maps brand header + Search capsule
+ * - Top Aurora atmospheric veil + Kite Maps brand header + Search capsule
  * - Right-edge floating map controls (layers, parking, 3D/2D/north-up, my location)
  * - Mode pills (Drive / Transit / Cycle / Walk) + map bottom dock; saved places and history live in Saved
  * - Results / Place Detail sheets over live map
@@ -101,6 +101,7 @@ fun BrowseOverlay(model: AppModel) {
         var sheetMeasuredDp by remember { mutableStateOf(0.dp) }
         var homeStackDp by remember { mutableStateOf(0.dp) }
         var topChromeDp by remember { mutableStateOf(0.dp) }
+        val showBrand = !focused && full >= 680.dp && !wide && !hasSheet && density.fontScale <= 1.35f
         val tallSheet = hasSheet && sheetMeasuredDp >= full * 0.65f
         val bottomObstruction = when {
             hasSheet -> sheetMeasuredDp + 14.dp
@@ -138,7 +139,7 @@ fun BrowseOverlay(model: AppModel) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         if (compactRail) {
-                            if (freeRailDp >= 118.dp) MoreMapControls(model)
+                            if (!showBrand && freeRailDp >= 118.dp) MoreMapControls(model)
                         } else {
                             MapFab(Icons.Outlined.Layers) { model.showLayers = true }
                             if (s.parkingButton || s.parking != null) {
@@ -189,6 +190,7 @@ fun BrowseOverlay(model: AppModel) {
         ) {
             Column(
                 Modifier.fillMaxWidth().onSizeChanged { homeStackDp = (it.height / density.density).dp },
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 HomeTransportModeRow(
                     selectedMode = s.defaultMode,
@@ -196,7 +198,7 @@ fun BrowseOverlay(model: AppModel) {
                     onTransitHint = {
                         model.searchFocused = true
                     },
-                    modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
+                    modifier = Modifier.windowInsetsPadding(sides).widthIn(max = 540.dp).padding(horizontal = 12.dp).padding(bottom = 4.dp),
                 )
                 KiteDock(model)
             }
@@ -254,6 +256,9 @@ fun BrowseOverlay(model: AppModel) {
                 .padding(top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (showBrand) {
+                KiteBrandHeader(Modifier.padding(horizontal = 16.dp), trailing = { MoreMapControls(model) })
+            }
             SearchBar(
                 model = model,
                 focused = focused,
@@ -551,13 +556,19 @@ private fun MoreMapControls(model: AppModel) {
     val dark = LocalDark.current
     var menu by remember { mutableStateOf(false) }
     Box {
-        MapFab(Icons.Filled.MoreHoriz) { menu = true }
+        MapFab(Icons.Filled.MoreHoriz, size = 44.dp,
+            modifier = Modifier.semantics { contentDescription = "Map controls" }) { menu = true }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem(
                 text = { Text("Layers") },
                 leadingIcon = { Icon(Icons.Outlined.Layers, null) },
                 onClick = { menu = false; model.showLayers = true },
             )
+            if (s.transitLines || s.transitVehicles) {
+                DropdownMenuItem(text = { Text(if (model.transitFilterOpen) "Hide transit filters" else "Show transit filters") },
+                    leadingIcon = { Icon(Icons.Filled.Tram, null) },
+                    onClick = { menu = false; model.transitFilterOpen = !model.transitFilterOpen })
+            }
             if (s.parkingButton || s.parking != null) {
                 DropdownMenuItem(
                     text = { Text(if (s.parking != null) "Show parked car" else "Save parking") },
@@ -620,7 +631,7 @@ fun SearchBar(model: AppModel, focused: Boolean, onFocus: (Boolean) -> Unit, unf
     var listening by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { Dictation.stop() } }
 
-    val gradientLook = dark || focused || model.results.isNotEmpty() || model.selected != null
+    val gradientLook = dark
     val fg = if (gradientLook) Color.White else Aurora.textPrimary(false)
     val hint = if (gradientLook) Color.White.copy(alpha = 0.80f) else Aurora.textSecondary(false)
 
@@ -634,10 +645,10 @@ fun SearchBar(model: AppModel, focused: Boolean, onFocus: (Boolean) -> Unit, unf
             .then(
                 if (gradientLook) Modifier
                     .background(Aurora.searchDarkGradient)
-                    .border(1.dp, Color.White.copy(alpha = if (dark) 0.30f else 0.22f), CircleShape)
+                    .border(if (focused) 2.dp else 1.dp, if (focused) Aurora.cyanEdge else Aurora.border(dark), CircleShape)
                 else Modifier
                     .background(Color.White.copy(alpha = 0.96f))
-                    .border(1.dp, Aurora.border(false), CircleShape)
+                    .border(if (focused) 2.dp else 1.dp, if (focused) Aurora.lightAccent else Aurora.border(false), CircleShape)
             )
             .padding(start = 10.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -652,7 +663,7 @@ fun SearchBar(model: AppModel, focused: Boolean, onFocus: (Boolean) -> Unit, unf
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (model.query.isEmpty()) {
-                Text(if (listening) "Listening\u2026" else "Search places, addresses…", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = hint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (listening) "Listening\u2026" else "Search places or addresses", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = hint, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = model.query,
@@ -730,13 +741,15 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
         Modifier
             .padding(horizontal = 14.dp)
             .heightIn(max = 520.dp)
-            .verticalScroll(rememberScrollState()),
+            .auroraPanel(RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState())
+            .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Colorful horizontal category tile strip matching Reference R10/R05.
         if (model.query.isEmpty()) {
+            Text("Explore nearby", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                color = primaryText, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Category.all.take(6).forEachIndexed { idx, cat ->
+                Category.all.forEachIndexed { idx, cat ->
                     val tint = categoryTint(idx)
                     Column(
                         Modifier
@@ -771,8 +784,7 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .auroraPanel(RoundedCornerShape(22.dp))
-                .padding(vertical = 8.dp)
+                .padding(vertical = 4.dp)
         ) {
             val sug = model.suggestions
             if (model.query.isNotEmpty() && !(sug.places.isEmpty() && sug.queries.isEmpty())) {
@@ -834,17 +846,6 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
                                     onClick = { menu = false; s.recents = s.recents.filter { it != q } })
                             }
                         }
-                    }
-                }
-                Text("Explore nearby", fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = secondaryText,
-                    modifier = Modifier.padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 4.dp))
-                Category.all.forEach { c ->
-                    IconRow(c.icon, c.label) {
-                        done()
-                        model.search(
-                            c.query, title = c.label,
-                            categoryKey = PoiCategory.committedKey(c.query, c.label),
-                        )
                     }
                 }
             }

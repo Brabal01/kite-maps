@@ -201,6 +201,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     private var lastDark: Bool?
     private var lastSatellite: Bool?
+    private var lastSatelliteLabels: Bool?
+    private var lastRealisticTerrain: Bool?
+    private var lastMutedBasemap: Bool?
     private var lastTraffic: Bool?
     private var lastApplePoi: Bool?
     private var lastHideAppleTransit: Bool?
@@ -411,7 +414,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             traffic: snapshot.showTraffic,
             applePoi: snapshot.showApplePoi,
             hideAppleTransit: snapshot.hideAppleTransitPoi,
-            navigating: snapshot.navigating
+            navigating: snapshot.navigating,
+            satelliteLabels: snapshot.satelliteLabels,
+            realisticTerrain: snapshot.realisticTerrain,
+            mutedBasemap: snapshot.mutedBasemap
         )
         updateUserLocation(snapshot)
         updatePolylines(snapshot.polylines)
@@ -421,11 +427,16 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     private func applyMapConfiguration(
         dark: Bool, satellite: Bool, traffic: Bool, applePoi: Bool,
-        hideAppleTransit: Bool, navigating: Bool
+        hideAppleTransit: Bool, navigating: Bool,
+        satelliteLabels: Bool = true, realisticTerrain: Bool = true, mutedBasemap: Bool = false
     ) {
         if lastDark == dark && lastSatellite == satellite && lastTraffic == traffic &&
             lastApplePoi == applePoi && lastHideAppleTransit == hideAppleTransit &&
-            lastNavigating == navigating { return }
+            lastSatelliteLabels == satelliteLabels && lastRealisticTerrain == realisticTerrain &&
+            lastMutedBasemap == mutedBasemap && lastNavigating == navigating { return }
+        lastSatelliteLabels = satelliteLabels
+        lastRealisticTerrain = realisticTerrain
+        lastMutedBasemap = mutedBasemap
         lastDark = dark
         lastSatellite = satellite
         lastTraffic = traffic
@@ -454,13 +465,16 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         // Navigation stays flat: a realistic city with 3D buildings can hide a street-level route
         // and the puck behind extruded geometry. Browse keeps terrain.
-        if satellite {
-            let cfg = MKHybridMapConfiguration(elevationStyle: navigating ? .flat : .realistic)
+        let flat = navigating || !realisticTerrain
+        if satellite && !satelliteLabels {
+            mapView.preferredConfiguration = MKImageryMapConfiguration(elevationStyle: flat ? .flat : .realistic)
+        } else if satellite {
+            let cfg = MKHybridMapConfiguration(elevationStyle: flat ? .flat : .realistic)
             cfg.showsTraffic = traffic
             cfg.pointOfInterestFilter = filter
             mapView.preferredConfiguration = cfg
         } else {
-            let cfg = MKStandardMapConfiguration(elevationStyle: navigating ? .flat : .realistic, emphasisStyle: .default)
+            let cfg = MKStandardMapConfiguration(elevationStyle: flat ? .flat : .realistic, emphasisStyle: mutedBasemap ? .muted : .default)
             cfg.showsTraffic = traffic
             cfg.pointOfInterestFilter = filter
             mapView.preferredConfiguration = cfg

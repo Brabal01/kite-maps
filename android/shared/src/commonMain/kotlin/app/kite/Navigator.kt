@@ -1915,6 +1915,18 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         loadTurnLanes()
     }
 
+    /** Spoken once on request without changing automatic prompts or advancing guidance. */
+    fun repeatInstruction() {
+        val step = nextManeuver ?: return
+        if (stopped || arrived || Voice.onCall || (speakingAlert && Voice.isSpeaking)) return
+        val distance = progress?.distanceToNext
+        val phrase = if (distance != null && distance > 30) {
+            val prefix = if (AppLanguageChoice.language == AppLanguage.CS) "Za" else "In"
+            "$prefix ${Fmt.spokenDistance(distance)}, ${step.spokenWords}"
+        } else step.spokenWords
+        Voice.say(phrase, urgent = true)
+    }
+
     /** Something the app needs to tell the driver mid-drive, where a notice wouldn't be seen. */
     fun say(text: String) = speak(text)
 

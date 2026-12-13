@@ -18,6 +18,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -44,23 +46,21 @@ import kotlinx.coroutines.delay
 @Composable
 fun PlaceHeader(model: AppModel, place: Place) {
     if (place.isTransitStopSheet) {
-        // A transit-layer stop is a board, not a POI: name and dismissal only.
-        Row(
-            Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp).fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                place.name,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = primaryText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 28.sp,
-                modifier = Modifier.weight(1f),
-            )
-            CircleIconButton(Icons.Filled.Close) { model.closePlace() }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val saved = AppSettings.isSaved(place)
+            Box(Modifier.width(80.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.size(44.dp).clip(CircleShape).tap { AppSettings.toggleSaved(place) }, contentAlignment = Alignment.Center) {
+                    Icon(if (saved) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        if (saved) "Remove saved stop" else "Save stop", tint = if (saved) Vela.star else secondaryText)
+                }
+            }
+            Text(place.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 22.sp,
+                textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+            Box(Modifier.width(80.dp), contentAlignment = Alignment.CenterEnd) {
+                SheetDoneButton { model.closePlace() }
+            }
         }
         return
     }
@@ -93,29 +93,29 @@ fun PlaceHeader(model: AppModel, place: Place) {
             PlaceMetaLine(place, here = model.userLatLng)
         }
         StatusText(place)
-        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.padding(top = 8.dp).height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (dark) {
                 AuroraMintButton(
-                    title = "Navigate",
+                    title = "Directions",
                     icon = Icons.Filled.NearMe,
                     subtitle = distanceText,
-                    modifier = Modifier.weight(1.35f),
+                    modifier = Modifier.weight(1.35f).fillMaxHeight(),
                     height = 54.dp,
                     onClick = { model.openDirections(place) },
                 )
             } else {
                 AuroraPrimaryButton(
-                    title = "Navigate",
+                    title = "Directions",
                     icon = Icons.Filled.NearMe,
                     subtitle = distanceText,
-                    modifier = Modifier.weight(1.35f),
+                    modifier = Modifier.weight(1.35f).fillMaxHeight(),
                     height = 54.dp,
                     onClick = { model.openDirections(place) },
                 )
             }
             Row(
                 Modifier
-                    .weight(0.95f)
+                    .weight(0.95f).fillMaxHeight()
                     .heightIn(min = 54.dp)
                     .auroraCard(CircleShape, selected = saved)
                     .clickable { AppSettings.toggleSaved(place) }
@@ -138,8 +138,6 @@ fun PlaceHeader(model: AppModel, place: Place) {
 @Composable
 fun PlaceBody(model: AppModel, place: Place) {
     if (place.isTransitStopSheet) {
-        // Only the stop's live/timetable rows: no Share, Navigate, Save, Street View, photos or
-        // general POI content. Regular POI details keep the existing sheet untouched.
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp).padding(bottom = 48.dp),
@@ -355,6 +353,10 @@ fun DepartureBoard(model: AppModel, place: Place) {
     var error by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableStateOf<String?>(null) }
     var nearbyHubs by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableStateOf(emptyList<TransitStopPlace>()) }
     var retry by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableIntStateOf(0) }
+    var updated by remember(place.id, setting) { mutableStateOf<Long?>(null) }
+    var linesOpen by remember(place.id, setting) { mutableStateOf(false) }
+    var filter by remember(place.id, setting) { mutableStateOf<DepartureLine?>(null) }
+    var showMore by remember(place.id, setting) { mutableStateOf(false) }
     LaunchedEffect(place.id, setting, primary, fallback, tappedStop?.pinId, retry) {
         fun boardStopId(stop: TransitStopPlace): String =
             if (stop.provider == TransitProvider.TRANSITOUS) stop.parentId.ifBlank { stop.id } else stop.id
@@ -471,66 +473,85 @@ fun DepartureBoard(model: AppModel, place: Place) {
             // A transient failure keeps the last valid board; a successful empty answer is shown.
             if (chosen != null) {
                 board = chosen
+                updated = nowMillis()
                 error = null
-            } else if (!loaded || board == null) {
-                error = Connectivity.explain("Couldn't load departures.")
+            } else {
+                error = if (board == null) Connectivity.explain("Couldn't load departures.") else "Refresh failed. Showing previous departures."
             }
             loaded = true
             delay(30_000)
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Departures", fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText)
-        val b = board
+    val b = board
+    val departures = remember(b, filter) { StopDepartures(b?.departures.orEmpty(), filter) }
+    val services = departures.lines
+    val activeFilter = departures.selected
+    val visible = departures.rows
+    LaunchedEffect(activeFilter, filter) { if (activeFilter == null) filter = null }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (place.isTransitStopSheet && services.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().auroraCard(RoundedCornerShape(22.dp))) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).tap { linesOpen = !linesOpen }
+                    .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Aurora.ctaGradient),
+                        contentAlignment = Alignment.Center) {
+                        Icon(vehicleIcon(services.first().vehicle), null, tint = Color.White)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(if (linesOpen) "Hide lines" else "Show lines", color = primaryText,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(activeFilter?.let { it.vehicle.label + " " + it.line }
+                            ?: services.map { it.vehicle.label }.distinct().joinToString(" · "),
+                            color = secondaryText, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(services.size.toString(), color = Aurora.accent(dark), fontWeight = FontWeight.Bold)
+                    Icon(if (linesOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        null, tint = secondaryText)
+                }
+                if (linesOpen) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChipLabel("All", activeFilter == null, false) { filter = null; showMore = false }
+                        for (d in services) {
+                            val key = d
+                            FilterChipLabel(listOf(d.vehicle.label, d.line).distinct().joinToString(" "), activeFilter == key, false) {
+                                filter = if (activeFilter == key) null else key
+                                showMore = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Departures", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
+            updated?.let { Text(Fmt.time(it), fontSize = 13.sp, color = secondaryText) }
+            if (loaded) IconButton(onClick = { loaded = false; retry++ }) {
+                Icon(Icons.Filled.Refresh, "Refresh departures", tint = Aurora.accent(dark))
+            }
+        }
         when {
             b != null -> {
                 if (b.departures.isEmpty()) {
                     Text("No departures from ${b.provider.label} at this stop right now.", fontSize = KType.subheadline, color = secondaryText)
                 }
-                for (d in b.departures.take(8)) Row(Modifier.fillMaxWidth().tap {
-                    model.openTransitLine(
-                        d.tripId,
-                        boarding = TransitBoarding(
-                            tripId = d.tripId.orEmpty(),
-                            line = d.line,
-                            directionId = d.directionId,
-                            headsign = d.headsign,
-                            routeId = d.routeId,
-                            stopId = d.stopId,
-                            stopName = place.name,
-                            depart = d.time,
-                            serviceAt = d.time,
-                            provider = d.provider,
-                            serviceDate = d.serviceDate,
-                        ),
-                    )
-                }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LineChip(TransitLeg(isWalk = false, mode = d.mode, line = d.line, color = d.color, textColor = d.textColor))
-                    Text(
-                        listOfNotNull(d.headsign, d.platform?.let { "Platform $it" }).joinToString(" · "),
-                        fontSize = KType.subheadline, color = primaryText, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                    )
-                    Column(horizontalAlignment = Alignment.End) {
-                        if (d.cancelled) {
-                            Text("Cancelled", fontSize = KType.caption2, fontWeight = FontWeight.SemiBold, color = Vela.closed)
-                        } else {
-                            Text(countdown(d.time), fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold,
-                                color = if (d.realtime) Vela.open else primaryText)
-                            if (!d.realtime) {
-                                Text("Scheduled", fontSize = KType.caption2, color = secondaryText)
-                            } else {
-                                val late = d.delayMinutes
-                                if (late == null || late == 0) {
-                                    // Real-time and scheduled are always labelled in text, not colour alone.
-                                    Text("Live", fontSize = KType.caption2, color = Vela.open)
-                                } else {
-                                    Text(if (late > 0) "$late min late" else "${-late} min early",
-                                        fontSize = KType.caption2,
-                                        color = if (late > 0) Vela.closed else Vela.open)
-                                }
-                            }
+                error?.let { Text(it, color = Vela.warnText(dark), fontSize = 13.sp) }
+                if (visible.isNotEmpty()) Column(Modifier.fillMaxWidth().auroraCard(RoundedCornerShape(22.dp))) {
+                    val shown = if (showMore) visible else visible.take(8)
+                    shown.forEachIndexed { index, d ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Aurora.border(dark))
+                        DepartureRow(d, stale = error != null, asOf = updated ?: nowMillis()) {
+                            model.openTransitLine(d.tripId, boarding = TransitBoarding(
+                                tripId = d.tripId.orEmpty(), line = d.line, directionId = d.directionId,
+                                headsign = d.headsign, routeId = d.routeId, stopId = d.stopId, stopName = place.name,
+                                depart = d.time, serviceAt = d.time, provider = d.provider, serviceDate = d.serviceDate,
+                            ))
                         }
+                    }
+                    if (visible.size > 8) TextButton(onClick = { showMore = !showMore }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showMore) "Show fewer" else "Show all ${visible.size} departures")
                     }
                 }
                 if (nearbyHubs.isNotEmpty()) {
@@ -550,7 +571,7 @@ fun DepartureBoard(model: AppModel, place: Place) {
                 }
                 val sources = b.departures.map { it.provider }.distinct()
                 Text(
-                    (if (b.departures.any { it.realtime }) "Live times in green" else "Timetable") +
+                    (if (error != null) "Last known times" else if (b.departures.any { it.realtime }) "Live times in green" else "Timetable") +
                         " · from " + (
                             if (sources.size <= 1) b.provider.label
                             else "Automatic (" + sources.joinToString(" + ") { it.label } + ")"
@@ -578,8 +599,47 @@ fun DepartureBoard(model: AppModel, place: Place) {
     }
 }
 
-private fun countdown(t: Long): String {
-    val mins = ((t - nowMillis()) / 60_000.0).roundToInt()
+@Composable
+private fun DepartureRow(d: Transitous.Departure, stale: Boolean, asOf: Long, onClick: () -> Unit) {
+    val dark = LocalDark.current
+    val live = !stale && d.realtime && !d.cancelled
+    val late = d.delayMinutes ?: 0
+    val status = when {
+        d.cancelled -> "Cancelled"
+        stale -> "Last known"
+        !live -> "Scheduled"
+        late > 0 -> "+$late min"
+        late < 0 -> "${-late} min early"
+        else -> "Live"
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).tap(onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LineChip(TransitLeg(false, d.mode, routeType = d.routeType, line = d.line, color = d.color, textColor = d.textColor))
+                Text(d.vehicle.label, fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(d.headsign.ifBlank { d.line }, fontSize = 16.sp, lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            d.platform?.let { Text("Platform $it", fontSize = 13.sp, color = secondaryText) }
+        }
+        Column(horizontalAlignment = Alignment.End, modifier = Modifier.widthIn(max = 112.dp)) {
+            Text(Fmt.time(d.time), fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                color = if (live) Aurora.mint(dark) else primaryText)
+            Text(status, fontSize = 13.sp, textAlign = TextAlign.End, color = when {
+                d.cancelled || live && late > 0 -> if (dark) Vela.closedDark else Vela.closed
+                live -> Aurora.mint(dark)
+                else -> secondaryText
+            })
+            if (!stale && !d.cancelled && d.time - asOf in 0L..3599999L)
+                Text(countdown(d.time, asOf), fontSize = 12.sp, color = secondaryText)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+    }
+}
+
+private fun countdown(t: Long, asOf: Long): String {
+    val mins = ((t - asOf) / 60_000.0).roundToInt()
     if (mins <= 0) return "Now"
     if (mins < 60) return "$mins min"
     return Fmt.time(t)

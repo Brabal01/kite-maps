@@ -42,6 +42,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -308,20 +310,19 @@ fun BottomSheet(
 fun KiteDock(model: AppModel, modifier: Modifier = Modifier) {
     val dark = LocalDark.current
     val activeTint = if (dark) Aurora.mintDark else Aurora.lightAccent
-    val dockShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    val dockShape = RoundedCornerShape(28.dp)
     Box(
-        modifier
-            .fillMaxWidth()
-            .shadow(if (dark) 18.dp else 12.dp, dockShape)
+        modifier.navigationBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .padding(horizontal = 12.dp, vertical = 5.dp).widthIn(max = 540.dp).fillMaxWidth()
+            .shadow(if (dark) 14.dp else 9.dp, dockShape)
             .auroraPanel(dockShape)
-            .navigationBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             @Composable
             fun RowScope.item(active: Boolean, icon: ImageVector, title: String, onClick: () -> Unit) {
                 val fg = if (active) activeTint else Aurora.textSecondary(dark)
-                val pillShape = RoundedCornerShape(16.dp)
+                val pillShape = RoundedCornerShape(22.dp)
                 Column(
                     Modifier
                         .weight(1f)
@@ -333,16 +334,16 @@ fun KiteDock(model: AppModel, modifier: Modifier = Modifier) {
                                 .border(1.dp, activeTint.copy(alpha = 0.38f), pillShape)
                             else Modifier
                         )
-                        .clickable(onClick = onClick)
-                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                        .selectable(selected = active, role = Role.Tab, onClick = onClick)
+                        .padding(vertical = 5.dp, horizontal = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                 ) {
                     Icon(icon, null, tint = fg, modifier = Modifier.size(22.dp))
                     Text(
                         title,
-                        fontSize = 11.sp,
-                        lineHeight = 13.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         color = fg,
@@ -350,7 +351,7 @@ fun KiteDock(model: AppModel, modifier: Modifier = Modifier) {
                     )
                 }
             }
-            item(model.tab == AppTab.MAP && !model.searchFocused, Icons.Filled.Home, "Map") {
+            item(model.tab == AppTab.MAP && !model.searchFocused, Icons.Filled.Map, "Map") {
                 if (model.tab == AppTab.SETTINGS) model.reloadRoutes()
                 model.searchFocused = false
                 model.tab = AppTab.MAP
