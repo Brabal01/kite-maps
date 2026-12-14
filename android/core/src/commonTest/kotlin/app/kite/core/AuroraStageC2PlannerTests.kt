@@ -88,11 +88,10 @@ class AuroraStageC2PlannerTests {
         fun action(
             loading: Boolean = false,
             hasRoute: Boolean = false,
-            hasError: Boolean = true,
             denied: Boolean = false,
             systemOff: Boolean = false,
             needsStart: Boolean = false,
-        ) = PlannerLayout.statusAction(loading, hasRoute, hasError, denied, systemOff, needsStart)
+        ) = PlannerLayout.statusAction(loading, hasRoute, denied, systemOff, needsStart)
 
         assertEquals(PlannerLayout.StatusAction.NONE, action(loading = true))
         assertEquals(PlannerLayout.StatusAction.NONE, action(hasRoute = true))
@@ -101,9 +100,8 @@ class AuroraStageC2PlannerTests {
         assertEquals(PlannerLayout.StatusAction.OPEN_SETTINGS, action(systemOff = true))
         // No usable origin: ask where to start from.
         assertEquals(PlannerLayout.StatusAction.SET_START, action(needsStart = true))
-        // Any provider error can be retried, not only a hand-picked few strings.
-        assertEquals(PlannerLayout.StatusAction.TRY_AGAIN, action(hasError = true))
-        assertEquals(PlannerLayout.StatusAction.NONE, action(hasError = false))
+        // No route and no other cause still leaves a retry, so "No route found." is never dead.
+        assertEquals(PlannerLayout.StatusAction.TRY_AGAIN, action())
     }
 
     // ------------------------------------------------- first-open layout contract

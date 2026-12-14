@@ -533,6 +533,8 @@ class AppModel {
 
     /** Cancels any in-flight suggestion and forgets what it would have shown. */
     private fun clearSuggestionState() {
+        suggestTask?.cancel()
+        suggestTask = null
         suggestGate.cancel()
         suggestions = SuggestParser.Result()
         suggestionsQuery = ""

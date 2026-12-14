@@ -713,7 +713,8 @@ fun LocateButton(model: AppModel) {
  */
 @Composable
 private fun VoiceIssueNotice(issue: VoiceIssue, dismiss: () -> Unit) {
-    val denied = issue == VoiceIssue.DENIED || issue == VoiceIssue.RESTRICTED
+    // Only a denial can be undone in Settings; a managed restriction cannot.
+    val denied = issue == VoiceIssue.DENIED
     val text = when (issue) {
         VoiceIssue.DENIED -> NavText.voiceDenied
         VoiceIssue.RESTRICTED -> NavText.voiceRestricted
@@ -805,9 +806,10 @@ fun SearchBar(model: AppModel, focused: Boolean, onFocus: (Boolean) -> Unit, unf
                     .tap {
                         unfocus()
                         if (listening) { Dictation.stop(); listening = false }
-                        else if (!Dictation.available()) {
-                            model.voiceIssue = VoiceIssue.UNAVAILABLE
-                        } else {
+                        else {
+                            // Ask the phone first: Dictation checks permission before
+                            // availability, so a denied microphone still becomes DENIED +
+                            // the actionable Settings notice (never a dead "unavailable").
                             listening = true
                             Dictation.listen { result ->
                                 listening = false

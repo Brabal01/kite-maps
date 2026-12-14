@@ -84,7 +84,6 @@ object PlannerLayout {
     fun statusAction(
         loading: Boolean,
         hasRoute: Boolean,
-        hasError: Boolean,
         locationDenied: Boolean,
         locationSystemOff: Boolean,
         needsManualStart: Boolean,
@@ -92,7 +91,8 @@ object PlannerLayout {
         loading || hasRoute -> StatusAction.NONE
         locationDenied || locationSystemOff -> StatusAction.OPEN_SETTINGS
         needsManualStart -> StatusAction.SET_START
-        hasError -> StatusAction.TRY_AGAIN
-        else -> StatusAction.NONE
+        // No route and nothing else to fix: always leave a way to re-run the request, even
+        // when the provider reported no explicit error text.
+        else -> StatusAction.TRY_AGAIN
     }
 }

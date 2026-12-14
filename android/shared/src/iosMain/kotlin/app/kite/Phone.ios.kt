@@ -138,7 +138,9 @@ actual object Dictation {
     }
 
     private fun begin() {
-        val recognizer = SFSpeechRecognizer() ?: return finish(VoiceIssue.UNAVAILABLE)
+        // Permission was granted, but the recognizer may still be unavailable (service
+        // disabled or offline): say so instead of starting an engine that cannot answer.
+        val recognizer = SFSpeechRecognizer().takeIf { it.isAvailable() } ?: return finish(VoiceIssue.UNAVAILABLE)
         val session = AVAudioSession.sharedInstance()
         session.setCategory(AVAudioSessionCategoryRecord, AVAudioSessionModeMeasurement, AVAudioSessionCategoryOptionDuckOthers, null)
         session.setActive(true, AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation, null)

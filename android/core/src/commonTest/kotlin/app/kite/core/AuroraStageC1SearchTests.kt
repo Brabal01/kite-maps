@@ -130,6 +130,10 @@ class AuroraStageC1SearchTests {
         )
         assertEquals(listOf("Petrol"), petrol.map { it.title })
         assertEquals(SearchSuggestionKind.CATEGORY, petrol.single().kind)
+        // The row must carry the category's search query, not just its display label: Browse
+        // runs `row.query ?: row.title`, so a null here would search "Petrol" instead.
+        assertEquals("petrol station", petrol.single().query)
+        assertEquals(PoiCategory.GAS, petrol.single().categoryKey)
         // And the English label still works without the semantic hop.
         assertEquals(listOf("Coffee"), SearchSuggestions.merge(
             SearchSuggestions.Inputs(query = "coffee", near = near, categories = categories),
@@ -170,6 +174,26 @@ class AuroraStageC1SearchTests {
         )
         assertEquals(listOf("Albert"), out.map { it.title })
         assertEquals(SearchText.CONTAINS + 1, out.single().band)
+    }
+
+    @Test
+    fun aMultiWordCzechAddressQueryFindsThePlaceDespiteDiacritics() {
+        // "masaryk brno" folds to two words; the address folds to "masarykova 12 brno", so the
+        // match band is WORDS (one word is a prefix of "Masarykova"). That band used to be
+        // rejected by placeBand, silently losing the result.
+        val shop = place("shop", "Kavárna", near, 900.0, address = "Masarykova 12, Brno")
+        val out = SearchSuggestions.merge(
+            SearchSuggestions.Inputs(query = "masaryk brno", near = near, remotePlaces = listOf(shop)),
+        )
+        assertEquals(listOf("Kavárna"), out.map { it.title })
+        assertEquals(SearchText.WORDS, SearchText.band("masaryk brno", "Masarykova 12, Brno"))
+        assertEquals(SearchText.CONTAINS + 1, out.single().band)
+
+        // The fully accented Czech query is accepted too.
+        val accented = SearchSuggestions.merge(
+            SearchSuggestions.Inputs(query = "Masarykova Brno", near = near, remotePlaces = listOf(shop)),
+        )
+        assertEquals(listOf("Kavárna"), accented.map { it.title })
     }
 
     @Test

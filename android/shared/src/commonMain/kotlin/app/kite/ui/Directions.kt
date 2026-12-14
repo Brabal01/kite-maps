@@ -585,12 +585,13 @@ fun TripHeader(model: AppModel) {
                 }
                 RouteOptionsButton(model)
                 CircleIconButton(Icons.Filled.ZoomOutMap,
-                    Modifier.semantics { contentDescription = "Show the whole route" }) { model.fitPlannedRoute() }
+                    Modifier.semantics { contentDescription = NavText.pick("Zobrazit celou trasu", "Show the whole route") }) { model.fitPlannedRoute() }
                 CircleIconButton(
                     if (saved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                     Modifier.semantics {
-                        contentDescription = if (saved) "Remove ${d.destination.name} from Saved"
-                        else "Save ${d.destination.name}"
+                        contentDescription = if (saved)
+                            NavText.pick("Odebrat ${d.destination.name} z uložených", "Remove ${d.destination.name} from Saved")
+                        else NavText.pick("Uložit ${d.destination.name}", "Save ${d.destination.name}")
                     },
                 ) { AppSettings.toggleSaved(d.destination) }
             }
@@ -665,14 +666,25 @@ fun TripHeader(model: AppModel) {
                     }
                 }
             }
-            // 3+ routes: the header keeps the fastest and the selected card. Say where the rest are
-            // instead of hiding them; the body's "Other routes" list holds every route.
+            // 3+ routes: the header keeps the fastest and the selected card. The rest are one tap
+            // away in the body's "Other routes" list; this row is the affordance, not dead text.
             val hiddenRoutes = PlannerLayout.hiddenRouteCount(d.current.size, shown.size)
             if (hiddenRoutes > 0) {
-                Text(
-                    NavText.pick("$hiddenRoutes další v seznamu níže", "$hiddenRoutes more in the list below"),
-                    fontSize = 12.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                val accent = Aurora.accent(dark)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(CircleShape)
+                        .tap { model.detent = SheetDetent.HALF }
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        NavText.pick("$hiddenRoutes další v seznamu níže", "$hiddenRoutes more in the list below"),
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = accent,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Filled.KeyboardArrowDown, null, tint = accent, modifier = Modifier.size(20.dp))
+                }
             }
             ClosingLine(d)
         }
@@ -705,7 +717,7 @@ fun TripHeader(model: AppModel) {
                                 )
                             }
                             CircleIconButton(Icons.Filled.ZoomOutMap,
-                                Modifier.semantics { contentDescription = "Show the whole route" }) { model.fitPlannedRoute() }
+                                Modifier.semantics { contentDescription = NavText.pick("Zobrazit celou trasu", "Show the whole route") }) { model.fitPlannedRoute() }
                         }
                         if (pickedTrip != null && pickedTrip.rides.isNotEmpty()) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -735,7 +747,6 @@ fun TripHeader(model: AppModel) {
                         val action = PlannerLayout.statusAction(
                             loading = d.mode in d.loading,
                             hasRoute = d.route != null,
-                            hasError = d.errors[d.mode] != null,
                             locationDenied = model.location.denied,
                             locationSystemOff = model.location.systemOff,
                             needsManualStart = d.origin == null &&

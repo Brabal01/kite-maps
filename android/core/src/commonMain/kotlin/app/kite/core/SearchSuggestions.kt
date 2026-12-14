@@ -211,6 +211,7 @@ object SearchSuggestions {
                     id = "category:$key",
                     title = title,
                     kind = SearchSuggestionKind.CATEGORY,
+                    query = category.query,
                     subtitle = category.query.takeIf { !SearchText.same(it, title) },
                     categoryKey = category.categoryKey,
                     band = band,
@@ -233,10 +234,10 @@ object SearchSuggestions {
     private fun placeBand(query: String, place: Place): Int {
         val name = SearchText.band(query, place.name)
         if (name != SearchText.NONE) return name
+        // Any address band up to CONTAINS counts, including a multi-word WORDS match
+        // ("masaryk brno" -> "Masarykova 12, Brno"), but always behind every name match.
         val address = SearchText.band(query, place.address)
-        return if (address == SearchText.EXACT || address == SearchText.PREFIX || address == SearchText.CONTAINS) {
-            SearchText.CONTAINS + 1
-        } else SearchText.NONE
+        return if (address <= SearchText.CONTAINS) SearchText.CONTAINS + 1 else SearchText.NONE
     }
 
     /** The same business from two providers, or the same favourite also present in recents. */
