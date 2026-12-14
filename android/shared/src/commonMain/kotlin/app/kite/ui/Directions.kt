@@ -108,6 +108,12 @@ fun DirectionsOverlay(model: AppModel) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (dir?.transit == true) "Transit" else "Route", fontSize = 16.sp,
                             fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
+                        if (dir?.previewOnly != true && dir?.transit != true) {
+                            PillButton(
+                                NavText.pick("Simulovat trasu", "Simulate route"),
+                                Icons.Filled.PlayArrow,
+                            ) { model.startRouteSimulation() }
+                        }
                         if (dir?.previewOnly != true) {
                             PillButton("Start", Icons.Filled.Navigation, filled = true) {
                                 val trip = dir?.pickedTrip
@@ -1525,6 +1531,36 @@ private fun ScheduleNotice(model: AppModel, d: DirectionsState, route: Route) {
  * Clean-air/charge names render as one line each here; [RouteCharges] above carries the
  * longer notes/prices for the same zones.
  */
+/** G17 export row: sensitive metadata (names/times) stripped unless explicitly opted in. */
+@Composable
+private fun GpxExportRow(model: AppModel, r: Route) {
+    var includeSensitive by remember(r.id) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                NavText.pick("Exportovat GPX", "Export GPX"),
+                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
+            )
+            Text(
+                if (includeSensitive) {
+                    NavText.pick("Včetně jmen a časů", "Including names and times")
+                } else {
+                    NavText.pick("Bez osobních jmen a časů", "Place names and times stripped")
+                },
+                fontSize = 12.sp, color = secondaryText,
+            )
+        }
+        Switch(checked = includeSensitive, onCheckedChange = { includeSensitive = it })
+        PillButton(NavText.pick("Sdílet", "Share"), Icons.Filled.Share) {
+            model.exportRouteGpx(r, stripSensitiveMetadata = !includeSensitive)
+        }
+    }
+}
+
 /** G12 compact route-weather card: ETA checkpoints, freshness, honest gaps. */
 @Composable
 private fun RouteWeatherCard(model: AppModel, r: Route) {
@@ -1775,6 +1811,7 @@ private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) 
         }
         RouteWeatherCard(model, r)
         if (r.mode == TravelMode.DRIVE) EvChargingCard(model, r)
+        GpxExportRow(model, r)
         if (r.mode == TravelMode.WALK || r.mode == TravelMode.BIKE) {
             val elevation = model.routeElevation.takeIf { model.elevationRouteId == r.id }
             Row(

@@ -475,6 +475,40 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         }
                     }
                 }
+                // G20: persistent simulation banner — unmistakable, always on top of the stack.
+                if (model.simulation.active) {
+                    Row(
+                        Modifier.align(Alignment.CenterHorizontally).fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFFB45309))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Text(
+                            SimulationIsolationPolicy.bannerLabel(
+                                model.simulation, AppSettings.appLanguage == AppLanguage.CS,
+                            ),
+                            fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                            modifier = Modifier.weight(1f), maxLines = 1,
+                        )
+                        TextButton(onClick = { model.toggleSimulationPause() }, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text(
+                                if (model.simulation.paused) NavText.pick("Pokračovat", "Resume")
+                                else NavText.pick("Pozastavit", "Pause"),
+                                color = Color.White, fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        TextButton(onClick = { model.cycleSimulationSpeed() }, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text(model.simulation.speedLabel, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = { model.stopRouteSimulation() }, modifier = Modifier.heightIn(min = 44.dp)) {
+                            Text(NavText.pick("Ukončit", "Exit"), color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
             // The top column ends here. The rail, CTA and sheet are siblings so the panel's real
             // animated top edge moves them in the same frame, without recreating the map.

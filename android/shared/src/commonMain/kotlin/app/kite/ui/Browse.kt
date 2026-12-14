@@ -316,6 +316,7 @@ fun BrowseOverlay(model: AppModel) {
             if (!focused) StatusCards(model, offlineShown = n != null && n.startsWith("No internet")) { model.centerOnUser() }
             if (!focused) TransitCorridorChooser(model)
             if (!focused) FocusedLinePill(model)
+            if (!focused) GpxPreviewBanner(model)
             val trip = model.resumeOffer
             if (idle && trip != null) ResumeCard(trip, onGo = { model.resumeTrip() }, onClose = { model.dismissResume() })
         }
@@ -457,6 +458,43 @@ private fun FavoriteStopsHomeCard(model: AppModel, homeVisible: Boolean) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** G16 GPX preview banner: track following is visual only — never turn-by-turn guidance. */
+@Composable
+private fun GpxPreviewBanner(model: AppModel) {
+    val doc = model.gpxPreview ?: return
+    val czech = AppSettings.appLanguage == AppLanguage.CS
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .glass(RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            if (czech) {
+                "Náhled GPX stopy — sledování stopy, nikoli vypočítané odbočky"
+            } else {
+                "GPX track preview — track following, not calculated turn-by-turn guidance"
+            },
+            fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2,
+        )
+        Text(
+            listOfNotNull(
+                doc.name,
+                Fmt.distance(doc.totalDistanceMeters),
+                if (czech) "${doc.segmentCount} úseků" else "${doc.segmentCount} segments",
+            ).joinToString(" · "),
+            fontSize = 12.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton(NavText.pick("Trasa na start", "Route to start"), Icons.Filled.Navigation) {
+                model.routeToGpxStart()
+            }
+            PillButton(NavText.pick("Zavřít", "Close"), Icons.Filled.Close) {
+                model.clearGpxPreview()
             }
         }
     }

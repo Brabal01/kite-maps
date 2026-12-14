@@ -496,6 +496,37 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
     }
 
+    // 0b. G16 GPX preview: dashed purple segments (breaks preserved) + waypoint pins.
+    model.gpxPreview?.let { doc ->
+        doc.segments.forEachIndexed { index, segment ->
+            if (segment.size >= 2) {
+                polylines += MapPolylineItem(
+                    id = "gpx-preview-$index",
+                    coords = segment.map { it.point },
+                    colorHex = 0x9333EAL,
+                    width = 3.0,
+                    dashed = true,
+                    isAlternative = false,
+                    routeIndex = -1,
+                    revision = Geo.revision(segment.map { it.point }),
+                    alpha = 0.95,
+                )
+            }
+        }
+        doc.waypoints.forEachIndexed { index, waypoint ->
+            pins += MapPinItem(
+                id = "gpx-wpt-$index",
+                lat = waypoint.point.lat,
+                lng = waypoint.point.lng,
+                title = waypoint.name.orEmpty(),
+                subtitle = "",
+                kind = "transit-stop-dot",
+                colorHex = 0x9333EAL,
+                selected = false,
+            )
+        }
+    }
+
     // 1. Routes (full transit line detail, active navigation, route preview alternatives, or transit trip legs).
     val lineTrip = if (nav == null) model.transitLine?.shownTrip else null
     val pickedTrip = if (nav == null && lineTrip == null) dir?.pickedTrip else null

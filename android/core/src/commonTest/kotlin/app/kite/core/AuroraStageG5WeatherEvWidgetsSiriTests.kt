@@ -218,7 +218,7 @@ class AuroraStageG5WeatherEvWidgetsSiriTests {
         assertTrue(en.contains("NEVER guaranteed"), en)
         assertTrue(cz.contains("nikdy zaručeny") || cz.contains("nejsou nikdy zaručeny"), cz)
         assertEquals("null", SettingsPreferenceContract.spec("evProfile")?.defaultValue)
-        assertEquals("evProfile", SettingsPreferenceContract.specs.last().key)
+        assertEquals("travelMode", SettingsPreferenceContract.specs.last().key)
     }
 
     // ---- G14 widgets ----

@@ -131,6 +131,183 @@ fun SavedPage(model: AppModel) {
                 }
                 Text("Hold a place to rename or remove it.", fontSize = KType.subheadline, color = Vela.muted(dark), modifier = Modifier.padding(horizontal = 4.dp))
             }
+            // G18 collections + G16 GPX import (Tools area of Saved).
+            var newCollectionName by remember { mutableStateOf("") }
+            var renamingCollection by remember { mutableStateOf<PlaceCollection?>(null) }
+            var collectionNameDraft by remember { mutableStateOf("") }
+            var confirmDeleteCollection by remember { mutableStateOf<PlaceCollection?>(null) }
+            var deletePlacesToo by remember { mutableStateOf(false) }
+            var gpxText by remember { mutableStateOf("") }
+            val lang = SettingsText.language
+            Text(
+                SettingsText.pick("Sbírky", "Collections", lang),
+                fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = newCollectionName, onValueChange = { newCollectionName = it },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                    placeholder = { Text(SettingsText.pick("Nová sbírka", "New collection", lang)) },
+                )
+                PillButton(SettingsText.pick("Vytvořit", "Create"), Icons.Filled.Add) {
+                    model.createPlaceCollection(newCollectionName)
+                    newCollectionName = ""
+                }
+            }
+            val collections = PlaceCollectionStore.sorted(s.placeCollections)
+            if (collections.isEmpty()) {
+                Text(
+                    SettingsText.pick("Zatím žádné sbírky.", "No collections yet.", lang),
+                    fontSize = KType.subheadline, color = secondaryText, modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            collections.forEach { collection ->
+                Column(
+                    Modifier.fillMaxWidth().clip(KRadius.panel).background(Vela.surface(dark)).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(collection.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                SettingsText.pick("${collection.placeIds.size} míst", "${collection.placeIds.size} places", lang),
+                                fontSize = 12.sp, color = secondaryText,
+                            )
+                        }
+                        IconButton(onClick = { model.movePlaceCollection(collection.id, up = true) }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Filled.KeyboardArrowUp, SettingsText.pick("Posunout nahoru", "Move up", lang), tint = secondaryText)
+                        }
+                        IconButton(onClick = { model.movePlaceCollection(collection.id, up = false) }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Filled.KeyboardArrowDown, SettingsText.pick("Posunout dolů", "Move down", lang), tint = secondaryText)
+                        }
+                        IconButton(onClick = {
+                            collectionNameDraft = collection.name
+                            renamingCollection = collection
+                        }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Filled.Edit, SettingsText.pick("Přejmenovat", "Rename", lang), tint = secondaryText)
+                        }
+                        IconButton(onClick = {
+                            deletePlacesToo = false
+                            confirmDeleteCollection = collection
+                        }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Filled.Delete, SettingsText.pick("Smazat sbírku", "Delete collection", lang), tint = secondaryText)
+                        }
+                    }
+                    collection.placeIds.mapNotNull { pid -> s.saved.firstOrNull { it.id == pid } }.forEach { place ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 44.dp).tap { show(place) }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Bookmark, null, tint = secondaryText, modifier = Modifier.size(16.dp))
+                            Text(place.name, fontSize = 14.sp, color = primaryText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton(onClick = { model.assignPlaceToCollection(place.id, null) }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Filled.Close, SettingsText.pick("Odebrat ze sbírky", "Remove from collection", lang), tint = secondaryText, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    val unassigned = s.saved.filter { it.id !in collection.placeIds }
+                    if (unassigned.isNotEmpty()) {
+                        Text(
+                            SettingsText.pick("Přidat místo:", "Add a place:", lang),
+                            fontSize = 12.sp, color = secondaryText,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            unassigned.take(8).forEach { place ->
+                                Text(
+                                    place.name, fontSize = 12.sp, color = primaryText, maxLines = 1,
+                                    modifier = Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                                        .background(Vela.chip(dark))
+                                        .tap { model.assignPlaceToCollection(place.id, collection.id) }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            renamingCollection?.let { collection ->
+                AlertDialog(
+                    onDismissRequest = { renamingCollection = null },
+                    title = { Text(SettingsText.pick("Přejmenovat sbírku", "Rename collection", lang)) },
+                    text = {
+                        OutlinedTextField(collectionNameDraft, { collectionNameDraft = it }, singleLine = true,
+                            label = { Text(SettingsText.pick("Název", "Name", lang)) })
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            model.renamePlaceCollection(collection.id, collectionNameDraft)
+                            renamingCollection = null
+                        }) { Text(SettingsText.pick("Uložit", "Save", lang)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { renamingCollection = null }) { Text(SettingsText.pick("Zrušit", "Cancel", lang)) }
+                    },
+                )
+            }
+            confirmDeleteCollection?.let { collection ->
+                AlertDialog(
+                    onDismissRequest = { confirmDeleteCollection = null },
+                    title = { Text(SettingsText.pick("Smazat sbírku?", "Delete collection?", lang)) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(SettingsText.pick(
+                                "Uložená místa zůstanou zachována, pokud je výslovně nesmažete také.",
+                                "Saved places are preserved unless you explicitly delete them too.",
+                                lang,
+                            ))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = deletePlacesToo, onCheckedChange = { deletePlacesToo = it })
+                                Text(SettingsText.pick("Smazat i místa ve sbírce", "Also delete the places in it", lang))
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            model.deletePlaceCollection(collection.id, deletePlacesToo)
+                            confirmDeleteCollection = null
+                        }) { Text(SettingsText.pick("Smazat", "Delete", lang)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmDeleteCollection = null }) {
+                            Text(SettingsText.pick("Zrušit", "Cancel", lang))
+                        }
+                    },
+                )
+            }
+            Text(
+                SettingsText.pick("Import GPX", "Import GPX", lang),
+                fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+            Column(
+                Modifier.fillMaxWidth().clip(KRadius.panel).background(Vela.surface(dark)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    SettingsText.pick(
+                        "Vložte obsah GPX souboru. Zobrazí se jako náhled stopy — sledování stopy, ne vypočítané odbočky.",
+                        "Paste GPX file contents. It shows as a track preview — track following, not calculated turns.",
+                        lang,
+                    ),
+                    fontSize = 13.sp, color = secondaryText,
+                )
+                OutlinedTextField(
+                    value = gpxText, onValueChange = { gpxText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3, maxLines = 6,
+                    placeholder = { Text("<gpx …>") },
+                )
+                PillButton(SettingsText.pick("Importovat GPX", "Import GPX"), Icons.Filled.FileUpload) {
+                    model.importGpx(gpxText)
+                    if (model.gpxPreview != null) {
+                        model.tab = AppTab.MAP
+                        gpxText = ""
+                    }
+                }
+            }
             if (needle.isEmpty() && s.recentPlaces.isNotEmpty()) {
                 Text("Recent places", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
                     modifier = Modifier.padding(horizontal = 2.dp))
@@ -931,6 +1108,15 @@ private fun MapSettings(model: AppModel) {
         PickRow(SettingsText.pick("Jednotky vzdálenosti", "Distance units", lang), FeatureRole.UNITS,
             s.units, UnitsMode.entries.toList(), { SettingsText.units(it, lang) }) { s.units = it }
         RowDivider()
+        PickRow(SettingsText.pick("Cestovní režim", "Travel mode", lang), FeatureRole.UNITS,
+            s.travelMode, TravelModeSetting.entries.toList(), { mode ->
+                when (mode) {
+                    TravelModeSetting.OFF -> SettingsText.pick("Vypnuto", "Off", lang)
+                    TravelModeSetting.AUTO -> SettingsText.pick("Automaticky podle země", "Auto by country", lang)
+                    TravelModeSetting.MANUAL_METRIC -> SettingsText.pick("Metrické", "Metric", lang)
+                    TravelModeSetting.MANUAL_IMPERIAL -> SettingsText.pick("Imperiální", "Imperial", lang)
+                }
+            }) { s.travelMode = it }
         ToggleRow(SettingsText.pick("Tlačítko parkování na mapě", "Parking button on the map", lang),
             FeatureRole.PARKING, s.parkingButton) { s.parkingButton = it }
     }
@@ -1187,6 +1373,10 @@ private fun TripHistorySettings(model: AppModel) {
                         )
                     },
                 )
+                IconButton(onClick = { model.exportTripGpx(entry) }, modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.Filled.Share, SettingsText.pick("Exportovat GPX", "Export GPX", lang),
+                        tint = secondaryText, modifier = Modifier.size(18.dp))
+                }
                 IconButton(onClick = { s.tripHistory = TripHistoryStore.delete(s.tripHistory, entry.id) },
                     modifier = Modifier.size(44.dp)) {
                     Icon(Icons.Filled.Delete, SettingsText.pick("Smazat cestu", "Delete trip", lang),

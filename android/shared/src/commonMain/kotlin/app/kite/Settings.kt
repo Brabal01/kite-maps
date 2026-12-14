@@ -226,6 +226,20 @@ object AppSettings {
     var saved: List<Place> by places("saved")
     var recents: List<String> by Pref("recents", { p -> p.getString("recents")?.let { (Json.parse(it) as? List<*>)?.filterIsInstance<String>() } ?: emptyList() },
         { e, v -> e.putString("recents", Json.write(v)) })
+    /** G18: user-defined place collections (saved places themselves stay in [saved]). */
+    var placeCollections: List<PlaceCollection> by Pref("placeCollections",
+        { p -> (Json.parse(p.getString("placeCollections") ?: "[]") as? List<*>)?.mapNotNull { entry ->
+            @Suppress("UNCHECKED_CAST")
+            (entry as? Map<String, Any?>)?.let { PlaceCollection.decode(it) }
+        }?.let { PlaceCollectionStore.sorted(it) } ?: emptyList() },
+        { e, v -> e.putString("placeCollections", Json.write(v.map { it.encode() })) })
+    /** G19 hysteresis result (transient, not persisted): effective imperial-units flag. */
+    var travelImperialOverride: Boolean? = null
+
+    /** G19: travel-mode setting (units/clock adaptation; never touches language). */
+    var travelMode: TravelModeSetting by Pref("travelMode",
+        { p -> TravelModeSetting.of(p.getString("travelMode")) },
+        { e, v -> e.putString("travelMode", v.key) })
     /** Places you opened lately, newest first. */
     var recentPlaces: List<Place> by places("recentPlaces")
     /** G4: private mode stops trip-history recording and live sharing immediately. */

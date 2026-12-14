@@ -1,5 +1,6 @@
 import ActivityKit
 import SwiftUI
+import UIKit
 import WidgetKit
 
 /** Kite's widgets: the driving Live Activity plus quick-launch Home Screen widgets. */
@@ -36,7 +37,7 @@ struct QuickLaunchProvider: TimelineProvider {
 /// iOS 17+ requires containerBackground; iOS 16.2 falls back to a plain background.
 private struct KiteWidgetBackground: View {
     var body: some View {
-        Color(.systemBackground)
+        Color(uiColor: .systemBackground)
     }
 }
 

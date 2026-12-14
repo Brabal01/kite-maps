@@ -415,6 +415,9 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("parkingNote", ""),
         // Stage G-5 optional addition (default null; historical keys/defaults unchanged).
         SettingsPreferenceSpec("evProfile", "null"),
+        // Stage G-6 optional additions (defaults keep collections empty / travel mode off).
+        SettingsPreferenceSpec("placeCollections", "[]"),
+        SettingsPreferenceSpec("travelMode", "off"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

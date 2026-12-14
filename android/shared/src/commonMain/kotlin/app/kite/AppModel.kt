@@ -1249,6 +1249,15 @@ class AppModel {
 
     /** Remember where the car is: here, now, with the street name when one is found. */
     fun saveParking(context: ParkingSaveContext = ParkingSaveContext.EXPLICIT_USER) {
+        // G20 isolation: simulated arrival never saves/offers a parking spot.
+        if (SimulationIsolationPolicy.blocksParkingSave(simulation.active)) {
+            notice = if (AppLanguageChoice.language == AppLanguage.CS) {
+                "Během simulace se parkování neukládá."
+            } else {
+                "Parking isn't saved while simulating."
+            }
+            return
+        }
         val me = userLatLngForRoute ?: run {
             notice = if (location.denied) "Location is off for Kite. Turn it on in Settings to save where you parked."
             else "Still finding your location. Try again in a moment."
@@ -3766,6 +3775,15 @@ class AppModel {
 
     fun startLiveTripShare(recipient: String, durationMinutes: Int?, untilArrival: Boolean) {
         val n = nav ?: return
+        if (SimulationIsolationPolicy.blocksLiveSharing(simulation.active)) {
+            notice = if (AppSettings.appLanguage == AppLanguage.CS) {
+                "Sdílení je během simulace blokováno."
+            } else {
+                "Sharing is blocked while simulating."
+            }
+            mapTick++
+            return
+        }
         val session = LiveTripShareCoordinator.start(
             recipient = recipient,
             destination = n.destination.name,
@@ -3862,6 +3880,8 @@ class AppModel {
 
     /** G8: record the finished road trip locally (private/simulated/short rules in core). */
     private fun recordCompletedTrip(n: Navigator) {
+        // G20 isolation: simulated drives never enter history (belt-and-braces with shouldRecord).
+        if (SimulationIsolationPolicy.blocksTripHistory(simulation.active, simulatedTrip = simulation.active)) return
         val endedAt = nowMillis()
         val distance = n.progress?.alongMeters ?: if (n.arrived) n.route.distanceMeters else 0.0
         if (!TripHistoryStore.shouldRecord(settings.privateMode, DemoScript.active, distance, n.arrived)) return
@@ -3902,6 +3922,208 @@ class AppModel {
             routeSample = TripHistoryStore.sampleRoute(trip.path, distance),
         )
         settings.tripHistory = TripHistoryStore.record(settings.tripHistory, entry)
+    }
+
+    // ---- G16/G17 GPX import & export ----
+
+    /** Imported GPX preview (track following only — never turn-by-turn guidance). */
+    var gpxPreview by mutableStateOf<GpxDocument?>(null); private set
+
+    fun importGpx(xml: String, fallbackName: String? = null) {
+        when (val result = GpxParser.parse(xml)) {
+            is GpxParseResult.Ok -> {
+                val doc = result.document
+                gpxPreview = if (fallbackName.isNullOrBlank()) doc else doc.copy(name = fallbackName)
+                val bounds = doc.bounds
+                if (bounds != null) {
+                    frame(
+                        listOf(
+                            LatLng(bounds.north, bounds.west),
+                            LatLng(bounds.south, bounds.east),
+                        ),
+                    )
+                }
+                mapTick++
+            }
+            is GpxParseResult.Error -> {
+                notice = GpxParser.errorText(
+                    result.kind, AppSettings.appLanguage == AppLanguage.CS,
+                )
+                mapTick++
+            }
+        }
+    }
+
+    fun clearGpxPreview() {
+        gpxPreview = null
+        mapTick++
+    }
+
+    fun routeToGpxStart() {
+        val first = gpxPreview?.allPoints?.firstOrNull() ?: return
+        openDirections(
+            Place(
+                id = "gpx-start:${first.lat},${first.lng}",
+                name = gpxPreview?.name ?: "GPX",
+                location = first, source = "gpx",
+            ),
+        )
+    }
+
+    fun exportRouteGpx(route: Route, stripSensitiveMetadata: Boolean = true) {
+        shareGpxXml(GpxExporter.exportRoute(route, stripSensitiveMetadata), "kite-route.gpx")
+    }
+
+    fun exportTripGpx(entry: TripHistoryEntry, stripSensitiveMetadata: Boolean = true) {
+        shareGpxXml(GpxExporter.exportTrip(entry, stripSensitiveMetadata), "kite-trip.gpx")
+    }
+
+    private fun shareGpxXml(xml: String, fileName: String) {
+        scope.launch {
+            val path = cacheDir() + "/shared/$fileName"
+            withContext(Dispatchers.IO) { Disk.write(path, xml.encodeToByteArray()) }
+            Phone.shareFile(path, "application/gpx+xml", fileName)
+        }
+    }
+
+    // ---- G18 place collections ----
+
+    fun createPlaceCollection(name: String) {
+        if (name.isBlank()) return
+        settings.placeCollections = PlaceCollectionStore.create(
+            settings.placeCollections, name, "col-${nowMillis()}",
+        )
+        mapTick++
+    }
+
+    fun renamePlaceCollection(id: String, name: String) {
+        if (name.isBlank()) return
+        settings.placeCollections = PlaceCollectionStore.rename(settings.placeCollections, id, name)
+        mapTick++
+    }
+
+    fun movePlaceCollection(id: String, up: Boolean) {
+        settings.placeCollections = if (up) {
+            PlaceCollectionStore.moveUp(settings.placeCollections, id)
+        } else {
+            PlaceCollectionStore.moveDown(settings.placeCollections, id)
+        }
+        mapTick++
+    }
+
+    fun assignPlaceToCollection(placeId: String, collectionId: String?) {
+        settings.placeCollections = if (collectionId == null) {
+            PlaceCollectionStore.removePlace(settings.placeCollections, placeId)
+        } else {
+            PlaceCollectionStore.assignPlace(settings.placeCollections, placeId, collectionId)
+        }
+        mapTick++
+    }
+
+    /** Delete a collection; places are preserved unless [deletePlacesToo] is explicit. */
+    fun deletePlaceCollection(id: String, deletePlacesToo: Boolean = false) {
+        val doomed = PlaceCollectionStore.placesToDelete(settings.placeCollections, id, deletePlacesToo)
+        settings.placeCollections = PlaceCollectionStore.deleteCollection(
+            settings.placeCollections, id, deletePlacesToo,
+        )
+        if (doomed.isNotEmpty()) {
+            settings.saved = settings.saved.filterNot { it.id in doomed }
+        }
+        mapTick++
+    }
+
+    // ---- G19 travel-mode hysteresis ----
+
+    private val borderHysteresis = BorderHysteresisTracker()
+    private var lastTravelFix: LatLng? = null
+
+    private fun updateTravelMode(f: Fix) {
+        if (AppSettings.travelMode != TravelModeSetting.AUTO) {
+            AppSettings.travelImperialOverride = null
+            lastTravelFix = f.coord
+            return
+        }
+        val previous = lastTravelFix
+        val moved = previous?.distanceTo(f.coord) ?: 0.0
+        lastTravelFix = f.coord
+        val current = AppSettings.travelImperialOverride
+            ?: TravelModeResolver.isImperialCountry(systemCountry())
+        val next = borderHysteresis.update(systemCountry(), moved, nowMillis(), current)
+        if (AppSettings.travelImperialOverride == null || next != current) {
+            AppSettings.travelImperialOverride = next
+            mapTick++
+        }
+    }
+
+    // ---- G20 planned-route simulation ----
+
+    var simulation by mutableStateOf(RouteSimulationState()); private set
+    private var simulationJob: Job? = null
+
+    /** Explicitly user-started from a planned route; never from live GPS. */
+    fun startRouteSimulation() {
+        val d = directions ?: return
+        val route = d.route ?: return
+        if (nav != null || simulation.active || d.transit) return
+        val n = Navigator(route, d.destination, d.stops, scope, quiet = true)
+        simulation = RouteSimulationEngine.started(d.destination.name, route.id)
+        nav = n
+        n.onFinished = { if (nav === n) stopRouteSimulation() }
+        n.onRouteChanged = { mapTick++ }
+        navigationStartedAtMs = nowMillis()
+        location.setNavigating(true, walking = route.mode == TravelMode.WALK)
+        var last = elapsedRealtime()
+        simulationJob = scope.launch {
+            while (isActive && simulation.active) {
+                delay(100)
+                val tick = elapsedRealtime()
+                val delta = tick - last
+                last = tick
+                if (simulation.paused) continue
+                val (next, step) = RouteSimulationEngine.step(
+                    route.polyline, route.durationSeconds, simulation, delta,
+                )
+                simulation = next
+                if (step != null) {
+                    n.handle(
+                        Fix(
+                            lat = step.position.lat, lng = step.position.lng,
+                            accuracy = 5.0, speed = step.speedMps, course = step.bearing,
+                            altitude = 0.0, timeMillis = nowMillis(), elapsedMs = tick,
+                        ),
+                    )
+                    mapTick++
+                    if (step.finished) {
+                        stopRouteSimulation()
+                        break
+                    }
+                }
+            }
+        }
+        mapTick++
+    }
+
+    fun toggleSimulationPause() {
+        simulation = RouteSimulationEngine.toggledPause(simulation)
+        mapTick++
+    }
+
+    fun cycleSimulationSpeed() {
+        simulation = RouteSimulationEngine.cycledSpeed(simulation)
+        mapTick++
+    }
+
+    /** Clean exit: ticker cancelled, simulated navigator stopped, prior state restored. */
+    fun stopRouteSimulation() {
+        simulationJob?.cancel()
+        simulationJob = null
+        simulation = RouteSimulationEngine.stopped(simulation)
+        nav?.stop()
+        nav = null
+        glide.stop()
+        location.setNavigating(false)
+        navigationStartedAtMs = 0L
+        mapTick++
     }
 
     fun endNavigation() {
@@ -4212,6 +4434,11 @@ class AppModel {
      */
     fun onConnectivityObserved() {
         val online = Connectivity.online
+        // G20 isolation: no live-probe refresh while a simulation owns navigation.
+        if (SimulationIsolationPolicy.blocksLiveProbes(simulation.active)) {
+            lastKnownOnline = online
+            return
+        }
         if (online != lastKnownOnline) {
             lastKnownOnline = online
             nav?.onConnectivityChanged(online)
@@ -4223,7 +4450,10 @@ class AppModel {
     }
 
     private fun locationChanged(f: Fix) {
+        // G20 isolation: while a simulation owns navigation, real GPS fixes never steer it.
+        if (SimulationIsolationPolicy.blocksRealGps(simulation.active)) return
         onConnectivityObserved()
+        updateTravelMode(f)
         // An explicit "centre on me" may legitimately accept a fresh approximate fix even when the
         // route planner must not use it. Consume that intent before the route-fix gate.
         val recentered = tryApplyPendingRecenter()
@@ -4328,6 +4558,8 @@ class AppModel {
 
     /** The next turn and arrival time on the lock screen: Android's drive notification, the iPhone's Live Activity. */
     private fun driveNote(n: Navigator) {
+        // G20 isolation: simulated drives never reach the Lock Screen / Watch.
+        if (SimulationIsolationPolicy.blocksLiveProbes(simulation.active)) return
         // G1 review: rerouting/arrival must push even before progress exists.
         if (n.progress == null && !n.rerouting && !n.arrived) return
         val state = TurnStates.of(n)

@@ -531,11 +531,28 @@ object Fmt {
     private val country: String get() = systemCountry()
     private val autoImperial: Boolean get() = country in setOf("US", "GB", "LR", "MM", "UK")
 
+    /** G19: hysteresis-stable imperial flag (override wins over raw country detection). */
+    val imperialEffective: Boolean get() = AppSettings.travelImperialOverride ?: autoImperial
+
     val metric: Boolean
-        get() = when (AppSettings.units) {
-            UnitsMode.METRIC -> true
-            UnitsMode.IMPERIAL, UnitsMode.YARDS -> false
-            UnitsMode.AUTO -> !autoImperial
+        get() = when (AppSettings.travelMode) {
+            TravelModeSetting.MANUAL_METRIC -> true
+            TravelModeSetting.MANUAL_IMPERIAL -> false
+            TravelModeSetting.AUTO -> !imperialEffective
+            TravelModeSetting.OFF -> when (AppSettings.units) {
+                UnitsMode.METRIC -> true
+                UnitsMode.IMPERIAL, UnitsMode.YARDS -> false
+                UnitsMode.AUTO -> !autoImperial
+            }
+        }
+
+    /** G19: effective 24-hour clock (travel mode wins; OFF keeps the device setting). */
+    val hour24: Boolean
+        get() = when (AppSettings.travelMode) {
+            TravelModeSetting.MANUAL_METRIC -> true
+            TravelModeSetting.MANUAL_IMPERIAL -> false
+            TravelModeSetting.AUTO -> !imperialEffective
+            TravelModeSetting.OFF -> h24
         }
 
     /** The UK word for the big roads: "motorways" in Britain and Ireland whatever the units, else "highways". */
@@ -635,7 +652,7 @@ object Fmt {
     fun time(epochMillis: Long): String = LocalFormat.time(epochMillis)
 
     fun clock(text: String): String {
-        if (!h24) {
+        if (!hour24) {
             return Regex("""(?<![\d:.])(\d{1,2}):(\d{2})(?![\d:])(?![\s\u202F\u00A0]?(?:[AaPp]\.?[Mm]))""").replace(text) { m ->
                 val h = m.groupValues[1].toInt()
                 val min = m.groupValues[2]

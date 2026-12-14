@@ -554,6 +554,18 @@ class KiteMap(private val model: AppModel) {
             insert(l)
         }
 
+        // G16 GPX preview: dashed purple track segments (breaks preserved) + waypoint dots.
+        src("vela-gpx")
+        val gpxLine = line("vela-gpx-line", "vela-gpx", c(0x9333EA), 5f)
+            .withProperties(lineDasharray(arrayOf(0.5f, 1.8f)), lineWidth(routeWidth(5f)), lineOpacity(0.95f))
+        insert(gpxLine)
+        src("vela-gpx-wpt")
+        style.addLayer(CircleLayer("vela-gpx-wpt", "vela-gpx-wpt").withProperties(
+            circleRadius(6f),
+            circleColor(c(0x9333EA)),
+            circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(2f),
+        ))
+
         src("vela-rail")
         // The context network stays under the selected trip/route; the active line remains on top.
         fun insertBelowRoute(l: Layer) {
@@ -926,6 +938,7 @@ class KiteMap(private val model: AppModel) {
         renderCameras(style)
         renderLiveCams(m, style)
         renderTransitLines(style)
+        renderGpx(style)
         renderTransitDots(style)
         renderTransitStops(style)
         renderTransitVehicles(style)
@@ -1095,6 +1108,20 @@ class KiteMap(private val model: AppModel) {
             listOf(polyline(m.points), point(m.a, mapOf("end" to "a")), point(m.b, mapOf("end" to "b")))
         } else listOf(point(first!!, mapOf("end" to "a"))))
     }
+
+    /** G16: GPX preview segments drawn as-is (never joined across segment breaks). */
+    private fun renderGpx(style: Style) {
+        val doc = model.gpxPreview
+        val key = doc?.let { "${it.name}:${it.segmentCount}:${it.pointCount}" } ?: ""
+        if (key == lastGpxKey) return
+        lastGpxKey = key
+        setShape(style, "vela-gpx", doc?.segments.orEmpty()
+            .filter { it.size >= 2 }
+            .map { segment -> polyline(segment.map { it.point }) })
+        setShape(style, "vela-gpx-wpt", doc?.waypoints.orEmpty().map { point(it.point) })
+    }
+
+    private var lastGpxKey = ""
 
     private fun renderTransitLines(style: Style) {
         val s = model.settings
