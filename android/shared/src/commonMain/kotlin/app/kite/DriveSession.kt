@@ -2,6 +2,7 @@ package app.kite
 
 import app.kite.core.*
 import app.kite.ui.Banner
+import kotlin.math.abs
 
 /** What the lock screen shows during a drive: the next turn and when you'll arrive. */
 data class TurnState(
@@ -17,6 +18,14 @@ data class TurnState(
     val arrived: Boolean,
     /** The next turn's kind, for the arrow on Android's bigger notification. */
     val type: ManeuverType = ManeuverType.STRAIGHT,
+    /** G1: Dynamic Island compact form of [distance]; defaults keep Android compiling untouched. */
+    val compactDistance: String = "",
+    /** G1: localized "Arrive 14:22" / "Příjezd 14:22" (never hardcoded English in the widget). */
+    val etaLabel: String = "",
+    val arrivedShort: String = "",
+    val rerouting: Boolean = false,
+    /** Adopted-route revision: any change pushes immediately (see LiveActivityPolicy). */
+    val routeRevision: Long = 0L,
 )
 
 /**
@@ -42,14 +51,22 @@ object TurnStates {
             title = if (m == null || p == null) "To ${n.destination.name}" else "${Fmt.distance(p.distanceToNext)} · ${SpokenText.forScreen(m.instruction)}"
             text = if (p == null) "Tap to go back to the map" else "Arrive ${Fmt.arrival(p.remainingSeconds)} · ${Fmt.distance(p.remainingMeters)} to go"
         }
+        val czech = AppSettings.appLanguage == AppLanguage.CS
+        val distance = p?.let { Fmt.distance(it.distanceToNext) } ?: ""
+        val arrivalClock = Fmt.arrival(left)
         return TurnState(title, text,
             symbol = m?.let { symbol(it.type) } ?: "arrow.up",
-            distance = p?.let { Fmt.distance(it.distanceToNext) } ?: "",
-            instruction = if (n.arrived) "You've arrived" else Banner.headline(m),
+            distance = distance,
+            instruction = if (n.arrived) LiveActivityPolicy.arrivedLabel(czech) else Banner.headline(m),
             road = if (n.arrived) null else m?.road,
-            arrival = Fmt.arrival(left),
+            arrival = arrivalClock,
             arrived = n.arrived,
-            type = if (n.arrived) ManeuverType.ARRIVE else m?.type ?: ManeuverType.STRAIGHT)
+            type = if (n.arrived) ManeuverType.ARRIVE else m?.type ?: ManeuverType.STRAIGHT,
+            compactDistance = LiveActivityPolicy.compactDistance(distance),
+            etaLabel = LiveActivityPolicy.etaLabel(arrivalClock, czech),
+            arrivedShort = LiveActivityPolicy.arrivedShort(czech),
+            rerouting = n.rerouting,
+            routeRevision = n.routeGeneration * 31L + abs(n.route.id.hashCode().toLong()))
     }
 
     /** The iPhone's arrow for a turn (an SF Symbol name). */

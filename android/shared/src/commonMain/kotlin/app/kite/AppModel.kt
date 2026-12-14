@@ -676,6 +676,9 @@ class AppModel {
 
     init {
         AppLanguageChoice.language = AppSettings.appLanguage
+        // G1: no navigation is running at construction, so any Live Activity left behind
+        // by a crash/force-quit is an orphan — end it immediately on (re)launch.
+        DriveSession.stop()
         location.onUpdate = { locationChanged(it) }
         // Kite.start() may already have seeded a cached fix before this model existed. Publish a
         // genuinely current one through the same path as a live fix; an old cache must not start

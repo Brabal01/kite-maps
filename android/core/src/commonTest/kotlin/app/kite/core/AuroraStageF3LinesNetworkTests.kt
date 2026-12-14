@@ -439,4 +439,31 @@ class AuroraStageF3LinesNetworkTests {
         val widths = styles.map { it.width }.toSet()
         assertTrue(widths.size >= 5, "width alone separates most modes: $widths")
     }
+
+    @Test
+    fun mergedLineBandsRespectEnabledModesFilter() {
+        // G-1 parity tweak: Apple passes transitFilterModes exactly like MapLibre, so a
+        // merged {TRAM, BUS} line with only BUS enabled expands to a BUS band only.
+        val merged = line(
+            "12", TransitLeg.Vehicle.TRAM,
+            setOf(TransitFilterMode.TRAM, TransitFilterMode.BUS),
+            street,
+        )
+        val busOnly = TransitCorridorPlanner.bandsFor(
+            listOf(merged), zoom = 15.0, enabledModes = setOf(TransitFilterMode.BUS),
+        )
+        assertEquals(listOf(TransitFilterMode.BUS), busOnly.map { it.mode })
+        assertEquals(0.0, busOnly.single().offsetPt, 1e-9, "single active mode needs no band fan-out")
+        val tramOnly = TransitCorridorPlanner.bandsFor(
+            listOf(merged), zoom = 15.0, enabledModes = setOf(TransitFilterMode.TRAM),
+        )
+        assertEquals(listOf(TransitFilterMode.TRAM), tramOnly.map { it.mode })
+        // Both enabled: both bands, mode-ordered, geometry untouched.
+        val both = TransitCorridorPlanner.bandsFor(
+            listOf(merged), zoom = 15.0,
+            enabledModes = setOf(TransitFilterMode.TRAM, TransitFilterMode.BUS),
+        )
+        assertEquals(listOf(TransitFilterMode.TRAM, TransitFilterMode.BUS), both.map { it.mode })
+        assertEquals(street, merged.points)
+    }
 }

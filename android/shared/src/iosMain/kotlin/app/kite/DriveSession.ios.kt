@@ -1,5 +1,7 @@
 package app.kite
 
+import app.kite.core.LiveActivityPolicy
+
 /**
  * The lock screen's next turn on iPhone is a Live Activity, which Apple only lets Swift start. The
  * small Swift part of the iPhone app implements this and hands it to Kite at launch ([LiveTurns.bridge]).
@@ -8,6 +10,8 @@ interface LiveTurnBridge {
     fun start(destination: String, state: TurnState)
     fun update(state: TurnState)
     fun end()
+    /** End every activity left behind by a previous run (crash/force-quit orphans). */
+    fun cleanupOrphans()
 }
 
 object LiveTurns {
@@ -18,35 +22,47 @@ object LiveTurns {
 actual object DriveSession {
     private var destination: String? = null
     private var started = false
-    private var last: TurnState? = null
+    private var lastPayload: app.kite.core.LiveTurnPayload? = null
     private var lastAt = 0L
 
     actual fun start(destination: String) {
         this.destination = destination
         started = false
-        last = null
+        lastPayload = null
         LiveTurns.bridge?.end()
     }
 
     actual fun show(state: TurnState) {
         val b = LiveTurns.bridge ?: return
         val d = destination ?: return
+        val payload = LiveActivityPolicy.payload(
+            symbol = state.symbol,
+            distance = state.distance,
+            instruction = state.instruction,
+            road = state.road,
+            arrival = state.arrival,
+            czech = AppSettings.appLanguage == app.kite.core.AppLanguage.CS,
+            rerouting = state.rerouting,
+            arrived = state.arrived,
+            routeRevision = state.routeRevision,
+        )
         if (!started) {
             started = true
             b.start(d, state)
-            last = state; lastAt = elapsedRealtime()
+            lastPayload = payload; lastAt = elapsedRealtime()
             return
         }
-        // Only when what's shown changes, and at most every two seconds (except on arrival).
-        if (state == last || (elapsedRealtime() - lastAt < 2_000 && !state.arrived)) return
-        last = state; lastAt = elapsedRealtime()
+        // G1 policy: reroutes/maneuver changes/arrivals push immediately; steady ticks
+        // throttle to 2s and identical payloads never reach ActivityKit.
+        if (!LiveActivityPolicy.shouldPush(lastPayload, payload, elapsedRealtime() - lastAt)) return
+        lastPayload = payload; lastAt = elapsedRealtime()
         b.update(state)
     }
 
     actual fun stop() {
         destination = null
         started = false
-        last = null
+        lastPayload = null
         LiveTurns.bridge?.end()
     }
 }

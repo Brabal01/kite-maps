@@ -51,6 +51,7 @@ private fun transitNetworkPolylines(
     satellite: Boolean,
     zoom: Double,
     focusedLineKey: String?,
+    enabledModes: Set<TransitFilterMode>,
 ): List<MapPolylineItem> {
     if (cacheKey == transitOverlayCacheKey) return transitOverlayCache
     val out = ArrayList<MapPolylineItem>()
@@ -58,7 +59,7 @@ private fun transitNetworkPolylines(
     // F3: deterministic mode draw order (metro first … ferry last); merged multi-mode
     // lines expand into one band per active mode at street zoom so Bus never hides
     // under Tram, with cased emphasis below street zoom.
-    for (band in TransitCorridorPlanner.bandsFor(lines, zoom)) {
+    for (band in TransitCorridorPlanner.bandsFor(lines, zoom, enabledModes = enabledModes)) {
         val line = band.line
         val style = TransitStyle.overviewLineStyle(line, colorMode, dark, satellite, modeOverride = band.mode)
         val key = TransitLayers.lineKey(line)
@@ -422,6 +423,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             satellite = s.satellite,
             zoom = cameraZoom,
             focusedLineKey = model.transitFocusedLineKey,
+            enabledModes = s.transitFilterModes,
         )
         // Line names from the one policy: trunk labels at city overview, every capped label
         // from street zoom, one pin per real name on a shared corridor, anchored by arc length.

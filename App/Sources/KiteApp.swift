@@ -14,7 +14,12 @@ struct KiteApp: App {
     init() {
         AppleMaps.shared.bridge = AppleMapHostBridge()
         AppleDirections.shared.bridge = AppleDirectionsHost()
-        if #available(iOS 16.2, *) { LiveTurns.shared.bridge = LiveTurn() }
+        if #available(iOS 16.2, *) {
+            let liveTurn = LiveTurn()
+            LiveTurns.shared.bridge = liveTurn
+            // G1: a Live Activity left by a crash/force-quit is an orphan — clean it now.
+            liveTurn.cleanupOrphans()
+        }
     }
 
     var body: some Scene {
