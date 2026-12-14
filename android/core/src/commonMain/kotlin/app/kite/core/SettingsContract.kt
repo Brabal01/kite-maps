@@ -373,6 +373,8 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("saved", "[]"),
         SettingsPreferenceSpec("recents", "[]"),
         SettingsPreferenceSpec("recentPlaces", "[]"),
+        // Stage A-1 optional additions (backward-compatible defaults; historical keys above frozen).
+        SettingsPreferenceSpec("highContrastDayNav", "false"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

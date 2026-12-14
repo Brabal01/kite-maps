@@ -230,7 +230,7 @@ private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: Transit
 fun EndpointsCard(model: AppModel, state: DirectionsState) {
     val dark = LocalDark.current
     if (state.stops.isEmpty() && state.origin == null) { SlimEndpoints(model, state); return }
-    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(start = 6.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+    Row(Modifier.padding(horizontal = KSpace.md).fillMaxWidth().glass(KRadius.panel).padding(start = 6.dp, end = 10.dp, top = KSpace.xs, bottom = KSpace.xs),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
@@ -283,8 +283,8 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
         else -> NavText.pick("Moje poloha", "Your location")
     }
     val toValue = if (state.reversed) NavText.pick("Moje poloha", "Your location") else state.destination.name
-    Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(min = 72.dp)
-        .auroraPanel(RoundedCornerShape(26.dp)).padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+    Row(Modifier.padding(horizontal = KSpace.sm).fillMaxWidth().heightIn(min = 72.dp)
+        .auroraPanel(KRadius.sheet).padding(start = KSpace.xxs, end = KSpace.xs, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
@@ -293,7 +293,7 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
             Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
                 if (state.reversed) model.pickingDestination = true else model.pickingOrigin = true
             }, verticalArrangement = Arrangement.Center) {
-                Text(NavText.pick("Odkud", "From"), fontSize = 12.sp, lineHeight = 14.sp,
+                Text(NavText.pick("Odkud", "From"), fontSize = 12.sp, lineHeight = KType.caption2Line,
                     fontWeight = FontWeight.SemiBold, color = Aurora.accent(dark))
                 Text(fromValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -301,7 +301,7 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
             Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
                 model.pickingDestination = true
             }, verticalArrangement = Arrangement.Center) {
-                Text(NavText.pick("Kam", "To"), fontSize = 12.sp, lineHeight = 14.sp,
+                Text(NavText.pick("Kam", "To"), fontSize = 12.sp, lineHeight = KType.caption2Line,
                     fontWeight = FontWeight.SemiBold, color = Aurora.mint(dark))
                 Text(toValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -549,7 +549,7 @@ fun TripHeader(model: AppModel) {
     val picked = d.route
     if (!d.transit && picked != null) {
         val bestSec = d.current.minOfOrNull { it.durationSeconds } ?: picked.durationSeconds
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(horizontal = KSpace.md).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ModeTabs(model, d)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
@@ -576,9 +576,9 @@ fun TripHeader(model: AppModel) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .auroraCard(RoundedCornerShape(16.dp), selected = isSelected)
+                            .auroraCard(KRadius.chip, selected = isSelected)
                             .clickable { model.selectRoute(i) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = KSpace.sm, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -637,7 +637,7 @@ fun TripHeader(model: AppModel) {
         }
         return
     }
-    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.padding(horizontal = KSpace.md).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(KSpace.sm)) {
         ModeTabs(model, d)
         Row(verticalAlignment = Alignment.Top) {
             Box(Modifier.weight(1f)) {

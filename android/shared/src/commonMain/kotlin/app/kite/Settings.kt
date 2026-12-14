@@ -7,7 +7,9 @@ import app.kite.core.*
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
-enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"), LIGHT("Light"), DARK("Dark"), SUNRISE_SUNSET("Sunrise / Sunset")
+}
 
 enum class MapEngineKind(val label: String) { APPLE("Apple Maps"), MAPLIBRE("MapLibre") }
 
@@ -56,6 +58,8 @@ object AppSettings {
 
     var theme: ThemeMode by Pref("theme", { p -> ThemeMode.entries.firstOrNull { it.name == p.getString("theme") } ?: ThemeMode.SYSTEM },
         { e, v -> e.putString("theme", v.name) })
+    /** Stage A-1 optional: high-contrast (dark-palette) navigation surfaces in daytime. Default off. */
+    var highContrastDayNav by bool("highContrastDayNav")
     /**
      * Stage G: English is the default even on a Czech phone. An explicit saved choice, including
      * the legacy `language` key, survives; the system locale is not consulted unless both are absent.

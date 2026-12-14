@@ -90,6 +90,17 @@ private fun hex(v: Long) = Color(0xFF000000 or v)
 /** Turn-by-turn: the see-through turn strip, map buttons, and the slim trip bar. */
 @Composable
 fun NavigationOverlay(model: AppModel, nav: Navigator) {
+    // High-contrast daytime navigation (A6 opt-in): in light appearance the whole navigation
+    // stack renders with the dark palette for maximum sunlight readability. Default off.
+    if (AppSettings.highContrastDayNav && !LocalDark.current) {
+        CompositionLocalProvider(LocalDark provides true) { NavigationOverlayContent(model, nav) }
+    } else {
+        NavigationOverlayContent(model, nav)
+    }
+}
+
+@Composable
+private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
     val dark = LocalDark.current
     val ctx = Phone
     var showSteps by remember { mutableStateOf(false) }
@@ -1516,7 +1527,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .glass(RoundedCornerShape(16.dp))
+                    .glass(KRadius.chip)
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

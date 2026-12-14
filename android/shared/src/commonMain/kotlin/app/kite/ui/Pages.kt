@@ -843,6 +843,9 @@ private fun MapSettings(model: AppModel) {
         PickRow(SettingsText.pick("Motiv", "Theme", lang), FeatureRole.THEME,
             s.theme, ThemeMode.entries.toList(), { SettingsText.theme(it, lang) }) { s.theme = it }
         RowDivider()
+        ToggleRow(SettingsText.pick("Kontrastní navigace ve dne", "High-contrast navigation in daytime", lang),
+            FeatureRole.THEME, s.highContrastDayNav) { s.highContrastDayNav = it }
+        RowDivider()
         ToggleRow(SettingsText.pick("Satelitní / hybridní mapa", "Satellite / Hybrid map", lang),
             FeatureRole.SATELLITE, s.satellite) { s.satellite = it }
         RowDivider()

@@ -41,6 +41,9 @@ expect val isDebugBuild: Boolean
 /** The phone's Reduce Motion / remove-animations accessibility setting. */
 expect fun reduceMotionEnabled(): Boolean
 
+/** The phone's Reduce Transparency accessibility setting (surfaces go opaque when on). */
+expect fun reduceTransparencyEnabled(): Boolean
+
 /** A short buzz: a tick for a tap on the map, or a longer one for a long press. */
 expect fun haptic(long: Boolean = false)
 

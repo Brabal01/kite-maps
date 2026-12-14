@@ -147,6 +147,8 @@ class AuroraStageFSettingsTests {
             "wazeKinds", "wazeOnMap", "wazeVoice", "wazeMaxAge", "wazeHeatmap", "policeRisk", "policeAircraft",
             "parkingButton", "autoDrive", "cleanCar", "trip", "liveCams", "liveRoadCams", "liveWebcams",
             "liveCamsOnRoute", "home", "work", "parking", "welcomed", "defaultMode", "saved", "recents", "recentPlaces",
+            // Stage A-1 optional addition (default off; every historical key/default above unchanged).
+            "highContrastDayNav",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)

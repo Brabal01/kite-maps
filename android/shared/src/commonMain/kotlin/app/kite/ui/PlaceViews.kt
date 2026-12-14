@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun PlaceHeader(model: AppModel, place: Place) {
     if (place.isTransitStopSheet) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = KSpace.md).padding(bottom = KSpace.sm),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val saved = AppSettings.isSaved(place)
             Box(Modifier.width(80.dp), contentAlignment = Alignment.CenterStart) {
@@ -490,11 +490,11 @@ fun DepartureBoard(model: AppModel, place: Place) {
     LaunchedEffect(activeFilter, filter) { if (activeFilter == null) filter = null }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (place.isTransitStopSheet && services.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().auroraCard(RoundedCornerShape(22.dp))) {
+            Column(Modifier.fillMaxWidth().auroraCard(KRadius.card)) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).tap { linesOpen = !linesOpen }
                     .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Aurora.ctaGradient),
+                    horizontalArrangement = Arrangement.spacedBy(KSpace.sm)) {
+                    Box(Modifier.size(40.dp).clip(KRadius.tile).background(Aurora.ctaGradient),
                         contentAlignment = Alignment.Center) {
                         Icon(vehicleIcon(services.first().vehicle), null, tint = Color.White)
                     }
@@ -538,7 +538,7 @@ fun DepartureBoard(model: AppModel, place: Place) {
                     Text("No departures from ${b.provider.label} at this stop right now.", fontSize = KType.subheadline, color = secondaryText)
                 }
                 error?.let { Text(it, color = Vela.warnText(dark), fontSize = 13.sp) }
-                if (visible.isNotEmpty()) Column(Modifier.fillMaxWidth().auroraCard(RoundedCornerShape(22.dp))) {
+                if (visible.isNotEmpty()) Column(Modifier.fillMaxWidth().auroraCard(KRadius.card)) {
                     val shown = if (showMore) visible else visible.take(8)
                     shown.forEachIndexed { index, d ->
                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Aurora.border(dark))
@@ -626,11 +626,23 @@ private fun DepartureRow(d: Transitous.Departure, stale: Boolean, asOf: Long, on
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.widthIn(max = 112.dp)) {
             Text(Fmt.time(d.time), fontSize = 18.sp, fontWeight = FontWeight.Bold,
                 color = if (live) Aurora.mint(dark) else primaryText)
-            Text(status, fontSize = 13.sp, textAlign = TextAlign.End, color = when {
-                d.cancelled || live && late > 0 -> if (dark) Vela.closedDark else Vela.closed
+            // Status is never color alone (A4): icon shape + text label together.
+            val statusColor = when {
+                d.cancelled || live && late > 0 -> Aurora.danger(dark)
                 live -> Aurora.mint(dark)
                 else -> secondaryText
-            })
+            }
+            val statusIcon = when {
+                d.cancelled -> Icons.Filled.Cancel
+                stale -> Icons.Filled.History
+                !live -> Icons.Filled.Schedule
+                late != 0 -> Icons.Filled.Schedule
+                else -> Icons.Filled.FiberManualRecord
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Icon(statusIcon, null, tint = statusColor, modifier = Modifier.size(12.dp))
+                Text(status, fontSize = 13.sp, textAlign = TextAlign.End, color = statusColor)
+            }
             if (!stale && !d.cancelled && d.time - asOf in 0L..3599999L)
                 Text(countdown(d.time, asOf), fontSize = 12.sp, color = secondaryText)
         }

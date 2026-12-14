@@ -62,6 +62,8 @@ actual fun reduceMotionEnabled(): Boolean = runCatching {
     ) == 0f
 }.getOrDefault(false)
 
+actual fun reduceTransparencyEnabled(): Boolean = false
+
 actual fun haptic(long: Boolean) {
     AndroidHost.activity?.window?.decorView?.performHapticFeedback(
         if (long) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CLOCK_TICK)

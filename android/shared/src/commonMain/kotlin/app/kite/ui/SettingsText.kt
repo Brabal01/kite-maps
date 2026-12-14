@@ -31,6 +31,7 @@ object SettingsText {
         ThemeMode.SYSTEM -> pick("Systém", "System", lang)
         ThemeMode.LIGHT -> pick("Světlý", "Light", lang)
         ThemeMode.DARK -> pick("Tmavý", "Dark", lang)
+        ThemeMode.SUNRISE_SUNSET -> pick("Východ a západ slunce", "Sunrise / Sunset", lang)
     }
 
     fun units(mode: UnitsMode, lang: AppLanguage = language): String = when (mode) {

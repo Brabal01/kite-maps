@@ -2,12 +2,19 @@
 
 package app.kite
 
+import kotlinx.coroutines.delay
+import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -27,7 +34,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -49,25 +59,28 @@ import kotlin.math.roundToInt
  * Light mode anchors to R01/R02/R03/R09/R10; dark mode adapts to the deep-navy palette of R04/R05/R06/R07/R08.
  */
 object Aurora {
-    val lightCanvas = Color(0xFFF2F6FB)
-    val darkCanvas = Color(0xFF091329)
+    // Values come from core ThemeTokens (single source of truth, contrast-tested there).
+    // Dark follows the A3 spec palette; the gradient start is tuned #008CFF -> #006ED6 so
+    // white text clears WCAG AA (>= 4.5:1) on BOTH endpoints (core Contrast tests pin this).
+    val lightCanvas = Color(ThemeTokens.LIGHT_CANVAS)
+    val darkCanvas = Color(ThemeTokens.DARK_CANVAS)
 
-    val lightPanel = Color(0xFFFFFFFF)
-    val darkPanel = Color(0xFF132342)
-    val darkPanelEnd = Color(0xFF182843)
+    val lightPanel = Color(ThemeTokens.LIGHT_PANEL)
+    val darkPanel = Color(ThemeTokens.DARK_PANEL)
+    val darkPanelEnd = Color(ThemeTokens.DARK_PANEL_END)
 
-    val lightCard = Color(0xFFF1F5FC)
-    val darkCard = Color(0xFF1B304F)
-    val darkCardElevated = Color(0xFF223958)
+    val lightCard = Color(ThemeTokens.LIGHT_CARD)
+    val darkCard = Color(ThemeTokens.DARK_CARD)
+    val darkCardElevated = Color(ThemeTokens.DARK_CARD_RAISED)
 
-    val lightTextPrimary = Color(0xFF10132D)
-    val darkTextPrimary = Color(0xFFF5F7FF)
+    val lightTextPrimary = Color(ThemeTokens.LIGHT_TEXT_PRIMARY)
+    val darkTextPrimary = Color(ThemeTokens.DARK_TEXT_PRIMARY)
 
-    val lightTextSecondary = Color(0xFF505477)
-    val darkTextSecondary = Color(0xFFC0CDE4)
+    val lightTextSecondary = Color(ThemeTokens.LIGHT_TEXT_SECONDARY)
+    val darkTextSecondary = Color(ThemeTokens.DARK_TEXT_SECONDARY)
 
-    val lightAccent = Color(0xFF0648F6)
-    val darkAccent = Color(0xFF53DEFF)
+    val lightAccent = Color(ThemeTokens.LIGHT_ACCENT)
+    val darkAccent = Color(ThemeTokens.DARK_ACCENT)
 
     val lightViolet = Color(0xFF5430EB)
     val darkViolet = Color(0xFF9D8AF8)
@@ -86,15 +99,16 @@ object Aurora {
     val favoritePinkDark = Color(0xFFFF68B2)
 
     val cyanEdge = Color(0xFF40DAF7)
-    val ctaStart = Color(0xFF006EAB)
+    // Primary gradient reserved for main CTAs and the maneuver hierarchy only.
+    val ctaStart = Color(ThemeTokens.GRADIENT_START)
     val ctaMid = Color(0xFF1054D6)
-    val ctaEnd = Color(0xFF4536BB)
+    val ctaEnd = Color(ThemeTokens.GRADIENT_END)
 
     val routeBlueLight = Color(0xFF0055FF)
     val routeBlueDark = Color(0xFF00A8FF)
 
-    val guidanceGradient = Brush.horizontalGradient(listOf(Color(0xFF00699E), Color(0xFF0753C9), Color(0xFF4731BC)))
-    val ctaGradient = Brush.horizontalGradient(listOf(ctaStart, ctaMid, ctaEnd))
+    val guidanceGradient = Brush.horizontalGradient(listOf(ctaStart, ctaEnd))
+    val ctaGradient = Brush.horizontalGradient(listOf(ctaStart, ctaEnd))
     val mintGradient = Brush.horizontalGradient(listOf(mintBright, mintDark, cyanEdge))
     val searchDarkGradient = Brush.horizontalGradient(listOf(Color(0xF20C192E), Color(0xF3152645)))
     val transitDarkGradient = Brush.horizontalGradient(listOf(Color(0xFF0B5D6B), Color(0xFF0D7D82), Color(0xFF11A89D)))
@@ -118,7 +132,13 @@ object Aurora {
         Brush.verticalGradient(listOf(Color(0xFAFFFFFF), Color(0xFAFCFBFF)))
     }
 
-    fun glassFill(dark: Boolean): Color = if (dark) Color(0xF410203B) else Color(0xF2FFFFFF)
+    fun glassFill(dark: Boolean, opaque: Boolean = false): Color =
+        if (opaque) panel(dark) else if (dark) Color(0xF410203B) else Color(0xF2FFFFFF)
+
+    /** Semantic state colors (always paired with text/shape elsewhere — never color alone). */
+    fun success(dark: Boolean): Color = Color(if (dark) ThemeTokens.SUCCESS_DARK else ThemeTokens.SUCCESS_LIGHT)
+    fun danger(dark: Boolean): Color = Color(if (dark) ThemeTokens.DANGER_DARK else ThemeTokens.DANGER_LIGHT)
+    fun warning(dark: Boolean): Color = Color(if (dark) ThemeTokens.WARNING_DARK else ThemeTokens.WARNING_TEXT_LIGHT)
 }
 
 /**
@@ -129,10 +149,10 @@ object Vela {
     val teal = Aurora.mintLight
     val tealLight = Aurora.mintDark
     val routeBlue = Aurora.routeBlueLight
-    val open = Color(0xFF007D65)
-    val openDark = Color(0xFF36EE9D)
-    val closed = Color(0xFFDC2626)
-    val closedDark = Color(0xFFF87171)
+    val open = Color(ThemeTokens.SUCCESS_LIGHT)
+    val openDark = Color(ThemeTokens.SUCCESS_DARK)
+    val closed = Color(ThemeTokens.DANGER_LIGHT)
+    val closedDark = Color(ThemeTokens.DANGER_DARK)
     val star = Color(0xFFF9AB00)
     val camera = Color(0xFFFF8A00)
     val police = Color(0xFF0055FF)
@@ -160,6 +180,35 @@ object AuroraSettings {
     val groupGap = 8.dp
 }
 
+/** 4/8pt spacing grid (A1). Values mirror core `ThemeTokens.Space` exactly. */
+object KSpace {
+    val xxs = ThemeTokens.Space.XXS.dp
+    val xs = ThemeTokens.Space.XS.dp
+    val sm = ThemeTokens.Space.SM.dp
+    val md = ThemeTokens.Space.MD.dp
+    val lg = ThemeTokens.Space.LG.dp
+    val xl = ThemeTokens.Space.XL.dp
+}
+
+/** Corner-radius scale (A1). Values mirror core `ThemeTokens.Radius`. */
+object KRadius {
+    val tile = RoundedCornerShape(ThemeTokens.Radius.TILE.dp)
+    val chip = RoundedCornerShape(ThemeTokens.Radius.CHIP.dp)
+    val card = RoundedCornerShape(ThemeTokens.Radius.CARD.dp)
+    val panel = RoundedCornerShape(ThemeTokens.Radius.PANEL.dp)
+    val sheet = RoundedCornerShape(ThemeTokens.Radius.SHEET.dp)
+}
+
+/** Surface elevation shadow scale (A1): cards < floating panels < sheets. */
+object KElevation {
+    val card = 8.dp
+    val panel = 14.dp
+    val raised = 18.dp
+}
+
+/** Reduce Transparency accessibility state: frosted surfaces go opaque when true. */
+val LocalReduceTransparency = staticCompositionLocalOf { false }
+
 /** Whether the screen is in dark colors right now. */
 val LocalDark = staticCompositionLocalOf { true }
 
@@ -180,15 +229,48 @@ object KType {
     val footnote = 14.sp
     val caption = 13.sp
     val caption2 = 12.sp
+
+    // Line-height rhythm paired with the sizes above (A1 baseline alignment).
+    val largeTitleLine = 40.sp
+    val titleLine = 34.sp
+    val title2Line = 27.sp
+    val title3Line = 25.sp
+    val headlineLine = 22.sp
+    val bodyLine = 22.sp
+    val calloutLine = 20.sp
+    val subheadlineLine = 19.sp
+    val footnoteLine = 18.sp
+    val captionLine = 16.sp
+    val caption2Line = 15.sp
+}
+
+/** Sun-up state for the Sunrise/Sunset appearance, or null when location/time is unavailable. */
+private fun computeSolarDaytime(): Boolean? {
+    val fix = LocationService.last ?: return null
+    val utc = kotlin.time.Clock.System.now().toLocalDateTime(TimeZone.UTC)
+    return SolarTimes.isDaytime(fix.lat, fix.lng, (utc.hour * 60 + utc.minute).toDouble(), utc.dayOfYear)
 }
 
 @Composable
 fun KiteTheme(content: @Composable () -> Unit) {
-    val dark = when (AppSettings.theme) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
+    val systemDark = isSystemInDarkTheme()
+    val themeMode = AppSettings.theme
+    // Sunrise/Sunset: recompute on a slow tick so the switch lands without a relaunch;
+    // any unavailable location/time falls back to the system appearance (AppearancePolicy).
+    var solarDaytime by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(themeMode) {
+        if (themeMode == ThemeMode.SUNRISE_SUNSET) {
+            while (true) {
+                solarDaytime = computeSolarDaytime()
+                delay(5 * 60 * 1000L)
+            }
+        } else {
+            solarDaytime = null
+        }
     }
+    val dark = AppearancePolicy.isDark(
+        AppearancePolicy.modeNamed(themeMode.name), systemDark, solarDaytime,
+    )
     val scheme = if (dark) darkColorScheme(
         primary = Aurora.darkAccent, onPrimary = Aurora.mintOnFill, background = Aurora.darkCanvas,
         surface = Aurora.darkPanel, onSurface = Aurora.darkTextPrimary, onBackground = Aurora.darkTextPrimary,
@@ -224,7 +306,10 @@ fun KiteTheme(content: @Composable () -> Unit) {
         labelMedium = base.labelMedium.copy(fontFamily = sys),
         labelSmall = base.labelSmall.copy(fontFamily = sys),
     )
-    CompositionLocalProvider(LocalDark provides dark) {
+    CompositionLocalProvider(
+        LocalDark provides dark,
+        LocalReduceTransparency provides reduceTransparencyEnabled(),
+    ) {
         MaterialTheme(colorScheme = scheme, typography = type) {
             CompositionLocalProvider(LocalTextStyle provides TextStyle(fontFamily = sys, fontSize = KType.body, color = Aurora.textPrimary(dark))) {
                 content()
@@ -346,6 +431,26 @@ fun AuroraTopVeil(height: Dp = 164.dp, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Coordinated press feedback (A5): subtle scale-down with a light haptic on press, snapping
+ * instantly under Reduce Motion. Animations are interruptible: releasing mid-spring simply
+ * animates back from the current value (animateFloatAsState owns the interpolation).
+ */
+@Composable
+private fun pressScale(interaction: MutableInteractionSource): Float {
+    val pressed by interaction.collectIsPressedAsState()
+    val reduce = reduceMotionEnabled()
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(pressed) {
+        if (pressed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+    return animateFloatAsState(
+        if (pressed && !reduce) 0.97f else 1f,
+        if (reduce) snap() else spring(dampingRatio = 0.8f, stiffness = 600f),
+        label = "press",
+    ).value
+}
+
 /** High-contrast primary action. */
 @Composable
 fun AuroraPrimaryButton(
@@ -356,13 +461,16 @@ fun AuroraPrimaryButton(
     height: Dp = 54.dp,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val scale = pressScale(interaction)
     Row(
         modifier
             .heightIn(min = height)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .shadow(8.dp, CircleShape, ambientColor = Aurora.ctaMid.copy(alpha = 0.35f), spotColor = Aurora.ctaEnd.copy(alpha = 0.35f))
             .clip(CircleShape)
             .background(Aurora.ctaGradient)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, onClick = onClick)
             .padding(horizontal = 22.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -387,13 +495,16 @@ fun AuroraMintButton(
     height: Dp = 54.dp,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val scale = pressScale(interaction)
     Row(
         modifier
             .heightIn(min = height)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .shadow(8.dp, CircleShape, ambientColor = Aurora.mintDark.copy(alpha = 0.3f), spotColor = Aurora.cyanEdge.copy(alpha = 0.3f))
             .clip(CircleShape)
             .background(Aurora.mintGradient)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -619,9 +730,10 @@ fun maneuverIcon(t: ManeuverType): ImageVector = when (t) {
 @Composable
 fun Modifier.glass(shape: Shape): Modifier {
     val dark = LocalDark.current
+    val reduceTransparency = LocalReduceTransparency.current
     return this
         .clip(shape)
-        .background(Aurora.glassFill(dark))
+        .background(Aurora.glassFill(dark, opaque = reduceTransparency))
         .border(1.dp, Aurora.border(dark), shape)
 }
 
@@ -643,9 +755,13 @@ fun Modifier.auroraCard(shape: Shape = RoundedCornerShape(18.dp), selected: Bool
 @Composable
 fun Modifier.auroraPanel(shape: Shape = RoundedCornerShape(28.dp)): Modifier {
     val dark = LocalDark.current
+    // Reduce Transparency: a fully opaque panel instead of the translucent gradient.
+    val reduceTransparency = LocalReduceTransparency.current
+    val fill = if (reduceTransparency) Modifier.background(Aurora.panel(dark))
+    else Modifier.background(Aurora.panelBrush(dark))
     return this
         .clip(shape)
-        .background(Aurora.panelBrush(dark))
+        .then(fill)
         .border(1.dp, Aurora.border(dark), shape)
 }
 
@@ -690,10 +806,12 @@ fun MapFab(icon: ImageVector, tint: Color? = null, size: Dp = 48.dp, modifier: M
 @Composable
 fun PillButton(title: String, icon: ImageVector, filled: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val dark = LocalDark.current
-    val base = modifier.heightIn(min = 46.dp).clip(RoundedCornerShape(18.dp))
+    val interaction = remember { MutableInteractionSource() }
+    val scale = pressScale(interaction)
+    val base = modifier.heightIn(min = 46.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(18.dp))
     Row(
-        if (filled) base.background(Aurora.ctaGradient).clickable(onClick = onClick).padding(horizontal = 18.dp)
-        else base.background(Vela.tonal(dark)).border(1.dp, Aurora.border(dark), RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(horizontal = 18.dp),
+        if (filled) base.background(Aurora.ctaGradient).clickable(interactionSource = interaction, onClick = onClick).padding(horizontal = 18.dp)
+        else base.background(Vela.tonal(dark)).border(1.dp, Aurora.border(dark), RoundedCornerShape(18.dp)).clickable(interactionSource = interaction, onClick = onClick).padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
