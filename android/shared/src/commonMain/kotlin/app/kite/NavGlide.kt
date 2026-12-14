@@ -83,6 +83,8 @@ class NavGlide {
     val displayedAlong: Double? get() = puck.displayedAlong
     private var shownAcross = 600.0
     private var shownPitch = 50.0
+    /** D12: eased displayed walking-arrow heading (shortest-arc smoothing in [step]). */
+    private var shownWalkHeading: Double? = null
     private var cameraSeeded = false
     /**
      * D4: the return flight is a core chase from the actually displayed camera, so every
@@ -186,6 +188,7 @@ class NavGlide {
         wasFollowing = false
         flight.cancel()
         flightRouteKey = null
+        shownWalkHeading = null
         lastPuckCoord = null
         lastCamera = null
     }
@@ -197,6 +200,7 @@ class NavGlide {
         // The displayed-camera anchor belongs to the old renderer; never chase from it.
         flight.cancel()
         flightRouteKey = null
+        shownWalkHeading = null
         lastPuckCoord = null
         lastCamera = null
         if (nav != null) start()
@@ -240,7 +244,26 @@ class NavGlide {
         // this one frame instead of repeating their own guess.
         val frame = puck.advance(elapsedRealtime() / 1000.0, dt, n.route.mode)
         val coordNow = frame.coord
-        val bearing = frame.bearing
+        var bearing = frame.bearing
+        // D12: walking arrow heading comes from the resolved walking heading (confident
+        // device compass rotates smoothly even while stationary; poor accuracy falls back
+        // to movement/route/last-known). Position is untouched — guidance never drifts.
+        // The displayed walk heading eases on the shortest arc so source switches cannot spin.
+        if (n.route.mode == TravelMode.WALK) {
+            val target = n.walkingHeading.headingDeg ?: bearing
+            val current = shownWalkHeading
+            bearing = if (current == null || dt == 0.0) {
+                shownWalkHeading = target
+                target
+            } else {
+                val k = 1 - exp(-dt / 0.3)
+                val next = Geo.norm(current + Geo.signedGap(current, target) * k)
+                shownWalkHeading = next
+                next
+            }
+        } else {
+            shownWalkHeading = null
+        }
         // Zooming in for a turn takes about a second; easing back out afterwards is gentler.
         // Limit the change per second too, so a jittery fix cannot pump the camera.
         val zoomTime = if (targetAcross < shownAcross) 1.0 else 2.0

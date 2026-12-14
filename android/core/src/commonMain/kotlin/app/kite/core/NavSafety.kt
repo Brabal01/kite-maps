@@ -124,13 +124,16 @@ class SpeedLimitTracker {
     }
 
     companion object {
-        /** Unit-aware tolerance over the posted limit: 5 km/h metric, 3 mph imperial. */
-        fun toleranceKmh(yards: Boolean): Double = if (yards) 3.0 * 1.609344 else 5.0
+        /**
+         * Unit-aware tolerance over the posted limit: 5 km/h metric, 3 mph imperial.
+         * [imperial] is `!Fmt.metric`, covering both US imperial and UK yards/mph.
+         */
+        fun toleranceKmh(imperial: Boolean): Double = if (imperial) 3.0 * 1.609344 else 5.0
 
-        fun overLimit(speedKmh: Double?, limitKmh: Double?, yards: Boolean): Boolean {
+        fun overLimit(speedKmh: Double?, limitKmh: Double?, imperial: Boolean): Boolean {
             if (speedKmh == null || limitKmh == null) return false
             if (!speedKmh.isFinite() || !limitKmh.isFinite() || limitKmh <= 0.0) return false
-            return speedKmh > limitKmh + toleranceKmh(yards)
+            return speedKmh > limitKmh + toleranceKmh(imperial)
         }
     }
 }

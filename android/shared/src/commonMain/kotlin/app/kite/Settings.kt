@@ -171,10 +171,8 @@ object AppSettings {
     var plateCameras by bool("plateCameras", true)
     /** Say "Speed camera ahead" while navigating. On for new users, except where it's against the law. */
     var cameraWarnings by bool("cameraWarnings") { !camerasRestricted }
-    /** Say so when driving over the posted limit. Off by default, like Vela. */
+    /** Say so when driving over the posted limit. Off by default, like Vela. The one canonical toggle. */
     var speedingAlert by bool("speedingAlert")
-    /** D11: the canonical speed-limit alert toggle (default on); the legacy key above stays frozen. */
-    var speedLimitAlert by bool("speedLimitAlert", true)
     /** How close the driving map sits: Closer, Normal (as Kite always was) or Wider. */
     var mapZoom: MapZoom by Pref("mapZoom", { p -> MapZoom.of(p.getString("mapZoom")) }, { e, v -> e.putString("mapZoom", v.name) })
     /** The driving map's 3D, 2D or north-up choice from the map button, kept for the next drive. */

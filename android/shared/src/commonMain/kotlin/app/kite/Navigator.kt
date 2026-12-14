@@ -104,26 +104,33 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     private var lastWalkingDeg: Double? = null
 
     /**
-     * D12: the walking heading, resolved through [WalkingCompassPolicy] — confident device
-     * compass when its stated accuracy allows, otherwise movement/route bearing (or the
-     * last known heading) under an honest low-confidence flag instead of wild spinning.
+     * D12: the walking heading — STORED state refreshed only in [refreshWalkingHeading]
+     * from [handle] (an explicit fix transition), never mutated inside a getter during
+     * composition. Confident device compass when its stated accuracy allows, otherwise
+     * movement/route bearing (or the last known heading) under an honest low-confidence
+     * flag instead of wild spinning.
      */
-    val walkingHeading: WalkingHeading
-        get() {
-            if (route.mode != TravelMode.WALK) return WalkingHeading(null, CompassSource.LAST_KNOWN, true)
-            val device = LocationService.heading
-            val resolved = WalkingCompassPolicy.resolve(
-                deviceHeadingDeg = device?.degrees,
-                accuracyDegrees = device?.accuracyDegrees,
-                movementBearingDeg = lastFix?.takeIf { it.course >= 0 && it.speedKnown && it.speed >= 2.0 }?.course,
-                routeBearingDeg = progress?.routeBearing,
-                lastKnownDeg = lastWalkingDeg,
-            )
-            if (resolved.source == CompassSource.DEVICE && resolved.headingDeg != null) {
-                lastWalkingDeg = resolved.headingDeg
-            }
-            return resolved
+    var walkingHeading by mutableStateOf(WalkingHeading(null, CompassSource.LAST_KNOWN, true))
+        private set
+
+    private fun refreshWalkingHeading() {
+        if (route.mode != TravelMode.WALK) {
+            walkingHeading = WalkingHeading(null, CompassSource.LAST_KNOWN, true)
+            return
         }
+        val device = LocationService.heading
+        val resolved = WalkingCompassPolicy.resolve(
+            deviceHeadingDeg = device?.degrees,
+            accuracyDegrees = device?.accuracyDegrees,
+            movementBearingDeg = lastFix?.let { heading(it) },
+            routeBearingDeg = progress?.routeBearing,
+            lastKnownDeg = lastWalkingDeg,
+        )
+        if (resolved.source == CompassSource.DEVICE && resolved.headingDeg != null) {
+            lastWalkingDeg = resolved.headingDeg
+        }
+        walkingHeading = resolved
+    }
 
     /** D12: the next mapped crossing / pedestrian-path cue ahead while walking. */
     val nextPedestrianCue: PedestrianCue?
@@ -335,6 +342,8 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             val lost = gap > 8
             estimate(gap)
             if (lost != gpsLost) gpsLost = lost
+            // D11: GPS-loss/estimation transitions clear the posted limit (explicit unknown).
+            refreshSpeedLimit()
             // GPS lost or estimating from dead reckoning: the split cue's evidence is gone.
             // Retire it here — handle() may not run again for a while (tunnel), and a stale
             // laneAhead must never stay on screen.
@@ -423,6 +432,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     fun stop() {
         RouteSignalPrefetch.invalidate()
         retireLaneSplit()
+        speedLimitTracker.reset()
+        speedLimitKmh = null
+        walkingHeading = WalkingHeading(null, CompassSource.LAST_KNOWN, true)
+        lastWalkingDeg = null
         stopped = true
         clearAlternatives()
         itineraryRequest++
@@ -436,23 +449,36 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     }
 
     /**
-     * D11: the posted limit where the user is now, in km/h — through [SpeedLimitTracker],
-     * so a road/direction change, off-route deviation or reroute reads as explicit
-     * unknown (null) until a verified limit for the new road arrives. Never stale.
+     * D11: the posted limit where the user is now, in km/h — STORED state, refreshed only
+     * at explicit transitions ([handle], the GPS watchdog, [adopt], [setLimits], [stop]).
+     * No mutable tracker updates happen inside getters during composition. A road/
+     * direction change, off-route deviation, GPS loss/estimation or reroute reads as
+     * explicit unknown (null) until a verified limit for the new road arrives. Never stale.
      */
-    val speedLimitKmh: Double?
-        get() {
-            demoLimitKmh?.let { return it }
-            val p = progress
-            val along = p?.alongMeters ?: 0.0
-            val road = route.maneuvers.lastOrNull { !it.silent && it.alongMeters <= along + 1 }?.road
-            val dirBucket = kotlin.math.round((p?.routeBearing ?: 0.0) / 45.0).toInt().mod(8)
-            val key = "${route.id}:${road ?: "-"}:$dirBucket"
-            return speedLimitTracker.update(
-                route.speedLimit(along), key, routeGeneration,
-                verified = p?.offRoute != true,
-            )
+    var speedLimitKmh by mutableStateOf<Double?>(null)
+        private set
+
+    private fun refreshSpeedLimit() {
+        if (demoAlerts && demoLimitKmh != null) {
+            speedLimitKmh = demoLimitKmh
+            return
         }
+        val p = progress
+        val course = lastFix?.takeIf { it.course >= 0 }?.course
+        val wrongWay = speedKnownNow && speedMps >= 2.0 && course != null && p != null &&
+            abs(Geo.signedGap(course, p.routeBearing)) > 90.0
+        val verified = p != null && !p.offRoute && !gpsLost && !estimating && routeFixAccepted && !wrongWay
+        if (!verified) {
+            speedLimitTracker.invalidate()
+            speedLimitKmh = null
+            return
+        }
+        val along = p.alongMeters
+        val road = route.maneuvers.lastOrNull { !it.silent && it.alongMeters <= along + 1 }?.road
+        val dirBucket = kotlin.math.round(p.routeBearing / 45.0).toInt().mod(8)
+        val key = "${route.id}:${road ?: "-"}:$dirBucket"
+        speedLimitKmh = speedLimitTracker.update(route.speedLimit(along), key, routeGeneration, verified = true)
+    }
 
     /**
      * A lower limit coming up, about 15 seconds ahead at your speed: shown small above the speed sign
@@ -597,7 +623,11 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         val j = (i + 1 until route.maneuvers.size).firstOrNull { !route.maneuvers[it].silent } ?: return ""
         val a = route.maneuvers[i]; val b = route.maneuvers[j]
         if (b.leavesRoundabout || b.type == ManeuverType.ARRIVE || b.alongMeters - a.alongMeters >= 70) return ""
-        return ", then ${b.spokenWords.lowercasedFirst()}"
+        return if (AppLanguageChoice.language == AppLanguage.CS) {
+            ", potom ${b.spokenWords.lowercasedFirst()}"
+        } else {
+            ", then ${b.spokenWords.lowercasedFirst()}"
+        }
     }
 
     /** The one after next, for the "Then" line when two turns come close together. */
@@ -647,6 +677,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         if (!routeFixAccepted) {
             // Single unconfirmed jump: no reliable evidence for the split cue either.
             retireLaneSplit()
+            refreshSpeedLimit()
             return
         }
         if (!estimated) {
@@ -664,6 +695,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         if (!demoAlerts) speedMps = max(0.0, loc.speed)
         speedKnownNow = loc.speedKnown
         lastFix = loc
+        refreshWalkingHeading()
         if (!estimated) {
             noteFix(loc)
             // A fresh accepted fix is here now, even if the one-second watchdog has not run.
@@ -697,7 +729,18 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             itineraryApplying = false
             itineraryError = null
             estimating = false
-            if (!quiet) speak("You have arrived at ${destination.name}" + (destinationSide?.let { ", on the $it." } ?: "."))
+            if (!quiet) {
+                val arrivedText = if (AppLanguageChoice.language == AppLanguage.CS) {
+                    "Dorazili jste do ${destination.name}" + when (destinationSide) {
+                        "left" -> ", po levé straně."
+                        "right" -> ", po pravé straně."
+                        else -> "."
+                    }
+                } else {
+                    "You have arrived at ${destination.name}" + (destinationSide?.let { ", on the $it." } ?: ".")
+                }
+                speak(arrivedText)
+            }
             onArrived?.invoke()
             scope.launch {
                 delay(180_000)
@@ -741,9 +784,16 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         checkAircraft(loc)
         checkZones(p)
         if (trusted) checkStops(p)
-        if (route.mode == TravelMode.DRIVE && AppSettings.speedLimitAlert &&
-            speeding.update(if (loc.speedKnown) loc.speed * 3.6 else null, speedLimitKmh, loc.timeMillis / 1000.0)) {
-            speak("You're over the speed limit.", alert = true)
+        refreshSpeedLimit()
+        if (route.mode == TravelMode.DRIVE && AppSettings.speedingAlert) {
+            speeding.toleranceKmh = SpeedLimitTracker.toleranceKmh(imperial = !Fmt.metric)
+            if (speeding.update(if (loc.speedKnown) loc.speed * 3.6 else null, speedLimitKmh, loc.timeMillis / 1000.0)) {
+                speak(
+                    if (AppLanguageChoice.language == AppLanguage.CS) "Překračujete povolenou rychlost."
+                    else "You're over the speed limit.",
+                    alert = true,
+                )
+            }
         }
     }
 
@@ -870,7 +920,16 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             d <= far -> 1
             else -> 0
         }
-        if (due > 0) spokenStage[i] = maxOf(spokenStage[i] ?: 0, due)
+        if (due > 0) {
+            spokenStage[i] = maxOf(spokenStage[i] ?: 0, due)
+            // Keep the deduplicator in sync: stages marked due here must never re-speak.
+            val duePrompt = when (due) {
+                3 -> PromptStage.NOW
+                2 -> PromptStage.NEAR
+                else -> PromptStage.FAR
+            }
+            promptDedup.tryMark(routeGeneration, i, duePrompt)
+        }
     }
 
     /**
@@ -1091,7 +1150,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         lastFix?.let { progress = update(it) }
     }
 
-    private fun setLimits(l: List<SpeedLimit>) { route = route.copy(speedLimits = l) }
+    private fun setLimits(l: List<SpeedLimit>) {
+        route = route.copy(speedLimits = l)
+        refreshSpeedLimit()
+    }
 
     /** Keep an early near-term signal when a later partial route reply knows only its far end. */
     private fun mergeSignals(incoming: List<RoadSignal>) {
@@ -1454,6 +1516,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     fun showDemoSpeed(limitKmh: Double, mph: Double) {
         demoAlerts = true
         demoLimitKmh = limitKmh
+        speedLimitKmh = limitKmh
         speedMps = mph / 2.23694
         speedKnownNow = true
     }
@@ -1485,6 +1548,11 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     private fun announce(p: RouteTracker.Progress) {
         if (quiet) return
         if (rerouting) return
+        // D10: turn prompts never fire while paused, while another maneuver is being
+        // previewed, or during a phone call. Nothing is marked in those windows, so the
+        // next timely stage speaks fresh instead of a stale repeat after the window ends.
+        // Urgent alerts bypass announce() entirely (gated in speak() by mode/pause only).
+        if (pauseGate.paused || previewing || Voice.onCall) return
         val i = p.nextIndex ?: return
         if (i >= route.maneuvers.size) return
         val m = route.maneuvers[i]
@@ -1513,7 +1581,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             }
             // Stage 3 ("now") speaks at every frequency; the deduplicator makes a repeat
             // impossible even across preview/interruption/resume boundaries.
-            if (promptDedup.tryMark(routeGeneration, i, 3)) {
+            if (promptDedup.tryMark(routeGeneration, i, PromptStage.NOW)) {
                 buzzTurn(3)
                 speak(m.spokenWords + thenWords(i), urgent = true)
             }
@@ -1521,14 +1589,28 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             return
         } else if (d <= near && d > nowD + 30 && stage < 2) {
             spokenStage[i] = 2
-            val lane = LaneGuide.lanes(m)?.let { g ->
-                if (g.second.startsWith("Lane")) ". Use " + g.second.lowercase().replace("from left", "from the left")
-                else ". Use the ${g.second.lowercase()}"
-            } ?: ""
-            val words = if (m.type == ManeuverType.ARRIVE) destinationSide?.let { "your destination is on the $it" } ?: "your destination is ahead"
-                else m.spokenWords.lowercasedFirst()
+            val lane = if (czech) {
+                // Never glue English lane advice onto a Czech sentence.
+                if (LaneGuide.lanes(m) != null) ". Použijte doporučený jízdní pruh" else ""
+            } else {
+                LaneGuide.lanes(m)?.let { g ->
+                    if (g.second.startsWith("Lane")) ". Use " + g.second.lowercase().replace("from left", "from the left")
+                    else ". Use the ${g.second.lowercase()}"
+                } ?: ""
+            }
+            val words = if (m.type == ManeuverType.ARRIVE) {
+                if (czech) {
+                    when (destinationSide) {
+                        "left" -> "cíl je po levé straně"
+                        "right" -> "cíl je po pravé straně"
+                        else -> "cíl je před vámi"
+                    }
+                } else {
+                    destinationSide?.let { "your destination is on the $it" } ?: "your destination is ahead"
+                }
+            } else m.spokenWords.lowercasedFirst()
             if (VoicePromptPolicy.stageAllowed(frequency, 2) &&
-                promptDedup.tryMark(routeGeneration, i, 2)
+                promptDedup.tryMark(routeGeneration, i, PromptStage.NEAR)
             ) {
                 buzzTurn(2)
                 speak("${inDistance()}, $words${if (m.type == ManeuverType.ARRIVE) "" else thenWords(i)}$lane")
@@ -1537,14 +1619,14 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             spokenStage[i] = 1
             if (Voice.onCall) return
             if (VoicePromptPolicy.stageAllowed(frequency, 1) &&
-                promptDedup.tryMark(routeGeneration, i, 1)
+                promptDedup.tryMark(routeGeneration, i, PromptStage.FAR)
             ) {
                 speak("${inDistance()}, ${m.spokenWords.lowercasedFirst()}")
             }
         } else if (drive && d > 3000 && stage < 1 && !toldContinue.contains(i) && justPassed(p)) {
             toldContinue.add(i)
             if (!Voice.onCall && VoicePromptPolicy.stageAllowed(frequency, 1) &&
-                promptDedup.tryMark(routeGeneration, i, 1)
+                promptDedup.tryMark(routeGeneration, i, PromptStage.CONTINUE)
             ) speak(continueWords(d))
         }
     }
@@ -2132,13 +2214,14 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         if (d > 3000) {
             toldContinue.add(i)
             if (VoicePromptPolicy.stageAllowed(frequency, 1) &&
-                promptDedup.tryMark(routeGeneration, i, 1)
+                promptDedup.tryMark(routeGeneration, i, PromptStage.CONTINUE)
             ) speak(continueWords(d))
         } else {
             val stageNo = if (d <= near) 2 else 1
             spokenStage[i] = stageNo
+            val promptStage = if (stageNo == 2) PromptStage.NEAR else PromptStage.FAR
             if (VoicePromptPolicy.stageAllowed(frequency, stageNo) &&
-                promptDedup.tryMark(routeGeneration, i, stageNo)
+                promptDedup.tryMark(routeGeneration, i, promptStage)
             ) {
                 speak("${VoicePromptPolicy.inDistance(d, czech, Fmt.spokenDistance(d))}, ${m.spokenWords.lowercasedFirst()}")
             }
@@ -2248,6 +2331,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         routeGeneration++
         // D11: the old route's limits must not survive adoption, even for one frame.
         speedLimitTracker.onRouteChanged(routeGeneration)
+        speedLimitKmh = null
         // A route adopted from here resolves the deviation that asked for it. A genuinely new
         // off-route after this point must not wait out the old 8-second cooldown.
         reroutePolicy.resolved()

@@ -48,24 +48,27 @@ class AuroraStageD2bTests {
     fun promptDeduplicatorNeverRepeatsAcrossPreviewInterruptRerouteOrResume() {
         val dedup = PromptDeduplicator()
         // Live prompt speaks once per (generation, maneuver, stage).
-        assertTrue(dedup.tryMark(7L, 4, 2))
-        assertFalse(dedup.tryMark(7L, 4, 2), "same stage must never repeat")
-        assertTrue(dedup.tryMark(7L, 4, 3), "the next stage is a different prompt")
+        assertTrue(dedup.tryMark(7L, 4, PromptStage.NEAR))
+        assertFalse(dedup.tryMark(7L, 4, PromptStage.NEAR), "same stage must never repeat")
+        assertTrue(dedup.tryMark(7L, 4, PromptStage.NOW), "the next stage is a different prompt")
+        // CONTINUE never collides with FAR for the same maneuver (the old packed-long bug).
+        assertTrue(dedup.tryMark(7L, 4, PromptStage.CONTINUE))
+        assertTrue(dedup.tryMark(7L, 4, PromptStage.FAR), "CONTINUE must not consume FAR")
+        assertFalse(dedup.tryMark(7L, 4, PromptStage.CONTINUE))
         // Previewing another maneuver does not consume the live prompt's identity.
-        assertTrue(dedup.tryMark(7L, 9, 2), "preview index marks only itself")
-        assertFalse(dedup.tryMark(7L, 4, 2), "live stage still consumed exactly once")
+        assertTrue(dedup.tryMark(7L, 9, PromptStage.NEAR), "preview index marks only itself")
+        assertFalse(dedup.tryMark(7L, 4, PromptStage.NEAR), "live stage still consumed exactly once")
         // A phone-call interruption leaves the mark consumed: nothing stale re-speaks.
-        assertTrue(dedup.hasSpoken(7L, 4, 2))
+        assertTrue(dedup.hasSpoken(7L, 4, PromptStage.NEAR))
         // Pause/resume has no dedup API: marks persist, so resume cannot re-speak stale text.
-        assertFalse(dedup.tryMark(7L, 4, 2))
+        assertFalse(dedup.tryMark(7L, 4, PromptStage.NEAR))
         // Reroute = new generation: fresh prompts for the new route, old marks gone.
-        assertTrue(dedup.tryMark(8L, 4, 2))
-        assertFalse(dedup.hasSpoken(7L, 4, 2), "stale generation reads as not spoken")
+        assertTrue(dedup.tryMark(8L, 4, PromptStage.NEAR))
+        assertFalse(dedup.hasSpoken(7L, 4, PromptStage.NEAR), "stale generation reads as not spoken")
         // Invalid identities never mark (alerts bypass the stage machine entirely).
-        assertFalse(dedup.tryMark(8L, 4, 0))
-        assertFalse(dedup.tryMark(8L, -1, 2))
+        assertFalse(dedup.tryMark(8L, -1, PromptStage.NEAR))
         dedup.reset()
-        assertTrue(dedup.tryMark(8L, 4, 2))
+        assertTrue(dedup.tryMark(8L, 4, PromptStage.NEAR))
     }
 
     @Test
@@ -133,21 +136,21 @@ class AuroraStageD2bTests {
     }
 
     @Test
-    fun speedLimitAlertIsUnitAwareAndSilentWhenUnknownOrDisabled() {
-        // Metric: tolerance 5 km/h over the posted limit.
-        assertTrue(SpeedLimitTracker.overLimit(56.0, 50.0, yards = false))
-        assertFalse(SpeedLimitTracker.overLimit(54.0, 50.0, yards = false))
-        assertFalse(SpeedLimitTracker.overLimit(50.0, 50.0, yards = false))
-        // Imperial: tolerance 3 mph over a 30 mph limit (~48.3 km/h).
+    fun speedingAlertIsUnitAwareAndSilentWhenUnknown() {
+        // Metric (!imperial): tolerance 5 km/h over the posted limit.
+        assertTrue(SpeedLimitTracker.overLimit(56.0, 50.0, imperial = false))
+        assertFalse(SpeedLimitTracker.overLimit(54.0, 50.0, imperial = false))
+        assertFalse(SpeedLimitTracker.overLimit(50.0, 50.0, imperial = false))
+        // Imperial (US and UK alike): tolerance 3 mph over a 30 mph limit (~48.3 km/h).
         val limit30Mph = 30.0 * 1.609344
-        assertTrue(SpeedLimitTracker.overLimit(limit30Mph + 5.0, limit30Mph, yards = true))
-        assertFalse(SpeedLimitTracker.overLimit(limit30Mph + 3.0, limit30Mph, yards = true))
+        assertTrue(SpeedLimitTracker.overLimit(limit30Mph + 5.0, limit30Mph, imperial = true))
+        assertFalse(SpeedLimitTracker.overLimit(limit30Mph + 3.0, limit30Mph, imperial = true))
         // Unknown speed or limit never alerts.
-        assertFalse(SpeedLimitTracker.overLimit(null, 50.0, yards = false))
-        assertFalse(SpeedLimitTracker.overLimit(90.0, null, yards = false))
-        assertFalse(SpeedLimitTracker.overLimit(Double.NaN, 50.0, yards = false))
-        assertEquals(5.0, SpeedLimitTracker.toleranceKmh(yards = false), 0.001)
-        assertEquals(3.0 * 1.609344, SpeedLimitTracker.toleranceKmh(yards = true), 0.001)
+        assertFalse(SpeedLimitTracker.overLimit(null, 50.0, imperial = false))
+        assertFalse(SpeedLimitTracker.overLimit(90.0, null, imperial = false))
+        assertFalse(SpeedLimitTracker.overLimit(Double.NaN, 50.0, imperial = false))
+        assertEquals(5.0, SpeedLimitTracker.toleranceKmh(imperial = false), 0.001)
+        assertEquals(3.0 * 1.609344, SpeedLimitTracker.toleranceKmh(imperial = true), 0.001)
     }
 
     // ---- D12 walking compass + cues ----
@@ -230,5 +233,47 @@ class AuroraStageD2bTests {
         assertEquals(cues, WalkingCompassPolicy.cuesAhead(maneuvers, signals, alongMeters = 50.0))
         // Nothing ahead: no invented cues.
         assertTrue(WalkingCompassPolicy.cuesAhead(maneuvers, signals, alongMeters = 2000.0).isEmpty())
+    }
+
+    @Test
+    fun stationaryWalkingCompassRotatesConfidentlyAndFallsBackStably() {
+        // Stationary (speed 0): a confident compass heading is used verbatim and the
+        // pure resolver is deterministic — repeated reads cannot spin or drift.
+        val confident = WalkingCompassPolicy.resolve(200.0, 10.0, null, 90.0, 90.0)
+        assertEquals(CompassSource.DEVICE, confident.source)
+        assertEquals(200.0, confident.headingDeg)
+        assertFalse(confident.lowConfidence)
+        assertEquals(confident, WalkingCompassPolicy.resolve(200.0, 10.0, null, 90.0, 90.0))
+        assertTrue(WalkingCompassPolicy.isStationary(0.0))
+        // Stationary with a poor compass: falls back to the route bearing and stays
+        // bit-identical across repeated reads (NavGlide easing then cannot spin).
+        val fallback = WalkingCompassPolicy.resolve(200.0, 80.0, null, 90.0, 180.0)
+        assertEquals(CompassSource.ROUTE, fallback.source)
+        assertEquals(90.0, fallback.headingDeg)
+        assertTrue(fallback.lowConfidence)
+        assertEquals(fallback, WalkingCompassPolicy.resolve(200.0, 80.0, null, 90.0, 180.0))
+        // Last-known also stable when nothing else exists.
+        val lastKnown = WalkingCompassPolicy.resolve(null, null, null, null, 270.0)
+        assertEquals(lastKnown, WalkingCompassPolicy.resolve(null, null, null, null, 270.0))
+    }
+
+    @Test
+    fun czechPedestrianWordingProducesCues() {
+        val maneuvers = listOf(
+            Maneuver(ManeuverType.STRAIGHT, "Pokračujte po chodníku", LatLng(0.0, 0.0), 100.0, 0.0),
+            Maneuver(ManeuverType.TURN_LEFT, "Odbočte nahoru po schodech", LatLng(0.0, 0.0), 150.0, 0.0),
+            Maneuver(ManeuverType.STRAIGHT, "Přejděte přes přechod", LatLng(0.0, 0.0), 200.0, 0.0),
+            Maneuver(ManeuverType.STRAIGHT, "Pokračujte po stezce", LatLng(0.0, 0.0), 240.0, 0.0),
+        )
+        val cues = WalkingCompassPolicy.cuesAhead(maneuvers, emptyList(), alongMeters = 50.0)
+        assertEquals(
+            listOf(
+                PedestrianCue(PedestrianCueKind.FOOTWAY, 50.0),
+                PedestrianCue(PedestrianCueKind.STEPS, 100.0),
+                PedestrianCue(PedestrianCueKind.CROSSING, 150.0),
+                PedestrianCue(PedestrianCueKind.PATH, 190.0),
+            ),
+            cues,
+        )
     }
 }

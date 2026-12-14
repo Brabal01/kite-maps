@@ -2687,7 +2687,7 @@ class AppModel {
         }
         resumeOffer = null
         rememberTrip(n)
-        location.setNavigating(true)
+        location.setNavigating(true, walking = n.route.mode == TravelMode.WALK)
         DriveSession.start(n.destination.name)
         location.last?.let { n.handle(it); followCamera(n, it, animated = false) }
     }

@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Stage F: Settings hierarchy, shared icon roles, CZ/EN copy, live summaries and preference guardrails. */
@@ -154,7 +155,7 @@ class AuroraStageFSettingsTests {
             // Stage C-2a optional additions (defaults keep the historical route).
             "avoidFerries", "avoidUnpaved", "avoidStairs", "routePreference",
             // Stage D-2b optional additions (historical keys/defaults above unchanged).
-            "voiceFrequency", "voiceVolume", "speedLimitAlert",
+            "voiceFrequency", "voiceVolume",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
@@ -171,7 +172,9 @@ class AuroraStageFSettingsTests {
         assertEquals("fastest", SettingsPreferenceContract.spec("routePreference")?.defaultValue)
         assertEquals("normal", SettingsPreferenceContract.spec("voiceFrequency")?.defaultValue)
         assertEquals("normal", SettingsPreferenceContract.spec("voiceVolume")?.defaultValue)
-        assertEquals("true", SettingsPreferenceContract.spec("speedLimitAlert")?.defaultValue)
+        // The historical speeding toggle stays the one canonical key (default off).
+        assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
+        assertNull(SettingsPreferenceContract.spec("speedLimitAlert"))
     }
 
     @Test

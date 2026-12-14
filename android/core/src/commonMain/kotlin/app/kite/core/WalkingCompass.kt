@@ -91,9 +91,11 @@ object WalkingCompassPolicy {
             if (distance !in 0.0..maxAheadMeters) continue
             val text = "${maneuver.instruction} ${maneuver.road.orEmpty()}".lowercase()
             val kind = when {
-                "footway" in text -> PedestrianCueKind.FOOTWAY
-                "steps" in text || "stairs" in text -> PedestrianCueKind.STEPS
-                "footpath" in text || "path" in text || "pedestrian" in text -> PedestrianCueKind.PATH
+                "footway" in text || "chodník" in text || "pěšina" in text -> PedestrianCueKind.FOOTWAY
+                // Stems, so Czech locatives (schodech, stezce) match their nominative cues too.
+                "steps" in text || "stairs" in text || "schod" in text -> PedestrianCueKind.STEPS
+                "přechod" in text -> PedestrianCueKind.CROSSING
+                "footpath" in text || "path" in text || "pedestrian" in text || "stez" in text -> PedestrianCueKind.PATH
                 else -> null
             } ?: continue
             out += PedestrianCue(kind, distance)

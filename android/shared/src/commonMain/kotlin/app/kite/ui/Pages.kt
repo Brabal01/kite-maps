@@ -753,8 +753,8 @@ private fun CameraSettings() {
         RowDivider()
         ToggleRow(
             SettingsText.pick("Říct, když překročím rychlost", "Say when I'm over the speed limit", lang),
-            FeatureRole.SPEED_LIMIT, s.speedLimitAlert,
-        ) { s.speedLimitAlert = it }
+            FeatureRole.SPEED_LIMIT, s.speedingAlert,
+        ) { s.speedingAlert = it }
     }
     SettingsGroup(
         SettingsText.pick("Zobrazit na mapě a trase", "Show on the map and route", lang),

@@ -229,10 +229,14 @@ object LocationService {
     }
 
     /** Full-rate GPS for a drive (it keeps running with the screen off). */
-    fun setNavigating(on: Boolean) {
+    fun setNavigating(on: Boolean, walking: Boolean = false) {
         navigating = on
         if (started) request()
-        if (on) {
+        if (on && walking) {
+            // D12: walking guidance needs live compass readings (arrow orientation while
+            // stationary); keep the heading stream running for the whole walk.
+            GpsHardware.startHeading(headingUpdate)
+        } else if (on) {
             GpsHardware.stopHeading()
             heading = null
             headingSmoother.reset()

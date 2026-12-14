@@ -366,7 +366,11 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 if (!nav.arrived && nav.route.mode == TravelMode.DRIVE &&
                     (nav.destChanging || (mainAlert == null && !DrivingLayout.isTight(h.value, density.fontScale)))
                 ) ArrivalOfferRow(model, nav)
-                if (!nav.arrived && nav.route.mode == TravelMode.WALK) WalkingCueRow(nav)
+                // D12 cue row yields to urgent alerts, GPS notices and tight views —
+                // the mandatory stack (banner + alert + GPS) always dominates cleanly.
+                if (!nav.arrived && nav.route.mode == TravelMode.WALK && mainAlert == null &&
+                    !gpsStatus.visible && !DrivingLayout.isTight(h.value, density.fontScale)
+                ) WalkingCueRow(nav)
                 if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
@@ -505,10 +509,10 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         // Speed is the one left-hand number, kept clear of the panel and the arrow. During a
         // preview/recentre state it yields the bottom cluster to the back-to-guidance pill.
         if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight && spaceAboveControls >= 100.dp &&
-            nav.speedKnownNow && PreviewLayout.speedBadgeVisible(nav.following)
+            PreviewLayout.speedBadgeVisible(nav.following)
         ) {
             Box(Modifier.align(Alignment.BottomStart).padding(start = 16.dp).padding(bottom = controlsLift)) {
-                SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitChangeAhead)
+                SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitChangeAhead, speedKnown = nav.speedKnownNow)
             }
         }
         // D6: paused guidance gets its own prominent Resume control above the sheet;
@@ -1266,10 +1270,12 @@ private fun ColumnScope.WalkingCueRow(nav: Navigator) {
             Text(
                 NavText.walkCue(cue.kind, Fmt.distance(cue.distanceMeters)),
                 fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         } else {
             Icon(Icons.Filled.Explore, null, tint = primaryText, modifier = Modifier.size(19.dp))
-            Text(NavText.compassWeak, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+            Text(NavText.compassWeak, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1760,15 +1766,15 @@ private fun ThenView(nav: Navigator) {
  * when you're over, so that's the only loud thing about it.
  */
 @Composable
-fun SpeedBadge(mps: Double, limitKmh: Double?, coming: LimitDrop? = null) {
+fun SpeedBadge(mps: Double, limitKmh: Double?, coming: LimitDrop? = null, speedKnown: Boolean = true) {
     val dark = LocalDark.current
     val metric = Fmt.metric
     // Fixed-size tile/sign: glyphs compact under Dynamic Type like NextLimitTile,
     // so three-digit limits never clip inside the fixed containers.
     val compact = SpeedHudLayout.textScale(LocalDensity.current.fontScale)
     val v = (mps * (if (metric) 3.6 else 2.23694)).roundToInt()
-    // Red once more than a little over the limit.
-    val over = limitKmh?.let { mps * 3.6 > it + 5 } ?: false
+    // Red once more than a little over the (unit-aware) limit; unknown speed never red.
+    val over = SpeedLimitTracker.overLimit(if (speedKnown) mps * 3.6 else null, limitKmh, imperial = !metric)
     val tile = RoundedCornerShape(20.dp)
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // The next limit sits in the same column as the signs, never out toward the arrow.
@@ -1780,7 +1786,8 @@ fun SpeedBadge(mps: Double, limitKmh: Double?, coming: LimitDrop? = null) {
         if (limitKmh != null) SpeedLimitSign(limitKmh, 66.dp, textScale = compact)
         Column(Modifier.size(68.dp, 62.dp).glass(tile).background(if (over) Vela.closed else Color.Transparent),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text("$v", fontSize = (30f * compact).sp, fontWeight = FontWeight.ExtraBold, color = if (over) Color.White else primaryText, lineHeight = (32f * compact).sp)
+            // Unknown GPS speed reads as an em dash — never a stale 0, never red.
+            Text(if (speedKnown) "$v" else "—", fontSize = (30f * compact).sp, fontWeight = FontWeight.ExtraBold, color = if (over) Color.White else primaryText, lineHeight = (32f * compact).sp)
             Text(if (metric) "km/h" else "mph", fontSize = (13f * compact).sp, fontWeight = FontWeight.SemiBold,
                 color = if (over) Color.White.copy(alpha = 0.85f) else Vela.muted(dark), lineHeight = (13f * compact).sp)
         }

@@ -389,7 +389,6 @@ object SettingsPreferenceContract {
         // Stage D-2b optional additions (backward-compatible defaults; historical keys above frozen).
         SettingsPreferenceSpec("voiceFrequency", "normal"),
         SettingsPreferenceSpec("voiceVolume", "normal"),
-        SettingsPreferenceSpec("speedLimitAlert", "true"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

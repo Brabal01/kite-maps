@@ -44,35 +44,36 @@ object VoicePromptPolicy {
         if (czech) "Za ${LaneGuidance.spokenDistanceCz(meters.coerceAtLeast(0.0))}" else "In $englishDistance"
 }
 
+/** D10 prompt stages. CONTINUE is its own prompt kind — never aliased to FAR. */
+enum class PromptStage { FAR, NEAR, NOW, CONTINUE }
+
 /**
  * D10 prompt deduplication (pure core). One prompt per (route generation, maneuver
- * index, stage): previewing another maneuver never speaks or consumes the live prompt,
- * a phone-call interruption leaves the mark either consumed (already due) or free to
- * speak at the next stage, a reroute (new generation) starts clean, and pause/resume
- * never clears marks — so a prompt due during pause is never re-spoken stale on resume.
- * Alerts bypass this entirely (they are not turn stages); the caller gates them by
- * voice mode / pause state instead.
+ * index, stage) keyed by a data-class key — no packed-integer collisions are possible.
+ * Previewing another maneuver never speaks or consumes the live prompt, a phone-call
+ * interruption leaves the prompt unmarked (speakable at the next stage, never stale),
+ * a reroute (new generation) starts clean, and pause/resume never clears marks — so a
+ * prompt due during pause is never re-spoken stale on resume. Alerts bypass this
+ * entirely (they are not turn stages); the caller gates them by voice mode/pause state.
  */
 class PromptDeduplicator {
+    private data class Key(val generation: Long, val maneuverIndex: Int, val stage: PromptStage)
+
     private var generation: Long = Long.MIN_VALUE
-    private val spoken = mutableSetOf<Long>()
+    private val spoken = mutableSetOf<Key>()
 
     /** True the first time this exact prompt identity is presented; false after. */
-    fun tryMark(generation: Long, maneuverIndex: Int, stage: Int): Boolean {
+    fun tryMark(generation: Long, maneuverIndex: Int, stage: PromptStage): Boolean {
         if (generation != this.generation) {
             this.generation = generation
             spoken.clear()
         }
-        if (maneuverIndex < 0 || stage !in 1..3) return false
-        val key = (generation and 0xFFFF_FFFFL) * 1_000_000L + maneuverIndex * 10L + stage
-        return spoken.add(key)
+        if (maneuverIndex < 0) return false
+        return spoken.add(Key(generation, maneuverIndex, stage))
     }
 
-    fun hasSpoken(generation: Long, maneuverIndex: Int, stage: Int): Boolean {
-        if (generation != this.generation) return false
-        val key = (generation and 0xFFFF_FFFFL) * 1_000_000L + maneuverIndex * 10L + stage
-        return key in spoken
-    }
+    fun hasSpoken(generation: Long, maneuverIndex: Int, stage: PromptStage): Boolean =
+        generation == this.generation && Key(generation, maneuverIndex, stage) in spoken
 
     fun reset() {
         generation = Long.MIN_VALUE
