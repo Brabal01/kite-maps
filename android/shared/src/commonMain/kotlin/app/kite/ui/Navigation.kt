@@ -621,7 +621,11 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 }
                 if (showExpanded) {
                     Column(
-                        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                        Modifier.fillMaxWidth().weight(1f)
+                            // The itinerary card owns its own bounded middle scroll so its header and
+                            // Cancel/Apply footer stay visible on compact phones. Other panels keep
+                            // the sheet's usual whole-body scroll.
+                            .then(if (itineraryOpen && !confirmEnd) Modifier else Modifier.verticalScroll(rememberScrollState()))
                             .padding(horizontal = 14.dp).padding(top = 2.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -630,6 +634,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 onKeep = { confirmEnd = false; expanded = false },
                                 onEnd = { model.endNavigation() })
                             itineraryOpen -> ItineraryCard(nav,
+                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                                 onLocate = { index -> model.focusItineraryStop(index) },
                                 onMove = { from, to -> model.moveItineraryStop(from, to) },
                                 onRemove = { index -> model.removeItineraryStop(index) },
@@ -2006,6 +2011,7 @@ private fun TripItinerarySummary(nav: Navigator, onOpen: () -> Unit) {
 @Composable
 private fun ItineraryCard(
     nav: Navigator,
+    modifier: Modifier = Modifier,
     onLocate: (Int) -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: (Int) -> Unit,
@@ -2026,7 +2032,7 @@ private fun ItineraryCard(
     )
     val dwellTotal = timing.stops.sumOf { it.dwellMinutes }
     Column(
-        Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth()
+        modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth()
             .glass(RoundedCornerShape(28.dp)).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -2042,80 +2048,84 @@ private fun ItineraryCard(
                     fontSize = 12.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        rows.forEachIndexed { index, entry ->
-            val stopIndex = entry.stopNumber?.minus(1)
-            val stopTiming = stopIndex?.let { timing.stops.getOrNull(it) }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                        .background(if (entry.next) Vela.tonal(dark) else Color.Transparent)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (entry.stopNumber != null) {
-                        Box(Modifier.size(26.dp).clip(CircleShape).background(Aurora.accent(dark)),
-                            contentAlignment = Alignment.Center) {
-                            Text("${entry.stopNumber}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
-                                color = Vela.onAccent(dark))
-                        }
-                    } else {
-                        Box(Modifier.size(26.dp).clip(CircleShape).background(Vela.tonal(dark)),
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Flag, null, tint = Aurora.accent(dark), modifier = Modifier.size(15.dp))
-                        }
-                    }
-                    Column(Modifier.weight(1f).tap { onLocate(index) }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(entry.place.name, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                            color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            when {
-                                entry.next && !entry.isDestination -> "Next stop"
-                                entry.isDestination -> "Final destination · retained"
-                                else -> "Stop ${entry.stopNumber}"
-                            },
-                            fontSize = 11.sp, color = secondaryText, maxLines = 1,
-                        )
-                        if (stopTiming != null) {
-                            Text(
-                                "${NavText.arrivalTime(Fmt.time(stopTiming.arrivalAtMillis))} · " +
-                                    "${NavText.minutes(stopTiming.dwellMinutes)} · " +
-                                    NavText.departureTime(Fmt.time(stopTiming.departureAtMillis)),
-                                fontSize = 10.sp, color = secondaryText, maxLines = 2,
-                            )
-                        } else if (entry.isDestination) {
-                            Text(
-                                NavText.estimatedArrival(Fmt.time(timing.destinationArrivalAtMillis)),
-                                fontSize = 10.sp, color = secondaryText, maxLines = 2,
-                            )
-                        }
-                    }
-                    if (stopIndex != null && !nav.itineraryApplying) {
-                        Box(Modifier.size(44.dp).clip(CircleShape).tap { onMove(stopIndex, stopIndex - 1) },
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.KeyboardArrowUp, "Move stop up", tint = if (stopIndex > 0) primaryText else secondaryText.copy(alpha = 0.35f),
-                                modifier = Modifier.size(20.dp))
-                        }
-                        Box(Modifier.size(44.dp).clip(CircleShape).tap {
-                            if (stopIndex < draft.stops.lastIndex) onMove(stopIndex, stopIndex + 1)
-                        }, contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.KeyboardArrowDown, "Move stop down",
-                                tint = if (stopIndex < draft.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
-                                modifier = Modifier.size(20.dp))
-                        }
-                        Box(Modifier.size(44.dp).clip(CircleShape).tap { onRemove(stopIndex) },
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Close, "Remove stop", tint = Vela.muted(dark), modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-                if (stopIndex != null && !nav.itineraryApplying) {
+        // Only the middle scrolls: with 4–8 stops plus dwell controls the header and the
+        // Cancel / Apply changes row must stay on screen on compact phones.
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            rows.forEachIndexed { index, entry ->
+                val stopIndex = entry.stopNumber?.minus(1)
+                val stopTiming = stopIndex?.let { timing.stops.getOrNull(it) }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().padding(start = 34.dp),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(if (entry.next) Vela.tonal(dark) else Color.Transparent)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        DwellButton(draft.dwell(stopIndex)) { onDwell(stopIndex, it) }
+                        if (entry.stopNumber != null) {
+                            Box(Modifier.size(26.dp).clip(CircleShape).background(Aurora.accent(dark)),
+                                contentAlignment = Alignment.Center) {
+                                Text("${entry.stopNumber}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
+                                    color = Vela.onAccent(dark))
+                            }
+                        } else {
+                            Box(Modifier.size(26.dp).clip(CircleShape).background(Vela.tonal(dark)),
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Flag, null, tint = Aurora.accent(dark), modifier = Modifier.size(15.dp))
+                            }
+                        }
+                        Column(Modifier.weight(1f).tap { onLocate(index) }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(entry.place.name, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                when {
+                                    entry.next && !entry.isDestination -> "Next stop"
+                                    entry.isDestination -> "Final destination · retained"
+                                    else -> "Stop ${entry.stopNumber}"
+                                },
+                                fontSize = 11.sp, color = secondaryText, maxLines = 1,
+                            )
+                            if (stopTiming != null) {
+                                Text(
+                                    "${NavText.arrivalTime(Fmt.time(stopTiming.arrivalAtMillis))} · " +
+                                        "${NavText.minutes(stopTiming.dwellMinutes)} · " +
+                                        NavText.departureTime(Fmt.time(stopTiming.departureAtMillis)),
+                                    fontSize = 10.sp, color = secondaryText, maxLines = 2,
+                                )
+                            }
+                        }
+                        if (stopIndex != null && !nav.itineraryApplying) {
+                            Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                                if (stopIndex > 0) onMove(stopIndex, stopIndex - 1)
+                            }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.KeyboardArrowUp, NavText.moveStopUp,
+                                    tint = if (stopIndex > 0) primaryText else secondaryText.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(20.dp))
+                            }
+                            Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                                if (stopIndex < draft.stops.lastIndex) onMove(stopIndex, stopIndex + 1)
+                            }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.KeyboardArrowDown, NavText.moveStopDown,
+                                    tint = if (stopIndex < draft.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(20.dp))
+                            }
+                            Box(Modifier.size(44.dp).clip(CircleShape).tap { onRemove(stopIndex) },
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Close, NavText.removeStop, tint = Vela.muted(dark), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    if (stopIndex != null && !nav.itineraryApplying) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 34.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DwellButton(draft.dwell(stopIndex)) { onDwell(stopIndex, it) }
+                        }
                     }
                 }
             }

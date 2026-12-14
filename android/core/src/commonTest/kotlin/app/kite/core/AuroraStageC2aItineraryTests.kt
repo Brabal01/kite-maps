@@ -94,6 +94,52 @@ class AuroraStageC2aItineraryTests {
     }
 
     @Test
+    fun customCostAndStartCostMustUseTheSameUnits() {
+        // Costs are seconds, not meters. b is actually farthest from the start, so a meter-based
+        // first leg could never propose it even though startCost says it is the cheap first stop.
+        val start = LatLng(50.0, 14.0)
+        val a = place("a", 50.0001, 14.0)
+        val b = place("b", 51.0, 14.0)
+        val destination = place("dest", 51.001, 14.0)
+        val hops = mapOf(
+            "a" to mapOf("b" to 5.0, "dest" to 1.0),
+            "b" to mapOf("a" to 5.0, "dest" to 5.0),
+        )
+        val cost = { p: Place, q: Place -> hops[p.id]?.get(q.id) ?: 0.0 }
+        val startCost = { _: LatLng, p: Place -> if (p.id == "b") 1.0 else 100.0 }
+        val preview = StopItineraryPlanner.optimize(
+            listOf(a, b), start, destination, startCost = startCost, cost = cost,
+        )
+        assertTrue(preview.improved)
+        assertEquals(listOf("b", "a"), preview.proposed.map { it.id })
+        assertEquals(110.0, preview.currentCostMeters, 0.001) // start a 100 + a→b 5 + b→dest 5
+        assertEquals(7.0, preview.proposedCostMeters, 0.001) // start b 1 + b→a 5 + a→dest 1
+    }
+
+    @Test
+    fun anOptimizedOrderKeepsEachStopsDwellAttached() {
+        val start = LatLng(50.0, 14.0)
+        val a = place("a", 50.0, 14.01)
+        val b = place("b", 50.0, 14.02)
+        val c = place("c", 50.0, 14.03)
+        val destination = place("dest", 50.0, 14.04)
+        val base = listOf(c, a, b)
+        val draft = ItineraryDraft(
+            stops = base, destination = destination, baseStops = base,
+            routeGeneration = 1, requestId = 1,
+            dwells = mapOf("a" to 5, "b" to 10),
+        )
+        val applied = assertNotNull(
+            draft.copy(optimization = StopItineraryPlanner.optimize(base, start, destination))
+                .adoptOptimization(),
+        )
+        assertEquals(listOf("a", "b", "c"), applied.stops.map { it.id })
+        assertEquals(5, applied.dwell(0), "dwell follows its place through the reorder")
+        assertEquals(10, applied.dwell(1))
+        assertEquals(0, applied.dwell(2))
+    }
+
+    @Test
     fun optimizationMatchesBruteForceForSmallSets() {
         val stops = listOf(
             place("a", 50.000, 14.002),

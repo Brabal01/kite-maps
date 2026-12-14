@@ -258,7 +258,7 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Box(Modifier.size(44.dp).clip(CircleShape).tap { model.removeStop(i) },
                             contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Close, "Remove stop", tint = secondaryText, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Filled.Close, NavText.removeStop, tint = secondaryText, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -1043,6 +1043,9 @@ fun TripBody(model: AppModel) {
     val ctx = Phone
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // C6 planning lives here, not in the compact endpoints card: the first-open sheet keeps its
+        // checkpoint-1 bounds, while reorder/dwell/optimize get the room they need.
+        if (!d.transit && d.stops.isNotEmpty()) PlannerStops(model, d)
         val r = d.route
         when {
             d.transit -> TransitBody(model, d)
@@ -1134,6 +1137,163 @@ fun TripBody(model: AppModel) {
             }
             // No route: the card at the top already says so (with Try again), so nothing is repeated here.
             else -> {}
+        }
+    }
+}
+
+/**
+ * C6 in the planner. Reorder and dwell the intermediate stops without touching the fixed origin
+ * and destination, preview the exact optimal order, and keep the final ETA honest about dwell.
+ */
+@Composable
+private fun PlannerStops(model: AppModel, d: DirectionsState) {
+    val dark = LocalDark.current
+    val plan = model.plannedEndpoints()
+    val travelStops = if (d.reversed) d.stops.reversed() else d.stops
+    val timing = if (plan != null) {
+        d.route?.let { route ->
+            StopItineraryPlanner.timing(
+                stops = travelStops,
+                destination = Place("planner-destination", "", plan.to, "internal"),
+                dwells = d.dwells,
+                from = plan.from,
+                nowMillis = nowMillis(),
+                totalSeconds = route.durationSeconds,
+            )
+        }
+    } else null
+    val stopTimes = timing?.stops?.associateBy { it.place.id }.orEmpty()
+    val dwellTotal = timing?.stops?.sumOf { it.dwellMinutes } ?: 0
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Vela.tonal(dark)),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
+            }
+            Text(NavText.stops, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                modifier = Modifier.weight(1f))
+            Text("${d.stops.size}/8", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
+        }
+        d.stops.forEachIndexed { i, stop ->
+            val t = stopTimes[stop.id]
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.size(24.dp).clip(CircleShape).background(Aurora.ctaMid), contentAlignment = Alignment.Center) {
+                        Text("${i + 1}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(stop.name, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (t != null) {
+                            Text(
+                                "${NavText.arrivalTime(Fmt.time(t.arrivalAtMillis))} · " +
+                                    "${NavText.minutes(t.dwellMinutes)} · " +
+                                    NavText.departureTime(Fmt.time(t.departureAtMillis)),
+                                fontSize = 11.sp, color = secondaryText, maxLines = 2,
+                            )
+                        }
+                    }
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                        if (i > 0) model.moveStop(i, i - 1)
+                    }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowUp, NavText.moveStopUp,
+                            tint = if (i > 0) primaryText else secondaryText.copy(alpha = 0.35f),
+                            modifier = Modifier.size(20.dp))
+                    }
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                        if (i < d.stops.lastIndex) model.moveStop(i, i + 1)
+                    }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowDown, NavText.moveStopDown,
+                            tint = if (i < d.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
+                            modifier = Modifier.size(20.dp))
+                    }
+                }
+                Row(Modifier.padding(start = 30.dp)) {
+                    PlannerDwellButton(d.dwells[stop.id] ?: 0) { model.setStopDwell(i, it) }
+                }
+            }
+        }
+        if (timing != null) {
+            Text(
+                NavText.estimatedArrival(Fmt.time(timing.destinationArrivalAtMillis)) +
+                    if (dwellTotal > 0) " · ${NavText.dwell} ${NavText.minutes(dwellTotal)}" else "",
+                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 2,
+            )
+        }
+        val preview = d.optimization
+        if (preview != null) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Vela.tonal(dark))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(NavText.currentOrder, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text(
+                    preview.current.joinToString(" → ") { it.name },
+                    fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(NavText.suggestedOrder, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text(
+                    preview.proposed.joinToString(" → ") { it.name },
+                    fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (preview.improved) {
+                        NavText.savingsMeters(preview.savedMeters, Fmt.distance(preview.savedMeters))
+                    } else {
+                        NavText.alreadyOptimal
+                    },
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton(NavText.cancel, Icons.Filled.Close) { model.cancelStopOptimization() }
+                    if (preview.improved) {
+                        PillButton(NavText.applyOrder, Icons.Filled.Check, filled = true) {
+                            model.applyStopOptimization()
+                        }
+                    }
+                }
+            }
+        } else if (d.stops.size > 1) {
+            PillButton(NavText.optimizeOrder, Icons.Filled.SwapVert) { model.previewStopOptimization() }
+        }
+    }
+}
+
+/** A 44dp dwell control for one planned stop; the choice sheet stays inside the planner card. */
+@Composable
+private fun PlannerDwellButton(minutes: Int, onPick: (Int) -> Unit) {
+    val dark = LocalDark.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
+                .tap { open = true }.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Icons.Filled.Schedule, null, tint = secondaryText, modifier = Modifier.size(16.dp))
+            Text(
+                "${NavText.dwell} ${NavText.minutes(minutes)}",
+                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
+            )
+            Icon(Icons.Filled.ArrowDropDown, null, tint = secondaryText, modifier = Modifier.size(16.dp))
+        }
+        DropdownMenu(open, { open = false }) {
+            StopItineraryPlanner.DWELL_CHOICES.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(NavText.minutes(choice)) },
+                    trailingIcon = { if (choice == minutes) Icon(Icons.Filled.Check, null) },
+                    onClick = { open = false; onPick(choice) },
+                )
+            }
         }
     }
 }

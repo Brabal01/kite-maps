@@ -129,10 +129,12 @@ object StopItineraryPlanner {
         stops: List<Place>,
         from: LatLng?,
         destination: Place,
+        /** The first leg's cost. Must be in the same unit as [cost] (meters by default). */
+        startCost: (LatLng, Place) -> Double = { a, b -> a.distanceTo(b.location) },
         cost: (Place, Place) -> Double = { a, b -> a.location.distanceTo(b.location) },
     ): StopOptimization {
         if (stops.size <= 1 || stops.size > MAX_OPTIMIZE_STOPS) {
-            val current = currentCost(stops, from, destination, cost)
+            val current = currentCost(stops, from, destination, cost, startCost)
             return StopOptimization(stops, stops, current, current)
         }
         val n = stops.size
@@ -141,7 +143,7 @@ object StopItineraryPlanner {
         val dp = Array(1 shl n) { DoubleArray(n) { inf } }
         val prev = Array(1 shl n) { IntArray(n) { -1 } }
         for (i in 0 until n) {
-            dp[1 shl i][i] = if (from != null) from.distanceTo(stops[i].location) else 0.0
+            dp[1 shl i][i] = if (from != null) startCost(from, stops[i]) else 0.0
         }
         for (mask in 1..full) {
             for (last in 0 until n) {
@@ -167,7 +169,7 @@ object StopItineraryPlanner {
             }
         }
         if (bestLast < 0) {
-            val current = currentCost(stops, from, destination, cost)
+            val current = currentCost(stops, from, destination, cost, startCost)
             return StopOptimization(stops, stops, current, current)
         }
         val order = MutableList(n) { 0 }
@@ -181,7 +183,7 @@ object StopItineraryPlanner {
             at = p
         }
         val proposed = order.map { stops[it] }
-        val currentCost = currentCost(stops, from, destination, cost)
+        val currentCost = currentCost(stops, from, destination, cost, startCost)
         // Keep the current order when the optimum is not a real improvement (ties included).
         if (bestTotal >= currentCost - 1.0) {
             return StopOptimization(stops, stops, currentCost, currentCost)
@@ -199,12 +201,13 @@ object StopItineraryPlanner {
         from: LatLng?,
         destination: Place,
         cost: (Place, Place) -> Double,
+        startCost: (LatLng, Place) -> Double,
     ): Double {
         var total = 0.0
         var previous: Place? = null
         for (stop in stops) {
             if (previous != null) total += cost(previous, stop)
-            else if (from != null) total += from.distanceTo(stop.location)
+            else if (from != null) total += startCost(from, stop)
             previous = stop
         }
         previous?.let { total += cost(it, destination) }

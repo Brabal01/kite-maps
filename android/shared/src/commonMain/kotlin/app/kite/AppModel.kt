@@ -67,6 +67,10 @@ data class DirectionsState(
     val selected: Int = 0,
     /** Places to stop at on the way, in order. */
     val stops: List<Place> = emptyList(),
+    /** C6: dwell minutes by stop id; metadata only, carried into guidance unchanged. */
+    val dwells: Map<String, Int> = emptyMap(),
+    /** C6: a previewed optimal stop order; never applied until an explicit Apply order. */
+    val optimization: StopOptimization? = null,
     /** The Transit tab is showing (its trips come from Transitous, not the road routers). */
     val transit: Boolean = false,
     val trips: List<TransitTrip>? = null,
@@ -956,13 +960,13 @@ class AppModel {
                 // Manual A -> B becomes B -> A; reverse the waypoint order so the corridor remains.
                 it.copy(
                     origin = d.destination, destination = o, reversed = false,
-                    stops = it.stops.reversed(),
+                    stops = it.stops.reversed(), optimization = null,
                     original = null, endNote = null,
                     routes = emptyMap(), selected = 0, trips = null, trip = 0,
                     avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null,
                 )
             } else {
-                it.copy(reversed = !it.reversed, original = null, endNote = null,
+                it.copy(reversed = !it.reversed, optimization = null, original = null, endNote = null,
                     routes = emptyMap(), selected = 0, trips = null, trip = 0,
                     avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null)
             }
@@ -989,17 +993,92 @@ class AppModel {
     fun addStop(p: Place) {
         val d = directions ?: return
         if (d.stops.size >= 8) return
-        edit { it.copy(stops = it.stops + p) }
+        edit { it.copy(stops = it.stops + p, optimization = null) }
         plannerFitAllowed = true
         reloadRoutes()
     }
 
     fun removeStop(i: Int) {
         val d = directions ?: return
-        if (i !in d.stops.indices) return
-        edit { it.copy(stops = it.stops.filterIndexed { j, _ -> j != i }) }
+        val stop = d.stops.getOrNull(i) ?: return
+        edit {
+            it.copy(
+                stops = it.stops.filterIndexed { j, _ -> j != i },
+                dwells = it.dwells - stop.id,
+                optimization = null,
+            )
+        }
         plannerFitAllowed = true
         reloadRoutes()
+    }
+
+    /**
+     * C6 planner: reorder one intermediate stop. The origin and destination are outside
+     * [DirectionsState.stops], so neither can move or be dropped here.
+     */
+    fun moveStop(from: Int, to: Int) {
+        val d = directions ?: return
+        val moved = NavItinerary.move(d.stops, from, to) ?: return
+        edit { it.copy(stops = moved, optimization = null) }
+        plannerFitAllowed = true
+        reloadRoutes()
+    }
+
+    /** C6 planner: dwell is metadata, so it never needs a provider request or a route reload. */
+    fun setStopDwell(i: Int, minutes: Int) {
+        val d = directions ?: return
+        val stop = d.stops.getOrNull(i) ?: return
+        val clean = minutes.coerceIn(0, 24 * 60)
+        val next = if (clean == 0) d.dwells - stop.id else d.dwells + (stop.id to clean)
+        edit { it.copy(dwells = next) }
+    }
+
+    /** The endpoints the planner uses right now, or null while a start position is missing. */
+    fun plannedEndpoints(): RouteEndpoints? {
+        val d = directions ?: return null
+        val me = d.origin?.location ?: userLatLngForRoute ?: return null
+        return RoutePlanning.endpoints(
+            origin = d.origin?.location,
+            destination = d.destination.location,
+            current = me.takeIf { d.origin == null },
+            reversed = d.reversed,
+            stops = d.stops.map { it.location },
+        )
+    }
+
+    /** C6 planner: preview the exact optimal order; the visible stops are untouched. */
+    fun previewStopOptimization() {
+        val d = directions ?: return
+        val plan = plannedEndpoints() ?: return
+        val travel = if (d.reversed) d.stops.reversed() else d.stops
+        if (travel.size <= 1) return
+        val preview = StopItineraryPlanner.optimize(
+            stops = travel,
+            from = plan.from,
+            destination = Place("planner-destination", "", plan.to, "internal"),
+        )
+        // The planner lists stops in the same order the endpoints card shows; a reversed trip
+        // reverses only the request, so translate the travel-order preview back for display/apply.
+        val shown = if (d.reversed) {
+            preview.copy(current = d.stops, proposed = preview.proposed.reversed())
+        } else preview
+        edit { it.copy(optimization = shown) }
+    }
+
+    /** C6 planner: adopt the previewed order and reload the route with that exact waypoint list. */
+    fun applyStopOptimization() {
+        val d = directions ?: return
+        val preview = d.optimization ?: return
+        if (!preview.improved) return
+        edit { it.copy(stops = preview.proposed, optimization = null) }
+        plannerFitAllowed = true
+        reloadRoutes()
+    }
+
+    fun cancelStopOptimization() {
+        val d = directions ?: return
+        if (d.optimization == null) return
+        edit { it.copy(optimization = null) }
     }
 
     /** 0 leave now, 1 depart at, 2 arrive by. */
@@ -1125,9 +1204,9 @@ class AppModel {
         val place = d.original ?: d.destination
         if (p != null) {
             val dest = place.copy(location = p, name = if (note != null && note != "Main entrance") note else place.name)
-            edit { it.copy(original = place, destination = dest, endNote = note) }
+            edit { it.copy(original = place, destination = dest, endNote = note, optimization = null) }
         } else {
-            edit { it.copy(destination = place, original = null, endNote = null) }
+            edit { it.copy(destination = place, original = null, endNote = null, optimization = null) }
         }
         reloadRoutes()
     }
@@ -1148,7 +1227,7 @@ class AppModel {
     fun setOrigin(p: Place?) {
         if (directions == null) return
         // A manual start always means a normal origin -> destination plan.
-        edit { it.copy(origin = p, reversed = false) }
+        edit { it.copy(origin = p, reversed = false, optimization = null) }
         resetStalePlannerDetent()
         reloadRoutes()
     }
@@ -1160,6 +1239,7 @@ class AppModel {
             it.copy(
                 destination = p,
                 reversed = false,
+                optimization = null,
                 original = null,
                 endNote = null,
                 routes = emptyMap(),
@@ -2231,7 +2311,7 @@ class AppModel {
         clearPreview()
         measure = null
         measureFirst = null
-        val n = Navigator(route, d.destination, d.stops, scope)
+        val n = Navigator(route, d.destination, d.stops, scope, stopDwells0 = d.dwells)
         // Roads tapped away on the plan stay avoided when the way is worked out again on the drive.
         if (d.mode == TravelMode.DRIVE) n.avoid = d.avoid
         nav = n

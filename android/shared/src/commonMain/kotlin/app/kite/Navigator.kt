@@ -66,7 +66,7 @@ private fun String.lowercasedFirst(): String {
  * One drive, walk or ride: follows the user along the route, speaks the turns, and reroutes
  * when they leave it. The same rules as the iPhone app, line for line.
  */
-class Navigator(route0: Route, val destination: Place, stops0: List<Place>, private val scope: CoroutineScope, private val quiet: Boolean = false) {
+class Navigator(route0: Route, val destination: Place, stops0: List<Place>, private val scope: CoroutineScope, private val quiet: Boolean = false, stopDwells0: Map<String, Int> = emptyMap()) {
     var route by mutableStateOf(route0); private set
     /**
      * Monotonic identity of the adopted route object. A reroute can keep the same public route id
@@ -147,7 +147,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var itineraryError by mutableStateOf<StopAddError?>(null); private set
     private var itineraryRequest = 0
     /** Dwell minutes by stop id, kept across itinerary openings and successful applies. */
-    private var stopDwells by mutableStateOf<Map<String, Int>>(emptyMap())
+    private var stopDwells by mutableStateOf(stopDwells0)
     var cameraAhead by mutableStateOf<CameraAlert?>(null); private set
     /** How far along the route the card's camera is. */
     private var cameraAheadAt = 0.0
@@ -1788,14 +1788,14 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             return
         }
         // Dwell is itinerary metadata, not a routing constraint: apply it without a provider
-        // request (and without any risk to the accepted route or voice state).
+        // request (and without any risk to the accepted route, progress or voice state). The
+        // changed times are visible in the card, so no spoken chatter is needed for this edit.
         if (draft.stops == draft.baseStops) {
             stopDwells = draft.dwells
             itinerary = null
             itineraryApplying = false
             itineraryError = null
             onItineraryChanged?.invoke()
-            speak("Stop times updated.")
             return
         }
         val originFix = lastFix?.takeIf { it.ageMs <= 15_000 }

@@ -195,6 +195,10 @@ object NavText {
     // C6 itinerary timing and optimization.
 
     val optimizeOrder: String get() = pick("Optimalizovat pořadí", "Optimize order")
+    val stops: String get() = pick("Zastávky", "Stops")
+    val moveStopUp: String get() = pick("Posunout zastávku výš", "Move stop up")
+    val moveStopDown: String get() = pick("Posunout zastávku níž", "Move stop down")
+    val removeStop: String get() = pick("Odebrat zastávku", "Remove stop")
     val currentOrder: String get() = pick("Nynější pořadí", "Current order")
     val suggestedOrder: String get() = pick("Navržené pořadí", "Suggested order")
     val alreadyOptimal: String get() = pick("Zastávky už jsou v nejlepším pořadí.", "The stops are already in the best order.")
