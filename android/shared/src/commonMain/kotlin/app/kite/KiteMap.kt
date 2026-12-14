@@ -62,6 +62,10 @@ class KiteMap(private val model: AppModel) {
     private var roadQuery: Job? = null
     private var lastResultsKey = ""
     private var lastRouteKey = ""
+    private var lastRouteLabelKey = ""
+    /** Diverged stretches by alternative route id; route ids are unique per plan/geometry. */
+    private var divergenceKey = ""
+    private var divergenceByRoute = emptyMap<String, List<List<LatLng>>>()
     /** Stage C: same traveled-boundary hold+quantum as the Apple contract (was raw progress). */
     private val routeProgressHold = RouteProgressHold(quantumMeters = 5.0)
     private var routeHoldCacheId = ""
@@ -260,7 +264,7 @@ class KiteMap(private val model: AppModel) {
         m.style = st
         styleReady = true
         styledDriving = null
-        trafficDimmed = null; lastResultsKey = ""; lastRouteKey = ""; lastMineKey = ""; lastPuckKey = ""; lastHeadKey = ""; lastNextRoadKey = ""; lastCameraKey = ""; lastSignalsKey = ""; lastWazeKey = ""; lastLiveKey = ""; lastMeKey = ""
+        trafficDimmed = null; lastResultsKey = ""; lastRouteKey = ""; lastRouteLabelKey = ""; lastMineKey = ""; lastPuckKey = ""; lastHeadKey = ""; lastNextRoadKey = ""; lastCameraKey = ""; lastSignalsKey = ""; lastWazeKey = ""; lastLiveKey = ""; lastMeKey = ""
         LocationService.last?.let { pushFix(it) }
         render()
         loadCameras(m); loadWazeCameras(m); loadWaze(m); loadLiveCams(m)
@@ -398,6 +402,7 @@ class KiteMap(private val model: AppModel) {
         }
         lastResultsKey = ""
         lastRouteKey = ""
+        lastRouteLabelKey = ""
         lastTransitLineKey = ""
     }
 
@@ -473,14 +478,18 @@ class KiteMap(private val model: AppModel) {
 
         val done = line("vela-route-done", "vela-route-done", c(0x64748B), 10f)
             .withProperties(lineOpacity(0.5f), lineWidth(routeWidth(10f)))
-        // Routes you could take instead: violet or pink and thinner, so the picked blue one stands out.
+        // C3: diverged alternatives get a wider stroke in the same hue, under the normal core.
+        src("vela-route-alt-diverged")
+        val altDiverged = line("vela-route-alt-diverged", "vela-route-alt-diverged", c(0xFFFFFF), 11f)
+            .withProperties(lineColor(toColor(get("color"))), lineWidth(routeWidth(11f)), lineOpacity(0.95f))
+        // Routes you could take instead: violet or contrasting blue and thinner, so the picked
+        // cyan one stands out. The casing is set per basemap in renderRoutes.
         val altEdge = line("vela-route-alt-edge", "vela-route-alt", c(0x334155), 9f)
             .withProperties(lineOpacity(0.9f), lineWidth(routeWidth(9f)))
         val altFill = line("vela-route-alt", "vela-route-alt", c(0x8391A5), 6f)
             .withProperties(lineWidth(routeWidth(6f)), lineColor(toColor(get("color"))))
-        // Apple Maps-like solid blue route line for driving and walking, day and night. The dark
-        // appearance uses UIColor.systemBlue's dark value; #009FF5 stays reserved for the highlight.
-        val edge = line("vela-route-edge", "vela-route", c(0x002B88), 12f)
+        // The selected route is cyan; both themes keep a casing so the core stays legible.
+        val edge = line("vela-route-edge", "vela-route", c(0x04262E), 12f)
             .withProperties(lineOpacity(0f), lineWidth(routeWidth(12f)))
         val fill = line("vela-route-line", "vela-route", c(MapLineStyle.activeColor(dark)), 10f)
             .withProperties(lineWidth(routeWidth(10f)))
@@ -488,7 +497,7 @@ class KiteMap(private val model: AppModel) {
             symbolPlacement(Property.SYMBOL_PLACEMENT_LINE), symbolSpacing(70f), iconImage("route-chevron"),
             iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true),
             iconKeepUpright(false), iconOpacity(0.55f), visibility(Property.NONE)).apply { minZoom = 13f }
-        listOf(done, altEdge, altFill, edge, fill, chevrons).forEach { insert(it) }
+        listOf(done, altDiverged, altEdge, altFill, edge, fill, chevrons).forEach { insert(it) }
 
         src("vela-transit")
         val walk = line("vela-transit-walk", "vela-transit",
@@ -847,6 +856,7 @@ class KiteMap(private val model: AppModel) {
         for (id in listOf("building", "building-3d")) visible(style, id, !s.satellite && !driving)
         renderResults(style)
         renderRoutes(style)
+        renderRouteLabels(style)
         renderPuck(style)
         renderCameras(style)
         renderLiveCams(m, style)
@@ -2231,58 +2241,92 @@ class KiteMap(private val model: AppModel) {
             alts = emptyList()
             for (id in listOf(
                 "vela-route", "vela-route-traffic", "vela-route-bubbles", "vela-route-done",
-                "vela-route-alt", "vela-turn-arrow", "vela-turn-head", "vela-next-road",
+                "vela-route-alt", "vela-route-alt-diverged", "vela-turn-arrow", "vela-turn-head", "vela-next-road",
             )) setShape(style, id, emptyList())
             lastRouteKey = "apple-on-maplibre:${main.id}"
             lastHeadKey = ""; lastNextRoadKey = ""
             return
         }
         alts = alts.filter { RouteOwnership.canRenderOnMapLibre(it) }
+        val backdrop = RouteAlternativeStyle.backdrop(dark, model.settings.satellite)
         val trafficKey = main?.let { RouteTraffic.paintKey(it, from, model.settings.traffic) } ?: "none"
         val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
             (n?.nextManeuver?.alongMeters ?: "") + trafficKey +
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
             (if (n?.alternativesOpen == true) n.alternativeCandidates.joinToString("|") { it.signature } else "") +
-            "a${n?.alternativePreviewIndex ?: -1}c${main?.colorHex ?: 0L}"
+            "a${n?.alternativePreviewIndex ?: -1}c${main?.colorHex ?: 0L}b${backdrop.name}"
         if (key == lastRouteKey) return
         lastRouteKey = key
-        // A transit ride keeps its line colour; ordinary routes stay Aurora blue. The driven part
-        // shares the exact core width so a progress slice cannot show a step at a bend.
+        // A transit ride keeps its line colour; ordinary routes use the cyan selected token. The
+        // driven part shares the exact core width so a progress slice cannot show a step at a bend.
         // Match the native Apple core's modestly wider navigation stroke; transit keeps its own
         // provider-scaled width. The casing follows the same base instead of a fixed 12 px.
         val activeBase = if (main?.colorHex != null) 8f else
             (RouteLineScale.NAVIGATION_CORE_WIDTH * 1.6).toFloat()
         style.getLayer("vela-route-line")?.setProperties(
-            lineColor(c(main?.colorHex ?: MapLineStyle.activeColor(dark))),
+            lineColor(c(main?.colorHex ?: MapLineStyle.activeColor(backdrop))),
             lineWidth(routeWidth(activeBase)),
         )
         style.getLayer("vela-route-done")?.setProperties(lineWidth(routeWidth(activeBase)))
-        // Full-width measured traffic must occupy exactly the same core as the blue route; the
+        // Full-width measured traffic must occupy exactly the same core as the selected route; the
         // existing wide edge remains its casing.
         for (level in 1..3) style.getLayer("vela-route-traffic-$level")?.setProperties(lineWidth(routeWidth(activeBase)))
-        // The active route keeps a subtle contrast edge; while choosing, the picked route is stronger.
+        // The selected route keeps a contrast edge; while choosing, the picked route is stronger.
+        // Satellite imagery gets a wider casing from the shared basemap policy.
+        val casingWiden = (RouteAlternativeStyle.casingExtra(backdrop) - 2.2).coerceAtLeast(0.0).toFloat()
         style.getLayer("vela-route-edge")?.setProperties(
-            lineOpacity(if (n == null && alts.isNotEmpty()) 0.9f else 0.5f),
-            lineWidth(routeWidth(activeBase + 2f)),
+            lineColor(c(MapLineStyle.selectedCasing(backdrop))),
+            lineOpacity(if (n == null && alts.isNotEmpty()) 0.9f else 0.55f),
+            lineWidth(routeWidth(activeBase + 2.6f + casingWiden)),
         )
+        style.getLayer("vela-route-alt-edge")?.setProperties(
+            lineColor(c(MapLineStyle.alternativeCasing(backdrop))),
+            lineWidth(routeWidth(9f + casingWiden)),
+        )
+        style.getLayer("vela-route-alt-diverged")?.setProperties(lineWidth(routeWidth(13f + casingWiden)))
         val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null
-        val previewAlts = alts.mapIndexed { i, route ->
-            polyline(route.polyline, mapOf("color" to hex(MapLineStyle.alternativeColor(i, dark))))
+        data class AltEntry(val route: Route, val selectIndex: Int, val colorIndex: Int)
+        val altEntries: List<AltEntry> = if (n == null) {
+            // Planning: selection is the index in `d.current`; the violet/blue cycle follows the
+            // alternative order, so a selected first route cannot make both alternatives violet.
+            alts.mapIndexed { pos, route ->
+                AltEntry(route, d?.current?.indexOfFirst { it.id == route.id } ?: -1, pos)
+            }
+        } else {
+            NavAlternatives.visibleRoutes(
+                open = n.alternativesOpen,
+                candidates = n.alternativeCandidates,
+            ).mapIndexed { pos, route -> AltEntry(route, pos, pos) }
         }
-        val explicitAlts = NavAlternatives.visibleRoutes(
-            open = n?.alternativesOpen == true,
-            candidates = n?.alternativeCandidates.orEmpty(),
-        ).mapIndexed { i, route ->
-            val selected = n?.alternativePreviewIndex == i
-            polyline(route.polyline, mapOf(
-                "color" to hex(if (selected) MapLineStyle.alternativePreviewColor(dark)
-                    else MapLineStyle.alternativeColor(i, dark)),
-            ))
+        fun altColor(i: Int): Long =
+            if (n?.alternativePreviewIndex == i) MapLineStyle.alternativePreviewColor(i, backdrop)
+            else MapLineStyle.alternativeColor(i, backdrop)
+        val previewAlts = altEntries.map { (route, selectIndex, colorIndex) ->
+            polyline(route.polyline, mapOf("color" to hex(altColor(colorIndex)), "idx" to selectIndex))
         }
-        setShape(style, "vela-route-alt", previewAlts + explicitAlts +
+        setShape(style, "vela-route-alt", previewAlts +
             if (optional != null && optional.size >= 2)
                 listOf(polyline(optional, mapOf("color" to hex(if (dark) 0x94A3B8L else 0x64748BL))))
             else emptyList())
+        // C3: a wider casing only where each alternative genuinely leaves the selected route.
+        // Cached for the life of the route set: progress alone never re-projects every vertex.
+        if (main != null) {
+            val divKey = main.id + "|" + altEntries.joinToString("|") { "${it.route.id}:${it.selectIndex}" }
+            if (divKey != divergenceKey) {
+                divergenceKey = divKey
+                divergenceByRoute = altEntries.associate { it.route.id to RouteDivergence.segments(it.route.polyline, main.polyline) }
+            }
+        }
+        setShape(style, "vela-route-alt-diverged",
+            if (main == null) emptyList()
+            else altEntries.flatMap { (route, selectIndex, _) ->
+                divergenceByRoute[route.id].orEmpty().map { part ->
+                    polyline(part, mapOf(
+                        "color" to hex(MapLineStyle.alternativeCasing(backdrop)),
+                        "idx" to selectIndex,
+                    ))
+                }
+            })
         setShape(style, "vela-transit", trip?.legs?.mapNotNull { leg ->
             val path = TransitGeometry.mapPath(leg) ?: return@mapNotNull null
             polyline(path, mapOf(
@@ -2292,7 +2336,7 @@ class KiteMap(private val model: AppModel) {
         } ?: emptyList())
         val r = main
         if (r == null) {
-            for (id in listOf("vela-route", "vela-route-traffic", "vela-route-bubbles", "vela-route-done", "vela-turn-arrow", "vela-turn-head", "vela-next-road")) setShape(style, id, emptyList())
+            for (id in listOf("vela-route", "vela-route-traffic", "vela-route-done", "vela-turn-arrow", "vela-turn-head", "vela-next-road")) setShape(style, id, emptyList())
             lastHeadKey = ""; lastNextRoadKey = ""
             return
         }
@@ -2344,10 +2388,76 @@ class KiteMap(private val model: AppModel) {
             lastNextRoadKey = nextRoadKey
             setShape(style, "vela-next-road", nextRoad?.let { (at, name) -> listOf(point(at, mapOf("label" to name))) } ?: emptyList())
         }
-        if (n != null || d == null) { setShape(style, "vela-route-bubbles", emptyList()); return }
-        val bubbles = d.current.mapIndexed { i, route ->
-            val spot = NavAlternatives.labelPoint(route, d.current.filterIndexed { j, _ -> j != i })
-            point(spot, mapOf("label" to Fmt.duration(route.durationSeconds), "sel" to if (route.id == r.id) 1 else 0, "idx" to i))
+    }
+
+    /**
+     * C3 time bubbles for planning and live alternatives. The placement comes from the shared
+     * [RouteLabelPlanner]; this renderer only supplies the projection and the tap fields.
+     */
+    private fun renderRouteLabels(style: Style) {
+        val n = model.nav
+        val d = model.directions
+        val planning = n == null && d != null && !d.transit
+        val live = n != null && n.alternativesOpen
+        if (!planning && !live) {
+            if (lastRouteLabelKey != "") {
+                lastRouteLabelKey = ""
+                setShape(style, "vela-route-bubbles", emptyList())
+            }
+            return
+        }
+        val routes: List<Pair<Route, Int>>
+        val selectedId: String?
+        val labels: (Route, Int) -> String
+        if (planning) {
+            val state = d ?: return
+            routes = state.current.mapIndexed { i, r -> r to i }
+            selectedId = state.route?.id
+            labels = { route, _ -> Fmt.duration(route.durationSeconds) }
+        } else {
+            val nav = n ?: return
+            val visible = NavAlternatives.visibleRoutes(
+                open = nav.alternativesOpen,
+                candidates = nav.alternativeCandidates,
+            )
+            val ahead = nav.progress?.alongMeters ?: 0.0
+            val mainLine = if (ahead > 1.0)
+                Geo.slice(nav.route.polyline, ahead, Geo.length(nav.route.polyline))
+            else nav.route.polyline
+            routes = listOf(nav.route.copy(polyline = mainLine) to -1) + visible.mapIndexed { i, r -> r to i }
+            selectedId = nav.route.id
+            labels = { route, i ->
+                if (i < 0) Fmt.duration(nav.progress?.remainingSeconds ?: route.durationSeconds)
+                else Fmt.duration(route.durationSeconds)
+            }
+        }
+        val camera = model.map?.cameraPosition
+        val key = routes.joinToString("|") { "${it.first.id}:${it.second}:${labels(it.first, it.second)}" } +
+            ":${selectedId.orEmpty()}:${n?.alternativePreviewIndex ?: -1}:" +
+            fmt("%.5f,%.5f,%.2f,%.1f,%.1f", camera?.target?.lat ?: 0.0, camera?.target?.lng ?: 0.0,
+                camera?.zoom ?: 0.0, camera?.bearing ?: 0.0, camera?.tilt ?: 0.0) +
+            ":" + ((n?.progress?.alongMeters ?: 0.0) / 100.0).toInt()
+        if (key == lastRouteLabelKey) return
+        lastRouteLabelKey = key
+        val points = RouteLabelPlanner.plan(
+            routes = routes.map { it.first },
+            selectedId = selectedId,
+            project = { p -> model.map?.toScreenLocation(p)?.let { it.x.toDouble() to it.y.toDouble() } },
+        )
+        val selectedLive = if (live) n?.alternativePreviewIndex else null
+        val bubbles = routes.mapNotNull { (route, i) ->
+            val spot = points[route.id] ?: return@mapNotNull null
+            val selected = when {
+                live && selectedLive != null -> i == selectedLive
+                live -> i < 0
+                else -> route.id == selectedId
+            }
+            point(spot, mapOf(
+                "label" to labels(route, i),
+                "sel" to if (selected) 1 else 0,
+                "idx" to i,
+                "nav" to if (live) 1 else 0,
+            ))
         }
         setShape(style, "vela-route-bubbles", bubbles)
     }
@@ -2414,6 +2524,55 @@ class KiteMap(private val model: AppModel) {
 
     private fun str(f: FoundFeature, k: String): String? = f.string(k)
 
+    /**
+     * C3 unified route tap: a label selects its own route, then the shared hit policy keeps the
+     * selected route on a shared corridor and lets a clearly diverged alternative win.
+     */
+    private suspend fun routeTap(
+        m: MapHandle,
+        box: FloatArray,
+        at: LatLng,
+        nav: Navigator?,
+        d: DirectionsState?,
+    ): Boolean {
+        val bubble = m.at(box, "vela-route-bubble-0", "vela-route-bubble-1").firstOrNull { it.has("idx") }
+        if (bubble != null) {
+            val idx = bubble.number("idx")?.toInt() ?: return false
+            if (bubble.number("nav") == 1.0) {
+                if (idx >= 0) { haptic(); model.previewAlternativeRoute(idx) }
+                return true
+            }
+            if (d != null && idx in d.current.indices) {
+                haptic(); model.selectRoute(idx)
+            }
+            return true
+        }
+        val altHits = m.at(box, "vela-route-alt", "vela-route-alt-edge", "vela-route-alt-diverged")
+            .filter { it.has("idx") }
+        val mainHit = m.at(box, "vela-route-line", "vela-route-edge").isNotEmpty()
+        if (altHits.isEmpty() && !mainHit) return false
+        val mainRoute = nav?.route ?: d?.route
+        val selectedMeters = mainRoute?.let {
+            Geo.project(at, it.polyline, Geo.cumulative(it.polyline)).offset
+        } ?: Double.POSITIVE_INFINITY
+        val nearestAlt = altHits.mapNotNull { f ->
+            val idx = f.number("idx")?.toInt() ?: return@mapNotNull null
+            val route = if (nav != null) nav.alternativeCandidates.getOrNull(idx)?.route
+            else d?.current?.getOrNull(idx)
+            route?.let { idx to Geo.project(at, it.polyline, Geo.cumulative(it.polyline)).offset }
+        }.minByOrNull { it.second }
+        if (nearestAlt != null && !RouteHitTesting.prefersSelected(selectedMeters, nearestAlt.second)) {
+            if (nav != null) {
+                haptic(); model.previewAlternativeRoute(nearestAlt.first)
+            } else if (d != null && nearestAlt.first in d.current.indices) {
+                haptic(); model.selectRoute(nearestAlt.first)
+            }
+            return true
+        }
+        if (nav == null && mainHit) model.askAvoid(at)
+        return true
+    }
+
     /** A tap on the map: the thing tapped opens (looked up once the map says what's there). */
     fun tapped(at: LatLng) {
         val m = map ?: return
@@ -2468,7 +2627,6 @@ class KiteMap(private val model: AppModel) {
                 }
             }
         }
-        if (model.nav != null) return false
         if (model.transitLine != null) {
             val hit = m.at(box, "vela-selected").firstOrNull { str(it, "id")?.startsWith("transit-stop:") == true }
             val id = hit?.let { str(it, "id") }?.removePrefix("transit-stop:")
@@ -2478,19 +2636,8 @@ class KiteMap(private val model: AppModel) {
                 if (stop != null) { haptic(); model.selectTransitStop(stop); return true }
             }
         }
-        if (model.directions != null) {
-            val hits = m.at(box, "vela-route-bubble-0", "vela-route-alt", "vela-route-alt-edge")
-            hits.firstOrNull { it.has("idx") }?.let { f -> f.number("idx")?.let { model.selectRoute(it.toInt()); return true } }
-            val d = model.directions ?: return true
-            // A tap right on your own route offers to avoid that road, even with another route close by.
-            if (m.at(box, "vela-route-line").isNotEmpty() && hits.none { it.has("idx") }) { model.askAvoid(at); return true }
-            if (hits.isNotEmpty()) {
-                val tappedAt = at
-                val i = d.current.indexOfFirst { r -> r.id != d.route?.id && r.polyline.any { it.distanceTo(tappedAt) < 300 } }
-                if (i >= 0) { model.selectRoute(i); return true }
-            }
-            // A tap on the picked route itself: offer to avoid that road (GitHub idea, 0.7.17).
-            if (m.at(box, "vela-route-line", "vela-route-edge").isNotEmpty()) model.askAvoid(at)
+        if (model.nav != null || model.directions != null) {
+            if (routeTap(m, box, at, model.nav, model.directions)) return true
             return true
         }
         // Police and crashes sit on top and never join a bubble: a tap that touches one opens it,

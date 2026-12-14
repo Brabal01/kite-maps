@@ -130,6 +130,11 @@ class AppModel {
     private val suggestGate = SuggestionGate()
     /** Voice search stopped for a permission/system reason; the search bar offers Settings. */
     var voiceIssue by mutableStateOf<VoiceIssue?>(null)
+    /** Bumped when a provider toll answer lands, so comparison rows re-read the evidence. */
+    var tollEvidenceTick by mutableIntStateOf(0)
+        private set
+
+    fun noteTollEvidence() { tollEvidenceTick++ }
     var results by mutableStateOf<List<Place>>(emptyList())
     var resultsTitle by mutableStateOf("")
     /** Semantic marker key of the committed category chip, or null for an ordinary text search. */

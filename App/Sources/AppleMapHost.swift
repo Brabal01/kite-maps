@@ -1353,12 +1353,20 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                     }
                 }
             }
-            if let alt = bestAlt {
-                callbacks.onRouteTapped(routeIndex: alt.0.routeIndex, isAlternative: true, lat: coord.latitude, lng: coord.longitude)
+            // C3 shared hit policy (`RouteHitTesting`): on a shared corridor the selected route
+            // wins even when an alternative's stroke is drawn above it. A diverged alternative
+            // wins only when it is clearly nearer than the selected route.
+            if let main = bestMain,
+               RouteHitTesting.shared.prefersSelected(
+                   selectedMeters: main.1,
+                   alternativeMeters: bestAlt?.1 ?? Double.infinity,
+                   biasMeters: 8.0
+               ) {
+                callbacks.onRouteTapped(routeIndex: main.0.routeIndex, isAlternative: false, lat: coord.latitude, lng: coord.longitude)
                 return
             }
-            if let main = bestMain {
-                callbacks.onRouteTapped(routeIndex: main.0.routeIndex, isAlternative: false, lat: coord.latitude, lng: coord.longitude)
+            if let alt = bestAlt {
+                callbacks.onRouteTapped(routeIndex: alt.0.routeIndex, isAlternative: true, lat: coord.latitude, lng: coord.longitude)
                 return
             }
         }

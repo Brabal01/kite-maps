@@ -575,6 +575,27 @@ fun TripHeader(model: AppModel) {
     if (!d.transit && picked != null) {
         val bestSec = d.current.minOfOrNull { it.durationSeconds } ?: picked.durationSeconds
         val saved = AppSettings.isSaved(d.destination)
+        // C4: one comparison model for planning cards and live alternatives. Deltas are always
+        // relative to the route picked now; toll evidence is copied, never inferred.
+        val comparisons = remember(d.current, d.selected, model.tollEvidenceTick) {
+            RouteComparison.planningRows(d.current, d.selected, nowMillis()).associateBy { it.routeId }
+        }
+        // C4: when avoiding tolls, ask the map matcher once per drive route so the comparison has
+        // real evidence. A null/unknown answer is never turned into "no tolls".
+        val avoidTolls = AppSettings.avoidTolls
+        LaunchedEffect(avoidTolls, d.current.map { it.id }) {
+            if (!avoidTolls) return@LaunchedEffect
+            d.current
+                .filter { it.mode == TravelMode.DRIVE && it.tollEvidence == TollEvidence.UNKNOWN }
+                .take(3)
+                .forEach { route ->
+                    val names = withContext(Dispatchers.IO) { Valhalla.tolls(route.polyline) }
+                    val info = TollEvidencePolicy.fromMapMatch(names)
+                    route.tollEvidence = info.evidence
+                    route.tollNames = info.names
+                }
+            model.noteTollEvidence()
+        }
         Column(Modifier.padding(horizontal = KSpace.md).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ModeTabs(model, d)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -600,9 +621,15 @@ fun TripHeader(model: AppModel) {
             shown.forEach { i ->
                 val route = d.current[i]
                 val isSelected = route.id == picked.id
-                val isFastest = route.durationSeconds == bestSec
+                val row = comparisons[route.id]
+                val isFastest = row?.benefits?.contains(RouteBenefit.FASTEST) == true
+                val satellite = AppSettings.satellite
+                // The violet/blue cycle follows the alternative order, not the slot in the full
+                // route list: selecting the first route must not turn the first alternative blue.
+                val altOrder = d.current.filter { it.id != picked.id }.indexOfFirst { it.id == route.id }
                 val routeTint = Color(0xFF000000 or
-                    (if (isSelected) MapLineStyle.activeColor(dark) else MapLineStyle.alternativeColor(i, dark)))
+                    (if (isSelected) MapLineStyle.activeColor(dark, satellite)
+                    else MapLineStyle.alternativeColor(altOrder.coerceAtLeast(0), dark, satellite)))
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val compactRoute = maxWidth < 328.dp || LocalDensity.current.fontScale > 1.15f
                     Row(
@@ -622,7 +649,13 @@ fun TripHeader(model: AppModel) {
                         }
                         Column(Modifier.widthIn(min = 64.dp, max = 112.dp)) {
                             Text(if (compactRoute) Fmt.shortDuration(route.durationSeconds) else Fmt.duration(route.durationSeconds), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = if (isSelected) Aurora.accent(dark) else primaryText, maxLines = 1)
-                            Text(Fmt.distance(route.distanceMeters), fontSize = 13.sp, color = secondaryText, maxLines = 1)
+                            Text(
+                                listOfNotNull(
+                                    Fmt.distance(route.distanceMeters),
+                                    row?.let { NavText.comparisonDistanceDelta(it.deltaMeters) },
+                                ).joinToString(" · "),
+                                fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -634,7 +667,8 @@ fun TripHeader(model: AppModel) {
                                 )
                                 Text(
                                     when {
-                                        isFastest -> NavText.pick("Nejrychlejší", "Fastest route")
+                                        isSelected -> NavText.pick("Vybraná trasa", "Current route")
+                                        row != null -> NavText.comparisonDelta(row.deltaSeconds)
                                         route.durationSeconds - bestSec < 60 -> NavText.pick("Do minuty", "Under 1 min")
                                         else -> "+${Fmt.shortDuration(route.durationSeconds - bestSec)}"
                                     },
@@ -645,8 +679,16 @@ fun TripHeader(model: AppModel) {
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            val arrival = NavText.pick("Příjezd", "Arrive") + " " + Fmt.arrivalTime(route.durationSeconds)
-                            val sub = listOfNotNull(arrival, when {
+                            val arrival = NavText.pick("Příjezd", "Arrive") + " " +
+                                (row?.let { Fmt.time(it.arrivalMillis) } ?: Fmt.arrivalTime(route.durationSeconds))
+                            // Benefits are factual: fastest/shortest are computed across this list,
+                            // toll-free appears only with confirmed provider evidence.
+                            val facts = row?.benefits
+                                ?.let { NavText.displayBenefits(it) }
+                                ?.take(2)
+                                ?.joinToString(" · ") { NavText.benefit(it) }
+                                ?.takeIf { it.isNotBlank() }
+                            val sub = listOfNotNull(facts, arrival, when {
                                 slowNow(route) -> "+" + Fmt.shortDuration(route.durationSeconds - route.typicalSeconds) +
                                     NavText.pick(" v provozu", " traffic")
                                 else -> route.summary?.takeIf { it.isNotBlank() }
@@ -926,6 +968,9 @@ fun TripBody(model: AppModel) {
         when {
             d.transit -> TransitBody(model, d)
             r != null -> {
+                val comparisons = remember(d.current, d.selected, model.tollEvidenceTick) {
+                    RouteComparison.planningRows(d.current, d.selected, nowMillis()).associateBy { it.routeId }
+                }
                 if (r.mode == TravelMode.DRIVE) RouteCharges(r)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val best = d.current.minOfOrNull { it.durationSeconds } ?: r.durationSeconds
@@ -951,18 +996,43 @@ fun TripBody(model: AppModel) {
                         Text("Other routes", fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText)
                         d.current.forEachIndexed { i, alt ->
                             if (alt.id != r.id) {
+                                val row = comparisons[alt.id]
                                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).tap { model.selectRoute(i) }, verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.AutoMirrored.Filled.CallSplit, null, tint = secondaryText, modifier = Modifier.width(22.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text("${Fmt.duration(alt.durationSeconds)} · ${Fmt.distance(alt.distanceMeters)}", fontSize = KType.subheadline,
-                                            fontWeight = FontWeight.Medium, color = primaryText)
-                                        alt.summary?.let { Text("via $it", fontSize = KType.caption, color = secondaryText) }
+                                        Text(
+                                            listOfNotNull(
+                                                Fmt.duration(alt.durationSeconds),
+                                                Fmt.distance(alt.distanceMeters),
+                                                row?.let { NavText.comparisonDistanceDelta(it.deltaMeters) },
+                                            ).joinToString(" · "),
+                                            fontSize = KType.subheadline, fontWeight = FontWeight.Medium, color = primaryText,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val facts = row?.benefits
+                                            ?.let { NavText.displayBenefits(it) }
+                                            ?.take(2)
+                                            ?.joinToString(" · ") { NavText.benefit(it) }
+                                            ?.takeIf { it.isNotBlank() }
+                                        Text(
+                                            listOfNotNull(facts, alt.summary?.let { "via $it" }).joinToString(" · ")
+                                                .ifBlank { NavText.pick("Alternativa", "Alternative") },
+                                            fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
-                                    val diff = alt.durationSeconds - r.durationSeconds
-                                    // Under half a minute apart would round to "+1 min": call it the same.
-                                    Text(if (abs(diff) < 30) "Same time" else if (diff > 0) "+${Fmt.duration(diff)}" else "−${Fmt.duration(-diff)}",
-                                        fontSize = KType.caption, color = secondaryText)
+                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            row?.let { NavText.comparisonDelta(it.deltaSeconds) } ?: run {
+                                                val diff = alt.durationSeconds - r.durationSeconds
+                                                if (abs(diff) < 30) "Same time" else if (diff > 0) "+${Fmt.duration(diff)}" else "−${Fmt.duration(-diff)}"
+                                            },
+                                            fontSize = KType.caption, color = secondaryText, maxLines = 1,
+                                        )
+                                        row?.let {
+                                            Text(Fmt.time(it.arrivalMillis), fontSize = KType.caption, color = secondaryText, maxLines = 1)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1014,19 +1084,17 @@ fun RouteCharges(route: Route) {
 
 /**
  * With "Avoid tolls" on: a quiet "No tolls" when the route is clear, or a plain warning naming the toll
- * road when there was no way round it. Checked against the road map's own toll marks; nothing at all
- * when the map server doesn't answer.
+ * road when there was no way round it. The evidence is fetched once by the route-card effect; an
+ * UNKNOWN answer shows nothing rather than claiming a toll-free route.
  */
 @Composable
 fun RouteTolls(route: Route) {
-    val avoid = AppSettings.avoidTolls
-    var tolls by remember(route.id, avoid) { mutableStateOf(RouteTollsDemo.tolls) }
-    LaunchedEffect(route.id, avoid) {
-        if (RouteTollsDemo.tolls != null || !avoid || route.mode != TravelMode.DRIVE) return@LaunchedEffect
-        tolls = withContext(Dispatchers.IO) { Valhalla.tolls(route.polyline) }
+    if (!AppSettings.avoidTolls) return
+    val t = RouteTollsDemo.tolls ?: when (route.tollEvidence) {
+        TollEvidence.HAS_TOLLS -> route.tollNames
+        TollEvidence.TOLL_FREE_CONFIRMED -> emptyList()
+        TollEvidence.UNKNOWN -> return
     }
-    val t = tolls ?: return
-    if (!avoid) return
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
         if (t.isEmpty()) {
             Icon(Icons.Filled.CheckCircle, null, tint = Vela.open, modifier = Modifier.size(18.dp))

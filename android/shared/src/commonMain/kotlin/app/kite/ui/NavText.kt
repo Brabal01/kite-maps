@@ -1,10 +1,15 @@
 package app.kite.ui
 
 import app.kite.AppSettings
+import app.kite.Fmt
 import app.kite.core.AppLanguage
 import app.kite.core.LaneAdvice
 import app.kite.core.LaneGuidance
 import app.kite.core.ManeuverType
+import app.kite.core.RouteBenefit
+import app.kite.core.RouteComparison
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * The Stage B strings that must exist in Czech and English. The rest of Kite's older UI is still
@@ -112,4 +117,40 @@ object NavText {
         return if (waiting) "$base · ${pick("hledám nový fix…", "finding a fresh fix…")}" else base
     }
     val navWaiting: String get() = pick("Čekám na nový fix GPS…", "Waiting for a fresh GPS fix…")
+
+    /** C4: a delta against the selected route, neutral inside the same-time band. */
+    fun comparisonDelta(seconds: Double): String {
+        if (!seconds.isFinite()) return pick("Čas nedostupný", "Time unavailable")
+        if (abs(seconds) <= RouteComparison.SAME_TIME_SECONDS) return pick("Stejný čas", "Same time")
+        val minutes = (seconds / 60.0).roundToInt()
+        return when {
+            minutes < 0 -> "$minutes min"
+            minutes > 0 -> "+$minutes min"
+            else -> pick("Stejný čas", "Same time")
+        }
+    }
+
+    /** C4: distance delta, or null when the difference is within map noise. */
+    fun comparisonDistanceDelta(meters: Double): String? {
+        if (!meters.isFinite() || abs(meters) < RouteComparison.SAME_DISTANCE_METERS) return null
+        val d = Fmt.distance(abs(meters))
+        return if (meters > 0) "+$d" else "-$d"
+    }
+
+    /** C4: only factual benefits enter this list; toll-free requires confirmed evidence. */
+    fun benefit(benefit: RouteBenefit): String = when (benefit) {
+        RouteBenefit.FASTEST -> pick("Nejrychlejší", "Fastest")
+        RouteBenefit.SHORTEST -> pick("Nejkratší", "Shortest")
+        RouteBenefit.LESS_DELAY -> pick("Méně zdržení", "Less delay")
+        RouteBenefit.AVOIDS_TOLLS -> pick("Vyhýbá se mýtnému", "Avoids tolls")
+        RouteBenefit.TOLL_FREE -> pick("Bez mýtného", "No tolls")
+        RouteBenefit.USES_TOLLS -> pick("Mýtné", "Tolls")
+    }
+
+    /** "Avoids tolls" already implies no tolls; the two statuses are not shown side by side. */
+    fun displayBenefits(benefits: List<RouteBenefit>): List<RouteBenefit> =
+        benefits.filter {
+            it != RouteBenefit.FASTEST &&
+                !(it == RouteBenefit.TOLL_FREE && RouteBenefit.AVOIDS_TOLLS in benefits)
+        }
 }

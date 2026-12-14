@@ -1802,6 +1802,17 @@ fun AlternativeRoutesCard(
     val dark = LocalDark.current
     val currentSeconds = nav.alternativeReferenceSeconds ?: nav.progress?.remainingSeconds ?: nav.route.durationSeconds
     val currentMeters = nav.alternativeReferenceMeters ?: nav.progress?.remainingMeters ?: nav.route.distanceMeters
+    val satellite = AppSettings.satellite
+    // C4: the same comparison model as planning. The accepted route's remaining ETA and distance
+    // are the reference; the full route duration would make every live alternative look slower.
+    val comparisons = RouteComparison.rows(
+        candidates = buildList {
+            add(RouteComparison.Candidate(nav.route, index = -1, durationSeconds = currentSeconds, distanceMeters = currentMeters))
+            nav.alternativeCandidates.forEachIndexed { i, alt -> add(RouteComparison.Candidate(alt.route, i)) }
+        },
+        selectedId = nav.route.id,
+        nowMillis = nowMillis(),
+    ).associateBy { it.routeId }
     Column(
         Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth()
             .glass(RoundedCornerShape(28.dp)).padding(18.dp),
@@ -1830,7 +1841,7 @@ fun AlternativeRoutesCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(Modifier.size(10.dp).clip(CircleShape).background(hex(MapLineStyle.activeColor(dark))))
+            Box(Modifier.size(10.dp).clip(CircleShape).background(hex(MapLineStyle.activeColor(dark, satellite))))
             Column(Modifier.weight(1f)) {
                 Text("Your route", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText)
                 Text("Keeps running while alternatives load", fontSize = 12.sp, color = secondaryText,
@@ -1875,7 +1886,14 @@ fun AlternativeRoutesCard(
                     fontSize = 12.sp, color = secondaryText)
                 nav.alternativeCandidates.forEachIndexed { index, alt ->
                     val selected = nav.alternativePreviewIndex == index
-                    val deltaLabel = alt.deltaLabel
+                    val row = comparisons[alt.route.id]
+                    val deltaLabel = row?.let { NavText.comparisonDelta(it.deltaSeconds) } ?: alt.deltaLabel
+                    val distanceDelta = row?.let { NavText.comparisonDistanceDelta(it.deltaMeters) }
+                    val facts = row?.benefits
+                        ?.let { NavText.displayBenefits(it) }
+                        ?.take(2)
+                        ?.joinToString(" · ") { NavText.benefit(it) }
+                        ?.takeIf { it.isNotBlank() }
                     val detail = alt.route.summary?.let { "via $it" } ?: "Alternative ${index + 1}"
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(16.dp))
@@ -1883,26 +1901,34 @@ fun AlternativeRoutesCard(
                             .tap { onPreview(index) }
                             .semantics {
                                 contentDescription = "Preview alternative ${index + 1}, " +
-                                    "${Fmt.duration(alt.route.durationSeconds)}, $deltaLabel, $detail"
+                                    "${Fmt.duration(alt.route.durationSeconds)}, $deltaLabel, $detail" +
+                                    (distanceDelta?.let { ", $it" } ?: "") +
+                                    (facts?.let { ", $it" } ?: "")
                             }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Box(Modifier.size(10.dp).clip(CircleShape)
-                            .background(hex(if (selected) MapLineStyle.alternativePreviewColor(dark)
-                                else MapLineStyle.alternativeColor(index, dark))))
+                            .background(hex(if (selected) MapLineStyle.alternativePreviewColor(index, dark, satellite)
+                                else MapLineStyle.alternativeColor(index, dark, satellite))))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(Fmt.duration(alt.route.durationSeconds), fontSize = 18.sp,
                                 fontWeight = FontWeight.ExtraBold, color = primaryText)
-                            Text("$detail · ${Fmt.distance(alt.route.distanceMeters)}", fontSize = 12.sp,
-                                color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOfNotNull(detail, Fmt.distance(alt.route.distanceMeters), distanceDelta, facts)
+                                    .joinToString(" · "),
+                                fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(deltaLabel, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                                color = if (alt.faster) Aurora.mint(dark) else primaryText, maxLines = 1)
-                            Text("arrive ${Fmt.arrivalTime(alt.route.durationSeconds)}", fontSize = 12.sp,
-                                color = secondaryText, maxLines = 1)
+                                color = if (row?.faster == true || alt.faster) Aurora.mint(dark) else primaryText, maxLines = 1)
+                            Text(
+                                row?.let { "${NavText.pick("Příjezd", "Arrive")} ${Fmt.time(it.arrivalMillis)}" }
+                                    ?: "arrive ${Fmt.arrivalTime(alt.route.durationSeconds)}",
+                                fontSize = 12.sp, color = secondaryText, maxLines = 1,
+                            )
                         }
                     }
                 }

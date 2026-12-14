@@ -48,10 +48,9 @@ private fun transitNetworkPolylines(
 
 /** The line roles actually drawn by both renderers. Widths are in MapKit points / MapLibre px. */
 object MapLineStyle {
-    /** Lighter, readable navigation blue in both appearances; transit rides keep provider colours. */
-    const val ACTIVE_COLOR_LIGHT = TransitStyle.NAVIGATION_BLUE_LIGHT
-    const val ACTIVE_COLOR_DARK = TransitStyle.NAVIGATION_BLUE_DARK
-    /** Backwards-compatible default; the contract picks the theme-specific value. */
+    /** Selected route cyan, tuned per basemap by the shared C3 policy. */
+    const val ACTIVE_COLOR_LIGHT = RouteAlternativeStyle.SELECTED_LIGHT
+    const val ACTIVE_COLOR_DARK = RouteAlternativeStyle.SELECTED_DARK
     const val ACTIVE_COLOR = ACTIVE_COLOR_LIGHT
     const val ACTIVE_WIDTH = RouteLineScale.NAVIGATION_CORE_WIDTH
     const val ACTIVE_ALPHA = 1.0
@@ -61,20 +60,53 @@ object MapLineStyle {
     /** Same core width as the active route: only colour/alpha marks progress, never a width step. */
     const val DONE_WIDTH = RouteLineScale.NAVIGATION_CORE_WIDTH
     const val DONE_ALPHA = 0.85
-    const val ALT_WIDTH = 5.8
+    const val ALT_WIDTH = RouteAlternativeStyle.ALT_WIDTH
     const val ALT_ALPHA = 1.0
 
-    fun alternativeColor(index: Int, dark: Boolean): Long = when {
-        index % 2 == 0 -> if (dark) 0xD5A1FFL else 0x8531D8L
-        else -> if (dark) 0xFF96D2L else 0xBC248FL
-    }
+    /** Casing paid by the native contract on top of a stroke's own width. */
+    const val CASING_TOTAL = 2.2
 
-    fun alternativePreviewColor(dark: Boolean): Long = if (dark) 0xFFDAF5L else 0x891770L
+    fun backdrop(dark: Boolean, satellite: Boolean = false): RouteBackdrop =
+        RouteAlternativeStyle.backdrop(dark, satellite)
+
+    /** First alternative violet, second contrasting blue, cycling for 3+. */
+    fun alternativeColor(index: Int, backdrop: RouteBackdrop): Long =
+        RouteAlternativeStyle.alternative(index, backdrop).core
+
+    fun alternativeColor(index: Int, dark: Boolean, satellite: Boolean = false): Long =
+        alternativeColor(index, backdrop(dark, satellite))
+
+    fun alternativePreviewColor(index: Int, backdrop: RouteBackdrop): Long =
+        RouteAlternativeStyle.alternativePreview(index, backdrop)
+
+    fun alternativePreviewColor(index: Int, dark: Boolean, satellite: Boolean = false): Long =
+        alternativePreviewColor(index, backdrop(dark, satellite))
+
+    /** Compatibility for callers that only know the theme; index 0 keeps the violet hue. */
+    fun alternativePreviewColor(dark: Boolean, satellite: Boolean = false): Long =
+        alternativePreviewColor(0, backdrop(dark, satellite))
+
     const val HIGHLIGHT_COLOR = 0x009FF5L
     const val HIGHLIGHT_WIDTH = 8.6
-    const val CASING_TOTAL = 2.0
 
-    fun activeColor(dark: Boolean): Long = if (dark) ACTIVE_COLOR_DARK else ACTIVE_COLOR_LIGHT
+    fun activeColor(backdrop: RouteBackdrop): Long = RouteAlternativeStyle.selected(backdrop).core
+    fun activeColor(dark: Boolean, satellite: Boolean = false): Long = activeColor(backdrop(dark, satellite))
+
+    fun selectedCasing(backdrop: RouteBackdrop): Long = RouteAlternativeStyle.selectedCasing(backdrop)
+    fun selectedCasing(dark: Boolean, satellite: Boolean = false): Long = selectedCasing(backdrop(dark, satellite))
+
+    fun alternativeCasing(backdrop: RouteBackdrop): Long = RouteAlternativeStyle.alternativeCasing(backdrop)
+    fun alternativeCasing(dark: Boolean, satellite: Boolean = false): Long = alternativeCasing(backdrop(dark, satellite))
+
+    fun divergedWidth(index: Int, backdrop: RouteBackdrop): Double =
+        RouteAlternativeStyle.divergedWidth(index, backdrop)
+
+    fun selectedWidth(backdrop: RouteBackdrop): Double = RouteAlternativeStyle.selected(backdrop).coreWidth
+    fun alternativeWidth(backdrop: RouteBackdrop): Double = RouteAlternativeStyle.alternative(0, backdrop).coreWidth
+
+    /** The casing width paired with [width] for this basemap. */
+    fun casingWidth(width: Double, backdrop: RouteBackdrop): Double =
+        width + RouteAlternativeStyle.casingExtra(backdrop)
 }
 
 /** Narrow pin descriptor shared between Kite's AppModel and native map renderers (Apple Maps / MapLibre). */
@@ -140,8 +172,11 @@ private class RouteGeometry(val routeId: String, val count: Int, val cum: Double
     val total: Double get() = if (cum.isEmpty()) 0.0 else cum[cum.size - 1]
 }
 
-private var timeLabelRoutes = emptyList<String>()
+private var timeLabelKey = ""
 private var timeLabelPoints = emptyMap<String, LatLng>()
+/** Diverged stretches by alternative route id; route ids are unique per plan/geometry. */
+private var divergenceKey = ""
+private var divergenceByRoute = emptyMap<String, List<List<LatLng>>>()
 private var geometryCache: RouteGeometry? = null
 /**
  * One stable traveled boundary across progress noise; reset by route/geometry identity.
@@ -191,14 +226,14 @@ private fun MapPolylineItem.overlayLine(): MapOverlayLine = MapOverlayLine(
  * Casings are separate native polylines, never a custom raster draw pass. MapKit can therefore
  * keep its Metal vector renderer and a 3D-pitched bend has one uniform width at every tile LOD.
  */
-private fun withNativeCasings(items: List<MapPolylineItem>): List<MapPolylineItem> {
+private fun withNativeCasings(items: List<MapPolylineItem>, casingExtra: Double = MapLineStyle.CASING_TOTAL): List<MapPolylineItem> {
     val out = ArrayList<MapPolylineItem>(items.size + 4)
     for (item in items) {
         if (item.casing && !item.dashed && item.coords.size >= 2) {
             out += item.copy(
                 id = MapOverlayPlanner.casingId(item.id),
                 colorHex = item.casingColorHex.takeIf { it != 0L } ?: 0x050505L,
-                width = item.width + MapLineStyle.CASING_TOTAL,
+                width = item.width + casingExtra,
                 // Keep the intended translucent native border instead of a solid black edge.
                 alpha = item.alpha * (if (item.casingColorHex != 0L) 0.72 else 0.52),
                 isAlternative = false,
@@ -277,9 +312,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     var signalsRevision = 0L
     var routeTrafficIntervals: List<RouteTrafficInterval> = emptyList()
 
-    // Apple Maps-like blue is the committed route core in both themes; dark uses the public
-    // UIColor.systemBlue dark appearance. The cyan token stays reserved for the maneuver highlight.
-    val routeColor = MapLineStyle.activeColor(dark)
+    // C3: the selected route is cyan; alternatives alternate violet / contrasting blue. Every
+    // core is paired with a casing tuned for the actual basemap, including satellite imagery.
+    val backdrop = MapLineStyle.backdrop(dark, s.satellite)
+    val routeColor = MapLineStyle.activeColor(backdrop)
     val cameraZoom = model.map?.cameraPosition?.zoom ?: 0.0
     val viewport = model.map?.visibleBounds
     val center = model.map?.cameraPosition?.target
@@ -391,9 +427,11 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         val mainRoute = nav?.route ?: dir?.route
         data class PreviewAlternative(val index: Int, val route: Route, val color: Long, val explicit: Boolean)
         val alternatives = if (nav == null && dir != null) {
-            dir.current.mapIndexedNotNull { idx, r ->
-                if (r.id == mainRoute?.id) null else PreviewAlternative(idx, r, MapLineStyle.alternativeColor(idx, dark), explicit = false)
-            }
+            dir.current
+                .mapIndexedNotNull { idx, r -> if (r.id == mainRoute?.id) null else idx to r }
+                .mapIndexed { order, (idx, r) ->
+                    PreviewAlternative(idx, r, MapLineStyle.alternativeColor(order, backdrop), explicit = false)
+                }
         } else {
             val preview = nav?.alternativePreviewIndex
             NavAlternatives.visibleRoutes(
@@ -403,26 +441,41 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 val selected = preview == idx
                 PreviewAlternative(
                     idx, route,
-                    if (selected) MapLineStyle.alternativePreviewColor(dark)
-                    else MapLineStyle.alternativeColor(idx, dark),
+                    if (selected) MapLineStyle.alternativePreviewColor(idx, backdrop)
+                    else MapLineStyle.alternativeColor(idx, backdrop),
                     explicit = true,
                 )
             }
         }
 
-        if (alternatives.isNotEmpty()) {
-            val labelKey = listOfNotNull(mainRoute?.id) + alternatives.map { it.route.id }
+        // The selected planning route keeps its time bubble even when there is no alternative;
+        // live labels appear only alongside the alternative sheet, matching MapLibre.
+        if (mainRoute != null && (nav == null || alternatives.isNotEmpty())) {
             val compared = listOfNotNull(mainRoute) + alternatives.map { it.route }
-            if (labelKey != timeLabelRoutes) {
-                timeLabelRoutes = labelKey
-                val visible = compared.map { route ->
-                    if (nav != null && route.id == mainRoute?.id)
-                        route.copy(polyline = Geo.slice(route.polyline, nav.progress?.alongMeters ?: 0.0, Geo.length(route.polyline)))
-                    else route
-                }.filter { it.polyline.size >= 2 }
-                timeLabelPoints = visible.associate { route ->
-                    route.id to NavAlternatives.labelPoint(route, visible.filter { it.id != route.id })
-                }
+            val visible = compared.map { route ->
+                if (nav != null && route.id == mainRoute.id)
+                    route.copy(polyline = Geo.slice(route.polyline, nav.progress?.alongMeters ?: 0.0, Geo.length(route.polyline)))
+                else route
+            }.filter { it.polyline.size >= 2 }
+            // C3: one shared collision-aware placement for both renderers. Recomputed when the
+            // route set, its label text or the projection (camera) moves.
+            val labelKey = visible.joinToString("|") { route ->
+                val seconds = if (nav != null && route.id == mainRoute.id)
+                    nav.progress?.remainingSeconds ?: route.durationSeconds
+                else route.durationSeconds
+                "${route.id}:${Fmt.duration(seconds)}"
+            } + ":" + fmt("%.5f,%.5f,%.2f,%.1f,%.1f", center?.lat ?: 0.0, center?.lng ?: 0.0, cameraZoom,
+                model.map?.cameraPosition?.bearing ?: 0.0, model.map?.cameraPosition?.tilt ?: 0.0) +
+                ":" + ((nav?.progress?.alongMeters ?: 0.0) / 100.0).toInt()
+            if (labelKey != timeLabelKey) {
+                timeLabelKey = labelKey
+                timeLabelPoints = RouteLabelPlanner.plan(
+                    routes = visible,
+                    selectedId = mainRoute.id,
+                    project = { p ->
+                        model.map?.toScreenLocation(p)?.let { it.x.toDouble() to it.y.toDouble() }
+                    },
+                )
             }
             compared.forEach { route ->
                 val point = timeLabelPoints[route.id] ?: return@forEach
@@ -435,6 +488,33 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         alternatives.forEach { alt ->
             val route = alt.route
             if (route.polyline.size >= 2) {
+                // Emphasise only the stretch that leaves the selected route. The accepted route
+                // geometry, progress slices and lanes are untouched. The split is cached for the
+                // life of this route set, so a GPS tick cannot re-project thousands of vertices.
+                if (mainRoute != null) {
+                    val divKey = mainRoute.id + "|" + alternatives.joinToString("|") { "${it.route.id}:${it.index}" }
+                    if (divKey != divergenceKey) {
+                        divergenceKey = divKey
+                        divergenceByRoute = alternatives.associate { a ->
+                            a.route.id to RouteDivergence.segments(a.route.polyline, mainRoute.polyline)
+                        }
+                    }
+                    divergenceByRoute[route.id].orEmpty().forEachIndexed { n, part ->
+                        polylines += MapPolylineItem(
+                            id = "alt-diverged-${route.id}-$n",
+                            coords = part,
+                            colorHex = alt.color,
+                            width = MapLineStyle.divergedWidth(alt.index, backdrop),
+                            dashed = false,
+                            isAlternative = true,
+                            routeIndex = alt.index,
+                            casing = true,
+                            casingColorHex = MapLineStyle.alternativeCasing(backdrop),
+                            revision = Geo.revision(part),
+                            alpha = 1.0,
+                        )
+                    }
+                }
                 polylines += MapPolylineItem(
                     id = if (alt.explicit) "alt-nav-${route.id}" else "alt-${route.id}",
                     coords = route.polyline,
@@ -448,7 +528,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     isAlternative = true,
                     routeIndex = alt.index,
                     casing = true,
-                    casingColorHex = if (dark) 0x301347L else 0xFFFFFFL,
+                    casingColorHex = MapLineStyle.alternativeCasing(backdrop),
                     revision = Geo.revision(route.polyline),
                     alpha = if (alt.explicit && nav?.alternativePreviewIndex == alt.index) 0.98 else MapLineStyle.ALT_ALPHA,
                 )
@@ -519,6 +599,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     revision = geo.hash,
                     alpha = MapLineStyle.ACTIVE_ALPHA,
                     casing = true,
+                    casingColorHex = MapLineStyle.selectedCasing(backdrop),
                 )
             }
             // Measured route traffic replaces the entire active core across its interval. The
@@ -1012,7 +1093,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         showApplePoi = showApplePoi,
         hideAppleTransitPoi = hideAppleTransitPoi,
         navigating = navigating,
-        polylines = normalizeOverlayPolylines(withNativeCasings(polylines)),
+        polylines = normalizeOverlayPolylines(
+            withNativeCasings(polylines, RouteAlternativeStyle.casingExtra(backdrop)),
+        ),
         // B6: stable ascending priority order — selected/route markers draw last (on top),
         // passive POIs first. Core AnnotationPriority owns the ranks for both renderers.
         pins = AnnotationPriority.sortedForDisplay(pins) { AnnotationPriority.rankFor(it.kind, it.selected) },
