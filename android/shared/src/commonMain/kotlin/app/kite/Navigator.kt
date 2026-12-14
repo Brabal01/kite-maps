@@ -853,12 +853,20 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             if (stopped || req != destRequest) return@launch
             destChanging = false
             if (routeGeneration != startGeneration) {
-                destinationError = "Your route changed. The destination was not updated."
+                destinationError = if (AppLanguageChoice.language == AppLanguage.CS) {
+                    "Trasa se mezitím změnila. Cíl nebyl aktualizován."
+                } else {
+                    "Your route changed. The destination was not updated."
+                }
                 return@launch
             }
             val fresh = r?.routes?.firstOrNull()
             if (fresh == null) {
-                destinationError = "Couldn't update the route. Your current guidance is unchanged."
+                destinationError = if (AppLanguageChoice.language == AppLanguage.CS) {
+                    "Trasu se nepodařilo aktualizovat. Současné navádění zůstává."
+                } else {
+                    "Couldn't update the route. Your current guidance is unchanged."
+                }
                 return@launch
             }
             destination = p

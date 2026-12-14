@@ -360,8 +360,12 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 } else InstructionBanner(model, nav, showThen = HudNotice.THEN in hudNotices,
                     maxStepsHeight = minOf(h * 0.24f, 210.dp))
                 // D9: entrance/parking/final-walk offers near the destination (drive only);
-                // every one needs explicit confirmation before anything reroutes.
-                if (!nav.arrived && nav.route.mode == TravelMode.DRIVE) ArrivalOfferRow(model, nav)
+                // every one needs explicit confirmation before anything reroutes. The row
+                // yields to an urgent alert or a tight view (mid-confirmation routing is
+                // the exception, so its spinner/cancel stays reachable).
+                if (!nav.arrived && nav.route.mode == TravelMode.DRIVE &&
+                    (nav.destChanging || (mainAlert == null && !DrivingLayout.isTight(h.value, density.fontScale)))
+                ) ArrivalOfferRow(model, nav)
                 if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
@@ -2452,6 +2456,16 @@ private fun ArrivalOfferRow(model: AppModel, nav: Navigator) {
     var offers by remember(destination.id) { mutableStateOf(emptyList<ArrivalOffer>()) }
     var fetched by remember(destination.id) { mutableStateOf(false) }
     var pending by remember(destination.id) { mutableStateOf<ArrivalOffer?>(null) }
+    var confirmed by remember(destination.id) { mutableStateOf(false) }
+    // Keep the pending confirmation visible while routing runs (spinner + Cancel below);
+    // clear it only when the change settles true -> false (destination.id changes also
+    // reset everything via the remember keys above).
+    LaunchedEffect(nav.destChanging) {
+        if (!nav.destChanging && confirmed) {
+            confirmed = false
+            pending = null
+        }
+    }
     LaunchedEffect(destination.id) {
         val parks = withContext(Dispatchers.IO) { ArrivalHelp.parking(destination.location) }.orEmpty()
         val door = if (ArrivalHelp.isBigPlace(destination.category)) {
@@ -2512,13 +2526,24 @@ private fun ArrivalOfferRow(model: AppModel, nav: Navigator) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text(NavText.pick("Hledám trasu…", "Finding the route…"), fontSize = 14.sp, color = secondaryText)
+                    Text(NavText.pick("Hledám trasu…", "Finding the route…"), fontSize = 14.sp, color = secondaryText, modifier = Modifier.weight(1f))
+                    Box(
+                        Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
+                            .tap { confirmed = false; pending = null; nav.cancelDestinationChange() }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(NavText.cancel, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                    }
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(
                         Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.accent(dark))
-                            .tap { model.confirmArrivalOffer(pendingOffer); pending = null }
+                            // Keep `pending` set while routing runs: the spinner branch
+                            // above stays visible (no double-tap, no dead code) until the
+                            // destChanging true->false effect clears it.
+                            .tap { confirmed = true; model.confirmArrivalOffer(pendingOffer) }
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2923,6 +2948,19 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
     var detour by remember { mutableStateOf<Map<String, DetourEstimate>>(emptyMap()) }
     val preview = remember { AlongRoutePreview() }
     var previewTick by remember { mutableIntStateOf(0) }
+    /** True once a candidate tap framed the map on the previewed place. */
+    var framedCandidate by remember { mutableStateOf(false) }
+    fun restoreFollowIfFramed() {
+        if (framedCandidate) {
+            framedCandidate = false
+            model.recenterNav()
+        }
+    }
+    fun closeSheet() {
+        // Closing without adding must not leave the map panned onto the old candidate.
+        restoreFollowIfFramed()
+        close()
+    }
     val y = Fmt.yards
     val kinds = AlongRouteCategory.entries.map { category ->
         val icon = when (category) {
@@ -2990,11 +3028,25 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                     val mode = nav.route.mode
                     list.take(3).map { (p, ahead) ->
                         val rejoin = Geo.point(line, min(here + ahead + 1_500, total), cum)
+                        // Same privacy/engine/options surface as every planning request —
+                        // detour routing must never silently use another provider.
                         val direct = withContext(Dispatchers.IO) {
-                            Directions.routes(me, rejoin, mode, via = emptyList()).routes.firstOrNull()
+                            Directions.routes(
+                                me, rejoin, mode, via = emptyList(),
+                                useGoogle = !s.noGoogle,
+                                router = s.routeProvider,
+                                allowApple = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE,
+                                options = model.routeOptions,
+                            ).routes.firstOrNull()
                         }
                         val via = withContext(Dispatchers.IO) {
-                            Directions.routes(me, rejoin, mode, via = listOf(p.location)).routes.firstOrNull()
+                            Directions.routes(
+                                me, rejoin, mode, via = listOf(p.location),
+                                useGoogle = !s.noGoogle,
+                                router = s.routeProvider,
+                                allowApple = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE,
+                                options = model.routeOptions,
+                            ).routes.firstOrNull()
                         }
                         p.id to AlongRouteDetour.fromDurations(
                             directSeconds = direct?.durationSeconds,
@@ -3012,8 +3064,70 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
             }
         }
     }
-    TripSheet(NavText.searchAlongRoute, NavText.close, close) {
-        LazyColumn(Modifier.fillMaxSize()) {
+    TripSheet(NavText.searchAlongRoute, NavText.close, ::closeSheet) {
+        Column(Modifier.fillMaxSize()) {
+            // D8 preview-before-insert pinned above the scrolling results: tapping a
+            // candidate frames it on the map, and this card (with Add stop / Back) is
+            // immediately visible without scrolling back up.
+            if (previewTick >= 0 && preview.previewing) {
+                val p = preview.place!!
+                val est = preview.detour!!
+                val dark = LocalDark.current
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                        .glass(RoundedCornerShape(20.dp)).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(NavText.detourPreviewTitle, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        color = Vela.accentText(dark))
+                    Text(p.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2)
+                    val sub = listOfNotNull(
+                        p.address, p.category,
+                        p.rating?.let { fmt("%.1f ★", it) },
+                        p.statusText?.let { Fmt.clock(it) },
+                    ).joinToString(" · ")
+                    if (sub.isNotBlank()) {
+                        Text(sub, fontSize = 13.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    val estSecs = est.extraSeconds
+                    Text(
+                        if (est.routed && estSecs != null) {
+                            NavText.detourRouted(detourShort(estSecs)) +
+                                " · +${Fmt.distance(est.extraMeters)}"
+                        } else {
+                            NavText.detourHint(Fmt.distance(est.extraMeters))
+                        } + " · " + NavText.after(Fmt.distance(preview.aheadMeters)),
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Aurora.ctaGradient)
+                                .tap {
+                                    val confirmed = preview.confirm()
+                                    previewTick++
+                                    if (confirmed != null) {
+                                        framedCandidate = false
+                                        nav.addStop(confirmed)
+                                        close()
+                                    }
+                                }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(NavText.addStopAction, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                        }
+                        Box(
+                            Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
+                                .tap { preview.cancel(); previewTick++; restoreFollowIfFramed() }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(NavText.backToResults, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            LazyColumn(Modifier.weight(1f)) {
             item {
                 FlowRow(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = 2) {
                     kinds.forEach { (label, icon, q) ->
@@ -3034,65 +3148,6 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
             } else if (picked != null && found.isEmpty()) item {
                 Text(NavText.pick("Nic blízko silnice před vámi.", "Nothing found close to the road ahead."), color = secondaryText, modifier = Modifier.padding(18.dp))
             }
-            // D8 preview-before-insert: tapping a candidate only previews it (and frames
-            // it on the map). Add stop is the single commit path; Back keeps the list,
-            // the accepted route and voice state all untouched.
-            if (previewTick >= 0 && preview.previewing) {
-                item(key = "along-preview") {
-                    val p = preview.place!!
-                    val est = preview.detour!!
-                    val dark = LocalDark.current
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-                            .glass(RoundedCornerShape(20.dp)).padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(NavText.detourPreviewTitle, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                            color = Vela.accentText(dark))
-                        Text(p.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2)
-                        val sub = listOfNotNull(
-                            p.address, p.category,
-                            p.rating?.let { fmt("%.1f ★", it) },
-                            p.statusText?.let { Fmt.clock(it) },
-                        ).joinToString(" · ")
-                        if (sub.isNotBlank()) {
-                            Text(sub, fontSize = 13.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        val estSecs = est.extraSeconds
-                        Text(
-                            if (est.routed && estSecs != null) {
-                                NavText.detourRouted(detourShort(estSecs)) +
-                                    " · +${Fmt.distance(est.extraMeters)}"
-                            } else {
-                                NavText.detourHint(Fmt.distance(est.extraMeters))
-                            } + " · " + NavText.after(Fmt.distance(preview.aheadMeters)),
-                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Aurora.ctaGradient)
-                                    .tap {
-                                        val confirmed = preview.confirm()
-                                        previewTick++
-                                        if (confirmed != null) { nav.addStop(confirmed); close() }
-                                    }
-                                    .padding(horizontal = 16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(NavText.addStopAction, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
-                            }
-                            Box(
-                                Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
-                                    .tap { preview.cancel(); previewTick++ }
-                                    .padding(horizontal = 16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(NavText.backToResults, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
             if (found.isNotEmpty()) {
                 item { SectionTitle(NavText.pick("Před námi na trase", "Ahead on your route")) }
                 items(found, key = { it.first.id }) { (p, ahead) ->
@@ -3107,6 +3162,7 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                         )
                         if (preview.select(p, est, ahead)) {
                             previewTick++
+                            framedCandidate = true
                             model.frame(listOf(p.location, Geo.point(routeLine, min(hereNow + ahead, routeCum.last()), routeCum)))
                         }
                     }.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -3129,6 +3185,7 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                         }
                     }
                 }
+            }
             }
         }
     }

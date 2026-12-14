@@ -853,8 +853,20 @@ class AppModel {
             return
         }
         // D9: a brief intermediate stop must never overwrite a saved car parked elsewhere.
-        if (!ArrivalOffers.maySaveParking(context, settings.parking, me)) {
-            notice = "Your saved car spot is kept — this stop didn't move it."
+        // While guidance is running with stops still ahead, any non-arrival save is treated
+        // as that brief stop (ArrivedCard's FINAL_ARRIVAL remains the confirmed exception).
+        val activeNav = nav
+        val effectiveContext = when {
+            context == ParkingSaveContext.FINAL_ARRIVAL -> ParkingSaveContext.FINAL_ARRIVAL
+            activeNav != null && !activeNav.arrived && activeNav.stops.isNotEmpty() -> ParkingSaveContext.INTERMEDIATE_STOP
+            else -> context
+        }
+        if (!ArrivalOffers.maySaveParking(effectiveContext, settings.parking, me)) {
+            notice = if (AppLanguageChoice.language == AppLanguage.CS) {
+                "Uložené místo auta zůstává — tato zastávka ho nezměnila."
+            } else {
+                "Your saved car spot is kept — this stop didn't move it."
+            }
             return
         }
         val p = Place(id = "parking:${nowMillis() / 1000}", name = "Parked car", location = me, source = "osm",
@@ -2786,6 +2798,9 @@ class AppModel {
     }
 
     fun endNavigation() {
+        // D6 overlays opened over guidance must never outlive the guidance itself.
+        showNavSettings = false
+        addingNavStop = false
         if (transitJourney != null) {
             endTransitJourney()
             return
