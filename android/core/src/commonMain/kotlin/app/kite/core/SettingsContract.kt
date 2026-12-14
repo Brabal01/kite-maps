@@ -169,6 +169,7 @@ enum class SettingsSection(val title: LocalizedText, val role: FeatureRole) {
     MAP(LocalizedText("Mapa", "Map"), FeatureRole.MAP_LAYERS),
     PLACES(LocalizedText("Domov a práce", "Home and work"), FeatureRole.PLACES),
     PRIVACY(LocalizedText("Soukromí", "Privacy"), FeatureRole.PRIVACY),
+    OFFLINE_STORAGE(LocalizedText("Offline a úložiště", "Offline & storage"), FeatureRole.DIAGNOSTICS),
     ABOUT(LocalizedText("O aplikaci", "About"), FeatureRole.ABOUT),
     DIAGNOSTICS(LocalizedText("Diagnostika", "Diagnostics"), FeatureRole.DIAGNOSTICS),
     CREDITS(LocalizedText("Zdroje a licence", "Credits and licences"), FeatureRole.CREDITS);
@@ -203,7 +204,7 @@ object SettingsMenuModel {
         ),
         SettingsMenuGroup(
             LocalizedText("Soukromí a data", "Privacy & data"),
-            listOf(SettingsSection.PRIVACY),
+            listOf(SettingsSection.PRIVACY, SettingsSection.OFFLINE_STORAGE),
         ),
         SettingsMenuGroup(
             LocalizedText("O aplikaci", "About"),
@@ -229,6 +230,7 @@ object SettingsCopy {
         SettingsSection.WAZE -> LocalizedText("Hlášení řidičů a policejní riziko", "Drivers' reports and police risk").text(lang)
         SettingsSection.LIVECAMS -> LocalizedText("Silniční a scénické kamery", "Road and scenic cameras").text(lang)
         SettingsSection.PRIVACY -> LocalizedText("Google, otevřená data a oprávnění", "Google, open data and permissions").text(lang)
+        SettingsSection.OFFLINE_STORAGE -> LocalizedText("Licencované offline oblasti OpenStreetMap", "Licensed OpenStreetMap offline regions").text(lang)
         SettingsSection.ABOUT -> LocalizedText("Verze, diagnostika a licence", "Version, diagnostics and licences").text(lang)
         SettingsSection.DIAGNOSTICS -> LocalizedText("Sestavit soubor pro hlášení chyby", "Build a file for a bug report").text(lang)
         SettingsSection.CREDITS -> LocalizedText("Mapy, data a zdrojový kód", "Maps, data and source code").text(lang)
@@ -257,6 +259,8 @@ data class SettingsSummaryInput(
     val wazeOn: Boolean = false,
     val liveCams: Boolean = false,
     val noGoogle: Boolean = false,
+    val offlineRegionCount: Int = 0,
+    val offlineBytesLabel: String = "",
 )
 
 /** One place for every menu value, so every subpage entry shows a real current state. */
@@ -279,6 +283,9 @@ object SettingsSummaries {
         SettingsSection.PRIVACY -> if (s.noGoogle)
             LocalizedText("Pouze otevřená data", "Open data only").text(lang)
         else LocalizedText("Google povolen", "Google allowed").text(lang)
+        SettingsSection.OFFLINE_STORAGE -> s.offlineBytesLabel.ifBlank {
+            LocalizedText("Žádné oblasti", "No regions").text(lang)
+        }
         SettingsSection.ABOUT -> s.version
         SettingsSection.DIAGNOSTICS -> s.diagnosticsStatus.ifBlank {
             LocalizedText("Připraveno", "Ready").text(lang)

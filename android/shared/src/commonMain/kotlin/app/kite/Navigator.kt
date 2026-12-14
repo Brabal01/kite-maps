@@ -293,7 +293,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     private var rerouteSpokenAt = 0L
     private var toldNoSignal = false
     /** G5: deterministic offline guidance state (mirrored for Compose). */
-    val offlineTracker = OfflineGuidanceTracker()
+    val offlineTracker = OfflineGuidanceTracker().also {
+        // G3 review: a drive starting offline must show offline state from frame one.
+        if (!Connectivity.online) it.onConnectivity(false)
+    }
     var offlineGuidance by mutableStateOf(offlineTracker.state); private set
     var offlineReroutePending by mutableStateOf(false); private set
     private var spokenStage = mutableMapOf<Int, Int>()
@@ -2384,6 +2387,14 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         when (action) {
             OfflineReconnectAction.REROUTE_NOW -> {
                 offlineReroutePending = false
+                // G3 review: live data resumes here too, not only on the on-route path.
+                trafficAt = 0L
+                flowAt = 0L
+                wazeAt = 0
+                refreshMeasuredFlow(force = true)
+                loadWaze()
+                offlineTracker.markReconnectHandled()
+                offlineGuidance = offlineTracker.state
                 lastFix?.let { reroute(it) }
             }
             OfflineReconnectAction.REFRESH_LIVE_DATA -> {

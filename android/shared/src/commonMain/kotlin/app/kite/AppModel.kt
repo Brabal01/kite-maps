@@ -685,6 +685,9 @@ class AppModel {
         CompanionSession.setWatchStateListener { connection -> onWatchConnectionChanged(connection) }
         CompanionSession.startWatch()
         CompanionSession.cleanupWatchOrphans()
+        // G3 review: a download interrupted by a kill/crash must not stay DOWNLOADING.
+        val recoveredRegions = OfflineRegionStore.recoverInterrupted(settings.offlineRegions)
+        if (recoveredRegions != settings.offlineRegions) settings.offlineRegions = recoveredRegions
         location.onUpdate = { locationChanged(it) }
         // Kite.start() may already have seeded a cached fix before this model existed. Publish a
         // genuinely current one through the same path as a live fix; an old cache must not start
@@ -3415,6 +3418,7 @@ class AppModel {
     // ---- G6 offline regions (licensed OSM road context only) ----
 
     private var offlineDownloadJob: Job? = null
+    private var offlineDownloadRegionId: String? = null
 
     fun offlineViewportBounds(): SignalBounds? = map?.visibleBounds?.let {
         SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
@@ -3445,6 +3449,18 @@ class AppModel {
     fun startOfflineDownload(id: String) {
         val region = OfflineRegionStore.byId(settings.offlineRegions, id) ?: return
         val czech = AppSettings.appLanguage == AppLanguage.CS
+        if (!Connectivity.online) {
+            val message = if (czech) {
+                "Jste offline — stahování oblastí potřebuje připojení."
+            } else {
+                "You're offline — region downloads need a connection."
+            }
+            settings.offlineRegions = OfflineRegionStore.upsert(
+                settings.offlineRegions, OfflineRegionStore.failed(region, message),
+            )
+            mapTick++
+            return
+        }
         val rejection = OfflineProviderPolicy.rejectionReason(OfflineProvider.OPENSTREETMAP, region.bounds, czech)
         if (rejection != null) {
             settings.offlineRegions = OfflineRegionStore.upsert(
@@ -3459,14 +3475,16 @@ class AppModel {
             region.copy(status = OfflineRegionStatus.DOWNLOADING, progress = 0f, errorMessage = null),
         )
         mapTick++
-        offlineDownloadJob = scope.launch {
+        val job = scope.launch {
             try {
-                val cells = offlineRegionCells(region.bounds)
+                val cells = OfflineRegionEstimator.gridCells(region.bounds)
                 val wayIds = mutableSetOf<Long>()
                 val cameraIds = mutableSetOf<Long>()
                 val signalIds = mutableSetOf<Long>()
+                var succeededCells = 0
                 cells.forEachIndexed { index, cell ->
                     ensureActive()
+                    if (index > 0 && cells.size > 1) delay(250)
                     val roadside = Overpass.roadside(
                         cell.south, cell.west, cell.north, cell.east,
                         speed = true, plate = true, signals = true,
@@ -3475,10 +3493,16 @@ class AppModel {
                     val query = "[out:json][timeout:40];way[\"highway\"][\"maxspeed\"]$box;out body geom 12000;"
                     val data = Overpass.firstAnswer(query) { Overpass.parseWays(it) != null }
                     val cellWays = data?.let { Overpass.parseWays(it) }.orEmpty()
+                    // Overpass returns null (never throws) on offline/429/504 — count real
+                    // successes so an all-failed run can never masquerade as READY.
+                    if (roadside != null || data != null) succeededCells++
                     if (roadside != null || cellWays.isNotEmpty()) {
-                        RoadCache.shared.add(
-                            cellWays, roadside?.cameras.orEmpty(), roadside?.signals.orEmpty(),
-                        )
+                        val addWays = cellWays
+                        val addCameras = roadside?.cameras.orEmpty()
+                        val addSignals = roadside?.signals.orEmpty()
+                        withContext(Dispatchers.IO) {
+                            RoadCache.shared.add(addWays, addCameras, addSignals)
+                        }
                     }
                     cellWays.forEach { wayIds.add(it.id) }
                     roadside?.cameras?.forEach { cameraIds.add(it.id) }
@@ -3496,22 +3520,19 @@ class AppModel {
                     mapTick++
                 }
                 val done = OfflineRegionStore.byId(settings.offlineRegions, id) ?: return@launch
-                settings.offlineRegions = OfflineRegionStore.upsert(
-                    settings.offlineRegions,
-                    done.copy(
-                        status = OfflineRegionStatus.READY,
-                        progress = 1f,
-                        actualBytes = OfflineRegionEstimator.actualBytes(
-                            wayIds.size, signalIds.size, cameraIds.size,
-                        ),
-                        downloadedAtMillis = nowMillis(),
-                        roadWayCount = wayIds.size,
-                        cameraCount = cameraIds.size,
-                        signalCount = signalIds.size,
-                        errorMessage = null,
-                    ),
+                val failureMessage = if (czech) {
+                    "Stahování se nezdařilo — server je nedostupný. Zkuste to znovu později."
+                } else {
+                    "Download failed — the server is unavailable. Try again later."
+                }
+                val finished = OfflineRegionStore.finishedDownload(
+                    done, succeededCells, wayIds.size, signalIds.size, cameraIds.size,
+                    nowMillis(), failureMessage,
                 )
-                RoadCache.shared.flush()
+                settings.offlineRegions = OfflineRegionStore.upsert(settings.offlineRegions, finished)
+                if (finished.status == OfflineRegionStatus.READY) {
+                    withContext(Dispatchers.IO) { RoadCache.shared.flush() }
+                }
             } catch (e: CancellationException) {
                 val current = OfflineRegionStore.byId(settings.offlineRegions, id)
                 if (current != null) {
@@ -3533,15 +3554,22 @@ class AppModel {
                     )
                 }
             } finally {
-                offlineDownloadJob = null
+                // Identity guard: a cancelled predecessor's finally must never clobber
+                // the job stored for the download that replaced it.
+                if (offlineDownloadJob === coroutineContext[Job]) {
+                    offlineDownloadJob = null
+                    offlineDownloadRegionId = null
+                }
                 mapTick++
             }
         }
+        offlineDownloadJob = job
+        offlineDownloadRegionId = id
     }
 
     fun cancelOfflineDownload(id: String) {
         val region = OfflineRegionStore.byId(settings.offlineRegions, id) ?: return
-        if (offlineDownloadJob?.isActive == true) {
+        if (offlineDownloadJob?.isActive == true && offlineDownloadRegionId == id) {
             offlineDownloadJob?.cancel()
         } else {
             settings.offlineRegions = OfflineRegionStore.upsert(
@@ -3553,43 +3581,18 @@ class AppModel {
 
     fun refreshOfflineRegion(id: String) = startOfflineDownload(id)
 
+    fun clearAllOfflineRegions() {
+        if (offlineDownloadJob?.isActive == true) offlineDownloadJob?.cancel()
+        settings.offlineRegions = emptyList()
+        mapTick++
+    }
+
     fun deleteOfflineRegion(id: String) {
-        if (offlineDownloadJob?.isActive == true &&
-            OfflineRegionStore.byId(settings.offlineRegions, id)?.status == OfflineRegionStatus.DOWNLOADING
-        ) {
+        if (offlineDownloadJob?.isActive == true && offlineDownloadRegionId == id) {
             offlineDownloadJob?.cancel()
         }
         settings.offlineRegions = OfflineRegionStore.remove(settings.offlineRegions, id)
         mapTick++
-    }
-
-    private fun offlineRegionCells(bounds: SignalBounds): List<SignalBounds> {
-        val step = 0.1
-        var east = bounds.east
-        if (east < bounds.west) east += 360.0
-        val out = mutableListOf<SignalBounds>()
-        var south = bounds.south
-        while (south < bounds.north && out.size < 300) {
-            var west = bounds.west
-            while (west < east && out.size < 300) {
-                out += SignalBounds(
-                    north = minOf(south + step, bounds.north),
-                    east = normalizeLng(minOf(west + step, east)),
-                    south = south,
-                    west = normalizeLng(west),
-                )
-                west += step
-            }
-            south += step
-        }
-        return out.ifEmpty { listOf(bounds) }
-    }
-
-    private fun normalizeLng(lng: Double): Double {
-        var value = lng % 360.0
-        if (value > 180.0) value -= 360.0
-        if (value < -180.0) value += 360.0
-        return value
     }
 
     fun endNavigation() {

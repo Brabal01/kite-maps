@@ -442,7 +442,10 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                     Row(Modifier.align(Alignment.CenterHorizontally).heightIn(min = 38.dp).glass(CircleShape).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Sync, null, tint = primaryText)
-                        Text("Rerouting…", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                        Text(
+                            LiveActivityPolicy.reroutingLabel(AppSettings.appLanguage == AppLanguage.CS),
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                        )
                     }
                 }
                 // G5: compact offline guidance notice — secondary priority, below the

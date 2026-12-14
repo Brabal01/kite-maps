@@ -206,6 +206,58 @@ class AuroraStageG3OfflineTests {
     }
 
     @Test
+    fun recoverInterruptedRollsBackStuckDownloadingOnly() {
+        val now = 1_800_000_000_000L
+        val stuck = region(status = OfflineRegionStatus.DOWNLOADING, downloadedAt = now)
+            .copy(progress = 0.5f, roadWayCount = 42)
+        val ready = region(id = "r2", status = OfflineRegionStatus.READY, actualBytes = 999L, downloadedAt = now)
+        val recovered = OfflineRegionStore.recoverInterrupted(listOf(stuck, ready))
+        assertEquals(OfflineRegionStatus.CANCELLED, recovered[0].status)
+        assertEquals(0f, recovered[0].progress)
+        assertEquals(0, recovered[0].roadWayCount)
+        assertEquals(ready, recovered[1], "READY entries survive recovery untouched")
+        assertEquals(
+            recovered,
+            OfflineRegionStore.recoverInterrupted(recovered),
+            "recovery is idempotent on a clean list",
+        )
+    }
+
+    @Test
+    fun gridCellsStayBoundedAcrossNormalAndAntimeridianBounds() {
+        val normal = OfflineRegionEstimator.gridCells(bounds(49.61, 17.26, 49.59, 17.24))
+        assertTrue(normal.size in 1..OfflineRegionEstimator.MAX_CELLS, "normal: ${normal.size}")
+        // A cap-sized region still grids to at most 16 cells (no 100s of queries).
+        val capSized = OfflineRegionEstimator.gridCells(bounds(51.0, 18.0, 48.9, 15.9))
+        assertEquals(OfflineRegionEstimator.MAX_CELLS, capSized.size)
+        // Antimeridian: cells wrap, count stays bounded, coverage spans the short way.
+        val dateline = OfflineRegionEstimator.gridCells(bounds(0.02, -179.98, -0.02, 179.98))
+        assertTrue(dateline.size in 1..OfflineRegionEstimator.MAX_CELLS, "dateline: ${dateline.size}")
+        assertTrue(dateline.any { it.west > 179.0 }, "crossing cells keep wrapped longitudes")
+        assertTrue(dateline.all { it.north >= it.south && it.east != it.west })
+    }
+
+    @Test
+    fun zeroSuccessfulCellsFailsInsteadOfMarkingReady() {
+        val start = region(status = OfflineRegionStatus.DOWNLOADING)
+        val failed = OfflineRegionStore.finishedDownload(
+            start, succeededCells = 0, roadWayCount = 0, signalCount = 0, cameraCount = 0,
+            nowMillis = 42L, failureMessage = "server unavailable",
+        )
+        assertEquals(OfflineRegionStatus.FAILED, failed.status)
+        assertEquals("server unavailable", failed.errorMessage)
+        assertEquals(null, failed.downloadedAtMillis)
+        assertEquals(0f, failed.progress)
+        val ready = OfflineRegionStore.finishedDownload(
+            start, succeededCells = 3, roadWayCount = 10, signalCount = 2, cameraCount = 1,
+            nowMillis = 42L, failureMessage = "unused",
+        )
+        assertEquals(OfflineRegionStatus.READY, ready.status)
+        assertEquals(42L, ready.downloadedAtMillis)
+        assertEquals(OfflineRegionEstimator.actualBytes(10, 2, 1), ready.actualBytes)
+    }
+
+    @Test
     fun regionJsonRoundTripAndContractAppendOnly() {
         val original = region(status = OfflineRegionStatus.READY, actualBytes = 12345L, downloadedAt = 42L)
             .copy(progress = 1f, roadWayCount = 7, signalCount = 3, cameraCount = 1, errorMessage = null)

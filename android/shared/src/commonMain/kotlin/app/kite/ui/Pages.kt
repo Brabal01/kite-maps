@@ -304,6 +304,7 @@ fun SettingsPage(model: AppModel) {
                     SettingsSection.MAP -> MapSettings(model)
                     SettingsSection.PLACES -> PlacesSettings(model)
                     SettingsSection.PRIVACY -> PrivacySettings()
+                    SettingsSection.OFFLINE_STORAGE -> OfflineStorageSettings(model)
                     SettingsSection.ABOUT -> AboutSettings(
                         summary,
                         { screen = SettingsSection.DIAGNOSTICS },
@@ -342,6 +343,8 @@ private fun settingsSummaryInput(lang: AppLanguage): SettingsSummaryInput {
         wazeOn = s.wazeOn,
         liveCams = s.liveCams,
         noGoogle = s.noGoogle,
+        offlineRegionCount = s.offlineRegions.size,
+        offlineBytesLabel = offlineBytesText(OfflineRegionStore.totalActualBytes(s.offlineRegions)),
     )
 }
 
@@ -1059,6 +1062,7 @@ fun OfflineStorageSettings(model: AppModel) {
     val totalBytes = OfflineRegionStore.totalActualBytes(regions)
     val estimate = model.offlineViewportBounds()?.let { OfflineRegionEstimator.estimate(it) }
     var confirmDelete by remember { mutableStateOf<OfflineRegion?>(null) }
+    var confirmClearAll by remember { mutableStateOf(false) }
     SettingsGroup(
         header = SettingsText.pick("Offline a úložiště", "Offline & storage", lang),
         footer = SettingsText.pick(
@@ -1187,6 +1191,40 @@ fun OfflineStorageSettings(model: AppModel) {
                 }
             }
         }
+        if (regions.isNotEmpty()) {
+            HorizontalDivider()
+            SettingsActionRow(
+                SettingsText.pick("Smazat všechny offline oblasti", "Clear all offline regions", lang),
+                FeatureRole.DIAGNOSTICS,
+                showChevron = false,
+            ) { confirmClearAll = true }
+        }
+    }
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            title = { Text(SettingsText.pick("Smazat všechny offline oblasti?", "Clear all offline regions?", lang)) },
+            text = {
+                Text(
+                    SettingsText.pick(
+                        "Všechny offline oblasti a jejich uložená data (${offlineBytesText(totalBytes)}) budou odstraněny.",
+                        "All offline regions and their stored data (${offlineBytesText(totalBytes)}) will be removed.",
+                        lang,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.clearAllOfflineRegions()
+                    confirmClearAll = false
+                }) { Text(SettingsText.pick("Smazat vše", "Clear all", lang)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) {
+                    Text(SettingsText.pick("Zrušit", "Cancel", lang))
+                }
+            },
+        )
     }
     confirmDelete?.let { region ->
         AlertDialog(
