@@ -903,7 +903,7 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
     val nextPhase = journey.plan.phases.getOrNull(journey.phaseIndex + 1)
     val canBoardFromWalk = phase.kind == TransitPhaseKind.WALK && nextPhase?.kind == TransitPhaseKind.WAIT
     val rideStatus = if (phase.kind == TransitPhaseKind.RIDE) model.transitRideStatus else null
-    val rideStopsLeft = rideStatus?.let { status ->
+    val rideStopsLeft = rideStatus?.stopsRemaining ?: rideStatus?.let { status ->
         val stops = phase.stopTimes
         val index = when {
             status.nextStopId != null -> stops.indexOfFirst { it.id == status.nextStopId }
@@ -936,7 +936,8 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
         ).joinToString(" · ")
         TransitPhaseKind.RIDE -> listOfNotNull(
             phase.headsign?.let { "→ $it" },
-            "${phase.stops} stop${if (phase.stops == 1) "" else "s"}",
+            rideStopsLeft?.let { NavText.stopsRemaining(it) } ?: "${phase.stops} stop${if (phase.stops == 1) "" else "s"}",
+            phase.toPlatform?.let { NavText.platform(it) },
             phase.delayMinutes?.takeIf { it != 0 }?.let { if (it > 0) "+$it min late" else "${-it} min early" },
         ).joinToString(" · ")
         TransitPhaseKind.ALIGHT -> listOfNotNull(
@@ -1008,6 +1009,21 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
                     Text("At ${phase.toName} · confirm when you get off", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                         color = Color(0xFFD1FAE5), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                model.transitAlightingReminder?.let { reminder ->
+                    Text(
+                        NavText.alightingSoon(reminder.stopName, reminder.stopsRemaining),
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFE0A3),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (phase.kind == TransitPhaseKind.RIDE && model.transitTransferMargin != TransferMargin.UNKNOWN) {
+                    Text(
+                        NavText.transferMargin(model.transitTransferMargin),
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (TransferMarginPolicy.needsReplacement(model.transitTransferMargin)) Color(0xFFFFCDD2) else Color(0xFFD1FAE5),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 val warning = model.transitStartError
                     ?: if (phase.cancelled) "Cancelled by the provider" else if (missed) "This departure has left" else null
                 if (warning != null) Text(warning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFFD1D1))
@@ -1061,6 +1077,20 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
                 height = 48.dp,
                 onClick = action.second,
             )
+            if (phase.kind == TransitPhaseKind.RIDE && TransferMarginPolicy.needsReplacement(model.transitTransferMargin)) {
+                if (model.transitFindingReplacement) {
+                    Text(
+                        NavText.findingReplacement,
+                        fontSize = 13.sp, color = secondaryText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                } else {
+                    PillButton(NavText.findReplacement, Icons.Filled.Refresh, filled = true,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        model.findTransitReplacement()
+                    }
+                }
+            }
             if (confirmEarlyAlight) {
                 AlertDialog(
                     onDismissRequest = { confirmEarlyAlight = false },

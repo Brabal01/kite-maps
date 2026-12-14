@@ -75,6 +75,13 @@ data class TransitRideStatus(
     val feedStale: Boolean = false,
     /** Provider or timetable delay, shown beside the position rather than hidden. */
     val delayMinutes: Int? = null,
+    /** Indices into [TransitPhase.stopTimes]; null when the position cannot be placed. */
+    val currentStopIndex: Int? = null,
+    val nextStopIndex: Int? = null,
+    val alightingStopIndex: Int? = null,
+    /** Stops left to ride, counting the alighting stop itself. */
+    val stopsRemaining: Int? = null,
+    val stopsUntilAlighting: Int? = null,
 )
 
 /**
@@ -140,6 +147,8 @@ object TransitRides {
         if (placed.size < 2) return schedule(phase, now, source == TransitPositionSource.LOST, staleFeed)
         val current = placed.lastOrNull { it.second <= here.along + 30.0 }?.first
         val next = placed.firstOrNull { it.second > here.along + 30.0 }?.first
+        val alight = alightingIndex(phase)
+        val remaining = remainingStops(alight, current, next)
         return TransitRideStatus(
             source = source,
             currentStopName = current?.let { stops[it].name },
@@ -154,6 +163,11 @@ object TransitRides {
             } + staleSuffix(staleFeed) + delaySuffix(delayMinutes),
             feedStale = staleFeed,
             delayMinutes = delayMinutes,
+            currentStopIndex = current,
+            nextStopIndex = next,
+            alightingStopIndex = alight,
+            stopsRemaining = remaining,
+            stopsUntilAlighting = remaining,
         )
     }
 
@@ -172,6 +186,8 @@ object TransitRides {
             if (staleFeed) append("Live feed stale · ")
             append("Estimated from timetable")
         }
+        val alight = alightingIndex(phase)
+        val remaining = remainingStops(alight, current, next)
         return TransitRideStatus(
             source = if (gpsLost) TransitPositionSource.LOST else TransitPositionSource.SCHEDULE,
             currentStopName = current?.let { phase.stopTimes[it].name },
@@ -182,7 +198,27 @@ object TransitRides {
             label = estimate + delaySuffix(phase.delayMinutes),
             feedStale = staleFeed,
             delayMinutes = phase.delayMinutes,
+            currentStopIndex = current,
+            nextStopIndex = next,
+            alightingStopIndex = alight,
+            stopsRemaining = remaining,
+            stopsUntilAlighting = remaining,
         )
+    }
+
+    private fun alightingIndex(phase: TransitPhase): Int? {
+        val stops = phase.stopTimes
+        if (stops.isEmpty()) return null
+        val byId = phase.toStopId?.let { id -> stops.indexOfFirst { it.id == id } }
+        if (byId != null && byId >= 0) return byId
+        val byName = if (phase.toName.isNotBlank()) stops.indexOfLast { it.name == phase.toName } else -1
+        return if (byName >= 0) byName else stops.lastIndex
+    }
+
+    private fun remainingStops(alight: Int?, current: Int?, next: Int?): Int? {
+        if (alight == null) return null
+        val from = next ?: current ?: return null
+        return (alight - from).coerceAtLeast(0) + if (next != null) 1 else 0
     }
 
     private fun staleSuffix(stale: Boolean) = if (stale) " · live feed stale" else ""
@@ -191,6 +227,68 @@ object TransitRides {
         minutes == null || minutes == 0 -> ""
         minutes > 0 -> " · $minutes min late"
         else -> " · ${-minutes} min early"
+    }
+}
+
+/** F5: how much slack a transfer has, from the actual/delayed arrival to the next departure. */
+enum class TransferMargin { COMFORTABLE, TIGHT, AT_RISK, MISSED, UNKNOWN }
+
+data class TransferMarginAssessment(
+    val margin: TransferMargin,
+    val marginMillis: Long? = null,
+) {
+    val needsReplacement: Boolean get() = margin == TransferMargin.AT_RISK || margin == TransferMargin.MISSED
+}
+
+object TransferMarginPolicy {
+    const val TIGHT_THRESHOLD_MS = 120_000L
+    const val COMFORTABLE_THRESHOLD_MS = 300_000L
+
+    /**
+     * @param arrivalAtMillis actual (live/GPS-delayed) arrival; null when only a timetable
+     * estimate exists, which is honestly UNKNOWN rather than a confident margin.
+     * @param departureAtMillis the next leg's departure.
+     */
+    fun evaluate(arrivalAtMillis: Long?, departureAtMillis: Long?): TransferMarginAssessment {
+        if (arrivalAtMillis == null || departureAtMillis == null) {
+            return TransferMarginAssessment(TransferMargin.UNKNOWN, null)
+        }
+        val marginMs = departureAtMillis - arrivalAtMillis
+        val margin = when {
+            marginMs < 0L -> TransferMargin.MISSED
+            marginMs < TIGHT_THRESHOLD_MS -> TransferMargin.AT_RISK
+            marginMs < COMFORTABLE_THRESHOLD_MS -> TransferMargin.TIGHT
+            else -> TransferMargin.COMFORTABLE
+        }
+        return TransferMarginAssessment(margin, marginMs)
+    }
+
+    fun needsReplacement(margin: TransferMargin): Boolean =
+        margin == TransferMargin.AT_RISK || margin == TransferMargin.MISSED
+}
+
+/** F5: prepare to alight — shown, never acted on automatically. */
+data class AlightingReminder(
+    val stopName: String,
+    val stopsRemaining: Int,
+    val source: TransitPositionSource,
+)
+
+object AlightingReminderPolicy {
+    /** Alerts this many stops before the alighting stop (when the position is verified). */
+    const val STOPS_BEFORE = 2
+
+    /**
+     * A reminder fires only on verified LIVE/GPS progress. A timetable estimate (SCHEDULE/
+     * LOST) never auto-alights and never triggers the reminder; the rider always confirms.
+     */
+    fun evaluate(phase: TransitPhase, status: TransitRideStatus): AlightingReminder? {
+        if (status.source != TransitPositionSource.LIVE && status.source != TransitPositionSource.GPS) return null
+        val remaining = status.stopsUntilAlighting ?: status.stopsRemaining ?: return null
+        if (remaining !in 1..STOPS_BEFORE) return null
+        val alightIndex = status.alightingStopIndex ?: return null
+        val stop = phase.stopTimes.getOrNull(alightIndex) ?: return null
+        return AlightingReminder(stop.name.ifBlank { phase.toName }, remaining, status.source)
     }
 }
 

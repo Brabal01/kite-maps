@@ -286,6 +286,8 @@ class KiteMap(private val model: AppModel) {
     fun gestureStarted(pan: Boolean) {
         if (model.nav?.following == true) model.nav?.following = false
         if (model.nav == null && model.browseFollowing) model.browseFollowing = false
+        // F3: a manual pan/pinch is the immediate vehicle-follow exit (via noteBrowsePan).
+        if (model.nav == null) model.noteBrowsePan()
         model.onPreviewGesture()
         model.onPlanningGesture()
     }
@@ -1987,6 +1989,8 @@ class KiteMap(private val model: AppModel) {
         if (snapshot != transitVehicles) {
             transitVehicles = snapshot
             transitVehicleVersion++
+            // F3: the inspected vehicle follows its newest store row (or clears when gone).
+            model.syncSelectedVehicle(snapshot)
             render()
         }
         val fresh = snapshot.count { it.isLive }
@@ -2643,7 +2647,7 @@ class KiteMap(private val model: AppModel) {
         val box = box(m, at) ?: return false
         m.at(box, "vela-transit-vehicles", "vela-transit-vehicles-stale").firstOrNull()?.let { f ->
             str(f, "id")?.let { id -> transitVehicleByPin(id) }?.let { v ->
-                haptic(); model.notice = transitVehicleNotice(v); return true
+                haptic(); model.selectVehicle(v); model.notice = transitVehicleNotice(v); return true
             }
         }
         // City dots are real stops: the same board a glyph tap opens, at city zoom.

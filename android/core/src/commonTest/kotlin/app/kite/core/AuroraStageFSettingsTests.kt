@@ -156,6 +156,8 @@ class AuroraStageFSettingsTests {
             "avoidFerries", "avoidUnpaved", "avoidStairs", "routePreference",
             // Stage D-2b optional additions (historical keys/defaults above unchanged).
             "voiceFrequency", "voiceVolume",
+            // Stage F-1 optional addition (default empty; historical keys/defaults unchanged).
+            "favoriteTransitLines",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
@@ -172,6 +174,7 @@ class AuroraStageFSettingsTests {
         assertEquals("fastest", SettingsPreferenceContract.spec("routePreference")?.defaultValue)
         assertEquals("normal", SettingsPreferenceContract.spec("voiceFrequency")?.defaultValue)
         assertEquals("normal", SettingsPreferenceContract.spec("voiceVolume")?.defaultValue)
+        assertEquals("empty", SettingsPreferenceContract.spec("favoriteTransitLines")?.defaultValue)
         // The historical speeding toggle stays the one canonical key (default off).
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
         assertNull(SettingsPreferenceContract.spec("speedLimitAlert"))

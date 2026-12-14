@@ -211,6 +211,9 @@ object Transitous {
         val platform: String? = null,
         val provider: TransitProvider = TransitProvider.TRANSITOUS,
         val serviceDate: String? = null,
+        /** Agency UTC offset (minutes) when the provider sends one; null falls back to local time. */
+        val agencyOffsetMinutes: Int? = null,
+        val agencyTimeZone: String? = null,
     ) {
         val vehicle get() = TransitLeg.Vehicle.of(mode, routeType)
     }

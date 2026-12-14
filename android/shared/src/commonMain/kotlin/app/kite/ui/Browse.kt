@@ -199,6 +199,8 @@ fun BrowseOverlay(model: AppModel) {
                 Modifier.fillMaxWidth().onSizeChanged { homeStackDp = (it.height / density.density).dp },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                model.selectedVehicle?.let { SelectedVehicleCard(model, it) }
+                FavoriteStopsHomeCard(model, homeVisible = idle && model.appVisible)
                 HomeTransportModeRow(
                     selectedMode = s.defaultMode,
                     onSelectMode = { s.defaultMode = it },
@@ -325,6 +327,132 @@ fun BrowseOverlay(model: AppModel) {
             model.closePlace()
         } else {
             model.clearSearch()
+        }
+    }
+}
+
+/** F3 selected-vehicle detail: line, direction, delay and an honest live/stale age. */
+@Composable
+private fun SelectedVehicleCard(model: AppModel, vehicle: TransitVehicle) {
+    val dark = LocalDark.current
+    val observedAt = vehicle.positionAt ?: vehicle.lastSeen
+    val ageSeconds = observedAt?.let { ((nowMillis() - it) / 1000L).coerceAtLeast(0L) }
+    val delay = vehicle.delayMinutes?.takeIf { it != 0 }
+    Column(
+        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .glass(RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LineChip(TransitLeg(false, vehicle.mode, routeType = vehicle.routeType, line = vehicle.line,
+                color = vehicle.color, textColor = vehicle.textColor))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    listOfNotNull(vehicle.headsign?.let { "→ $it" }, vehicle.provider.label).joinToString(" · "),
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOfNotNull(
+                        if (vehicle.isLive) NavText.vehicleLive else NavText.vehicleStale,
+                        ageSeconds?.let { NavText.vehicleAge(it) },
+                        delay?.let { NavText.vehicleDelay(it) },
+                    ).joinToString(" · "),
+                    fontSize = 12.sp, color = if (vehicle.isLive) Aurora.mint(dark) else secondaryText,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = { model.clearSelectedVehicle() }, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.Filled.Close, NavText.pick("Zavřít vozidlo", "Close vehicle"), tint = secondaryText)
+            }
+        }
+        PillButton(
+            if (model.followingVehicle) NavText.stopFollowingVehicle else NavText.followVehicle,
+            Icons.Filled.NearMe,
+            filled = model.followingVehicle,
+        ) { model.toggleFollowVehicle() }
+    }
+}
+
+/**
+ * F6 optional Home board for saved transit stops: at most 3 stops × 3 departures, refreshed
+ * no more often than every 45 s and only while Home is actually on screen in the foreground.
+ */
+@Composable
+private fun FavoriteStopsHomeCard(model: AppModel, homeVisible: Boolean) {
+    val s = AppSettings
+    val stops = remember(s.saved) {
+        FavoriteDepartureBoardPolicy.cappedStops(s.saved.filter { it.isTransitStopSheet })
+    }
+    if (stops.isEmpty()) return
+    var expanded by remember { mutableStateOf(true) }
+    var boards by remember(stops.map { it.id }) { mutableStateOf<Map<String, List<Transitous.Departure>>>(emptyMap()) }
+    var lastFetchAt by remember(stops.map { it.id }) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(stops.map { it.id }, homeVisible, model.appVisible) {
+        while (true) {
+            if (FavoriteDepartureBoardPolicy.shouldRefresh(lastFetchAt, nowMillis(), homeVisible, model.appVisible)) {
+                val now = nowMillis()
+                val fetched = stops.associate { place ->
+                    place.id to runCatching {
+                        val primary = TransitSourcePolicy.boardPrimary(s.transitSource, place.location, place.source)
+                        val exact = TransitBoardLookup.stopIdFor(place.id, primary)
+                        val board = if (primary == TransitProvider.OBEHY) {
+                            if (exact != null) Obehy.departuresForStop(exact) else Obehy.departures(place.location)
+                        } else {
+                            if (exact != null) Transitous.departuresForStop(exact, place.name)
+                            else Transitous.departures(place.location)
+                        }
+                        FavoriteDepartureBoardPolicy.cappedDepartures(
+                            board?.departures.orEmpty().filter { it.time >= now - 60_000L && !it.cancelled },
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                boards = fetched
+                lastFetchAt = nowMillis()
+            }
+            if (!homeVisible || !model.appVisible) break
+            kotlinx.coroutines.delay(FavoriteDepartureBoardPolicy.MIN_REFRESH_MS)
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .glass(RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp).tap { expanded = !expanded }
+                .semantics { contentDescription = NavText.favoriteStops },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Filled.Star, null, tint = Aurora.accent(LocalDark.current), modifier = Modifier.size(18.dp))
+            Text(NavText.favoriteStops, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, tint = secondaryText)
+        }
+        if (expanded) {
+            stops.forEach { place ->
+                val rows = boards[place.id].orEmpty()
+                Column(Modifier.fillMaxWidth().tap { model.select(place) }.heightIn(min = 44.dp).padding(vertical = 4.dp)) {
+                    Text(place.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (rows.isEmpty()) {
+                        Text(NavText.favoriteStopsEmpty, fontSize = 12.sp, color = secondaryText)
+                    } else {
+                        rows.forEach { d ->
+                            val assessment = DepartureClassifier.classify(d, nowMillis())
+                            Text(
+                                "${d.line} → ${d.headsign.ifBlank { d.line }} · ${assessment.agencyTime ?: Fmt.time(d.time)} · " +
+                                    NavText.departureStatus(assessment.status, assessment.delayMinutes),
+                                fontSize = 12.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

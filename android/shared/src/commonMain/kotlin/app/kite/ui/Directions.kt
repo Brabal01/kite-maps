@@ -1956,6 +1956,8 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
         ?: state.mine?.rides?.firstOrNull()
     val lineChosen = state.selectedStopId ?: lineMineRide?.toStopId ?: boardingRide?.toStopId
     val lineCanStart = trip != null && !state.loading && (!lineExact || state.selectedStopId != null)
+    val lineIdentity = ride?.let { TransitLineIdentity.of(it) }
+    val lineFavorite = lineIdentity != null && lineIdentity.key in AppSettings.favoriteTransitLines
     BoxWithConstraints(Modifier.fillMaxSize()) {
         androidx.compose.ui.backhandler.BackHandler { model.closeTransitLine() }
         val density = LocalDensity.current
@@ -2061,13 +2063,22 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                 Row(Modifier.fillMaxWidth().onSizeChanged { measuredHeaderPx = it.height }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (ride != null) LineChip(ride)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(if (state.loading && trip == null && ride == null) "Loading line…" else "Line detail",
+                        Text(if (state.loading && trip == null && ride == null) NavText.loadingLine else NavText.lineDetail,
                             fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             ride?.let { listOfNotNull(it.headsign?.let { h -> "→ $h" }, it.agencyName).joinToString(" · ") }
                                 ?: state.tripId,
                             fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (lineIdentity != null) {
+                        Box(Modifier.size(44.dp).clip(CircleShape).tap { model.toggleFavoriteLine(lineIdentity) }
+                            .semantics { contentDescription = if (lineFavorite) NavText.unfavoriteLine else NavText.favoriteLine },
+                            contentAlignment = Alignment.Center) {
+                            Icon(if (lineFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                if (lineFavorite) NavText.unfavoriteLine else NavText.favoriteLine,
+                                tint = if (lineFavorite) Vela.star else secondaryText, modifier = Modifier.size(22.dp))
+                        }
                     }
                     if (lineCanStart) {
                         Box(Modifier.size(44.dp).clip(CircleShape).tap {
@@ -2162,11 +2173,41 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                             color = if (late > 0) Vela.closed else Vela.open,
                         )
                     }
+                    lineIdentity?.let { identity ->
+                        val geometry = when (ride?.shapeKind) {
+                            "provider" -> NavText.pick("geometrie dopravce", "provider geometry")
+                            "stops", "routing" -> NavText.pick("přibližná geometrie zastávek", "approximate stop geometry")
+                            else -> NavText.pick("bez geometrie trasy", "no route geometry")
+                        }
+                        Text(
+                            listOfNotNull(
+                                ride?.headsign?.let { "→ $it" },
+                                identity.provider.label,
+                                geometry,
+                            ).joinToString(" · "),
+                            fontSize = KType.caption2, color = secondaryText, maxLines = 2,
+                        )
+                        val liveVehicles = TransitLinePolicy.vehiclesOnLine(
+                            model.kiteMap?.transitVehicles.orEmpty(), identity,
+                        )
+                        if (liveVehicles.isNotEmpty()) {
+                            Text(
+                                "${NavText.liveVehiclesOnLine}: " + liveVehicles.take(3).joinToString(" · ") { v ->
+                                    listOf(v.line, v.headsign).filter { !it.isNullOrBlank() }.joinToString(" → ")
+                                },
+                                fontSize = KType.caption2, color = Aurora.mint(dark), maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     when (ride?.shapeKind) {
                         "stops" -> Text("Approximate stop-to-stop geometry · the provider has no shape for this trip.", fontSize = KType.caption2, color = secondaryText)
                         "straight", "none" -> Text("No map connector · the provider sent no usable shape, so no line is invented.", fontSize = KType.caption2, color = secondaryText)
                     }
                     if (stops.isNotEmpty()) {
+                        val transferCandidates = (model.kiteMap?.transitStops.orEmpty() +
+                            model.kiteMap?.transitLineStops.orEmpty()).distinctBy { it.pinId }
+                        val transferTags = TransitLinePolicy.transferTags(allStops, transferCandidates)
                         LazyColumn(
                             Modifier.fillMaxWidth().weight(1f).nestedScroll(nested),
                             state = listState,
@@ -2190,8 +2231,9 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                                         Text(stop.name, fontSize = KType.subheadline, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (beforeBoard) secondaryText else primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val sub = listOfNotNull(
-                                            if (boardHere) "Board here" else null,
-                                            stop.platform?.let { "Platform $it" },
+                                            if (boardHere) NavText.pick("Nastupte zde", "Board here") else null,
+                                            if (transferTags[stopIndex] != null) NavText.transferPoint else null,
+                                            stop.platform?.let { NavText.platform(it) },
                                             stop.scheduled?.let { "Scheduled ${Fmt.time(it)}" },
                                         ).joinToString(" · ")
                                         if (sub.isNotEmpty()) Text(sub, fontSize = KType.caption2, color = secondaryText, maxLines = 1)

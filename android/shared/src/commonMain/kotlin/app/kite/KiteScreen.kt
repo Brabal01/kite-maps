@@ -81,6 +81,7 @@ object Kite {
 
     /** Kite is on screen again. */
     fun foreground() {
+        model.setAppVisible(true)
         LocationService.visible = true
         LocationService.refreshPermission()
         Fmt.h24 = LocalFormat.is24Hour
@@ -96,6 +97,7 @@ object Kite {
 
     /** Out of sight and not driving: GPS off to save the battery (back on when Kite is opened again). */
     fun background() {
+        model.setAppVisible(false)
         LocationService.visible = false
         LocationService.stop()
     }

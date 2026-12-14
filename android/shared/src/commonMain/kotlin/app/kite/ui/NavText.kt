@@ -351,6 +351,73 @@ object NavText {
         pick("Ovlivněno $affected", "$affected affected")
     }
 
+    // Stage F-1 transit: stop board, departures, vehicles, lines and journey wording.
+    val done: String get() = pick("Hotovo", "Done")
+    val showLines: String get() = pick("Zobrazit linky", "Show lines")
+    val hideLines: String get() = pick("Skrýt linky", "Hide lines")
+    val showAll: String get() = pick("Zobrazit vše", "Show all")
+    val departures: String get() = pick("Odjezdy", "Departures")
+    val loadingDepartures: String get() = pick("Načítám odjezdy…", "Loading departures…")
+    val refreshDepartures: String get() = pick("Obnovit odjezdy", "Refresh departures")
+    val retry: String get() = pick("Zkusit znovu", "Retry")
+    fun noDepartures(provider: String): String =
+        pick("Teď odtud ($provider) nic nejede.", "No departures from $provider at this stop right now.")
+    fun noFilteredDepartures(line: String): String =
+        pick("Linka $line teď odtud nejede. Filtr zůstává vybraný.", "Line $line doesn't leave this stop right now. Your filter stays selected.")
+    val lastKnownTimes: String get() = pick("Posledně známé časy", "Last known times")
+    val liveTimes: String get() = pick("Živé časy", "Live times")
+    val timetable: String get() = pick("Jízdní řád", "Timetable")
+    fun platform(name: String): String = pick("Nástupiště $name", "Platform $name")
+    fun showFewerDepartures(): String = pick("Zobrazit méně", "Show fewer")
+    fun showAllDepartures(count: Int): String = pick("Zobrazit všech $count odjezdů", "Show all $count departures")
+    fun departureStatus(status: app.kite.core.DepartureStatus, delayMinutes: Int?): String = when (status) {
+        app.kite.core.DepartureStatus.CANCELLED -> pick("Zrušeno", "Cancelled")
+        app.kite.core.DepartureStatus.STALE -> pick("Zastaralé", "Last known")
+        app.kite.core.DepartureStatus.ARRIVING -> pick("Přijíždí", "Arriving")
+        app.kite.core.DepartureStatus.DELAYED -> delayMinutes?.let { pick("+$it min zpoždění", "+$it min late") } ?: pick("Zpožděno", "Delayed")
+        app.kite.core.DepartureStatus.EARLY -> delayMinutes?.let { pick("${-it} min brzy", "${-it} min early") } ?: pick("Brzy", "Early")
+        app.kite.core.DepartureStatus.LIVE -> pick("Živě", "Live")
+        app.kite.core.DepartureStatus.SCHEDULED -> pick("Podle řádu", "Scheduled")
+        app.kite.core.DepartureStatus.NO_SERVICE -> pick("Nejede", "No service")
+    }
+    fun countdownMinutes(minutes: Long): String = when {
+        minutes <= 0L -> pick("Teď", "Now")
+        minutes == 1L -> pick("za 1 min", "in 1 min")
+        else -> pick("za $minutes min", "in $minutes min")
+    }
+    val followVehicle: String get() = pick("Sledovat spoj", "Follow vehicle")
+    val stopFollowingVehicle: String get() = pick("Přestat sledovat", "Stop following")
+    val vehicleLive: String get() = pick("Živá poloha", "Live position")
+    val vehicleStale: String get() = pick("Zastaralá poloha", "Stale position")
+    fun vehicleAge(seconds: Long): String = pick("poloha před $seconds s", "position ${seconds}s old")
+    fun vehicleDelay(delayMinutes: Int): String =
+        if (delayMinutes > 0) pick("+$delayMinutes min", "+$delayMinutes min") else pick("${-delayMinutes} min brzy", "${-delayMinutes} min early")
+    val lineDetail: String get() = pick("Detail linky", "Line detail")
+    val loadingLine: String get() = pick("Načítám linku…", "Loading line…")
+    val favoriteLine: String get() = pick("Připnout linku", "Pin line")
+    val unfavoriteLine: String get() = pick("Odepnout linku", "Unpin line")
+    val transferPoint: String get() = pick("Přestupní bod", "Transfer")
+    val liveVehiclesOnLine: String get() = pick("Živá vozidla na této lince", "Live vehicles on this line")
+    fun stopsRemaining(count: Int): String = pick(
+        "$count zastáv${if (count == 1) "ka" else if (count in 2..4) "ky" else "ek"}",
+        "$count stop${if (count == 1) "" else "s"}",
+    )
+    fun transferMargin(margin: app.kite.core.TransferMargin): String = when (margin) {
+        app.kite.core.TransferMargin.COMFORTABLE -> pick("Přestup v klidu", "Comfortable transfer")
+        app.kite.core.TransferMargin.TIGHT -> pick("Těsný přestup", "Tight transfer")
+        app.kite.core.TransferMargin.AT_RISK -> pick("Přestup ohrožen", "Transfer at risk")
+        app.kite.core.TransferMargin.MISSED -> pick("Přestup nestíháte", "Connection missed")
+        app.kite.core.TransferMargin.UNKNOWN -> pick("Přestup podle řádu", "Transfer by timetable")
+    }
+    fun alightingSoon(stop: String, remaining: Int): String = pick(
+        "Připravte se vystoupit: $stop (${stopsRemaining(remaining)})",
+        "Prepare to get off at $stop (${stopsRemaining(remaining)})",
+    )
+    val findReplacement: String get() = pick("Najít náhradní spoj", "Find replacement")
+    val findingReplacement: String get() = pick("Hledám náhradní spoj…", "Finding a replacement…")
+    val favoriteStops: String get() = pick("Oblíbené zastávky", "Favorite stops")
+    val favoriteStopsEmpty: String get() = pick("Žádné oblíbené zastávky.", "No favorite stops yet.")
+
     // D12 walking cues + compass confidence.
     val compassWeak: String get() = pick("Slabý kompas — směr podle trasy", "Weak compass — using route heading")
     fun walkCue(kind: app.kite.core.PedestrianCueKind, distance: String): String = when (kind) {

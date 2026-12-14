@@ -833,6 +833,10 @@ data class DepartureLine(val vehicle: TransitLeg.Vehicle, val line: String)
 class StopDepartures(departures: List<Transitous.Departure>, requested: DepartureLine?) {
     private fun key(d: Transitous.Departure) = DepartureLine(d.vehicle, d.line)
     val lines = departures.map(::key).distinct()
+    /** The caller's requested filter, preserved even when a refresh has no rows for it (F1). */
+    val requestedLine = requested
     val selected = requested?.takeIf { it in lines }
     val rows = if (selected == null) departures else departures.filter { key(it) == selected }
+    /** True while the preserved filter has no matching rows in this board (F1 empty-filtered state). */
+    val filteredEmpty = requested != null && departures.none { key(it) == requested }
 }

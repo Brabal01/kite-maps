@@ -244,7 +244,83 @@ class AppModel {
     /** Bump on every manual browse-map pan: Browse chrome auto-hide listens to this. */
     var browsePanTick by mutableStateOf(0); private set
 
-    fun noteBrowsePan() { browsePanTick++ }
+    /** F6: Home refresh pauses offscreen/background; Kite foreground/background drives this. */
+    var appVisible by mutableStateOf(true); private set
+
+    fun setAppVisible(visible: Boolean) {
+        if (appVisible != visible) appVisible = visible
+    }
+
+    fun noteBrowsePan() {
+        browsePanTick++
+        // F3: any manual pan/pinch exits vehicle-follow immediately (selection stays).
+        if (followingVehicle) {
+            vehicleFollow = VehicleFollowPolicy.onManualPan(vehicleFollow)
+            followingVehicle = false
+        }
+    }
+
+    /** F3: tap a vehicle pin to inspect it; following starts only from the explicit toggle. */
+    fun selectVehicle(vehicle: TransitVehicle) {
+        vehicleFollow = VehicleFollowPolicy.select(vehicle.id)
+        selectedVehicle = vehicle
+        followingVehicle = false
+        previousVehicleSample = VehicleInterpolator.sample(vehicle)
+        mapTick++
+    }
+
+    fun clearSelectedVehicle() {
+        vehicleFollow = VehicleFollowPolicy.clear()
+        selectedVehicle = null
+        followingVehicle = false
+        previousVehicleSample = null
+        mapTick++
+    }
+
+    fun toggleFollowVehicle() {
+        vehicleFollow = VehicleFollowPolicy.toggleFollow(vehicleFollow)
+        followingVehicle = vehicleFollow.following
+        if (followingVehicle) followSelectedVehicle()
+        mapTick++
+    }
+
+    /** Keep the inspected row fresh from the vehicle store; a vanished vehicle clears follow. */
+    fun syncSelectedVehicle(vehicles: List<TransitVehicle>) {
+        val current = selectedVehicle ?: return
+        val fresh = vehicles.firstOrNull { it.provider == current.provider && it.id == current.id }
+        vehicleFollow = VehicleFollowPolicy.onVehicleUpdated(vehicleFollow, fresh)
+        followingVehicle = vehicleFollow.following
+        if (fresh == null) {
+            selectedVehicle = null
+            previousVehicleSample = null
+        } else {
+            // F3: smooth between the last two observations, frozen at the newest (never past it).
+            val sample = VehicleInterpolator.sample(fresh)
+            val interpolated = VehicleInterpolator.interpolate(previousVehicleSample, sample, nowMillis())
+            selectedVehicle = if (interpolated != null) fresh.copy(location = interpolated.location) else fresh
+            previousVehicleSample = sample ?: previousVehicleSample
+        }
+        if (fresh != null && followingVehicle) followSelectedVehicle()
+        mapTick++
+    }
+
+    private fun followSelectedVehicle() {
+        if (!followingVehicle) return
+        val m = map ?: return
+        val target = selectedVehicle?.location ?: return
+        val zoom = maxOf(m.cameraPosition.zoom, 15.0)
+        MapCam.animate(
+            m,
+            CameraPosition.Builder(m.cameraPosition).target(target).zoom(zoom).tilt(0.0).bearing(0.0).build(),
+            ms = 500,
+        )
+    }
+
+    /** F4: pin/unpin this exact directional line (identity key, never the bare number). */
+    fun toggleFavoriteLine(identity: TransitLineIdentity) {
+        AppSettings.favoriteTransitLines = TransitLinePolicy.toggleFavorite(AppSettings.favoriteTransitLines, identity)
+        mapTick++
+    }
 
     fun openPressedMenu(at: LatLng) { pressedPoint = PressedPoint(at) }
 
@@ -267,6 +343,16 @@ class AppModel {
     /** Live/GPS/timetable position for the current ride phase; null outside a ride. */
     var transitRideStatus by mutableStateOf<TransitRideStatus?>(null); private set
     var transitLiveVehicle by mutableStateOf<TransitVehicle?>(null); private set
+    /** F5: transfer slack for the current ride; UNKNOWN outside rides / without verified arrival. */
+    var transitTransferMargin by mutableStateOf(TransferMargin.UNKNOWN); private set
+    /** F5: verified 1–2-stops-before-alighting reminder; never from a timetable estimate. */
+    var transitAlightingReminder by mutableStateOf<AlightingReminder?>(null); private set
+    var transitFindingReplacement by mutableStateOf(false); private set
+    /** F3: the tapped vehicle and its follow state (manual pan exits follow at once). */
+    var selectedVehicle by mutableStateOf<TransitVehicle?>(null); private set
+    var followingVehicle by mutableStateOf(false); private set
+    private var vehicleFollow = VehicleFollowState()
+    private var previousVehicleSample: VehicleSample? = null
     /** The ride reached its alighting stop; only the rider can leave it. */
     var transitRideAtStop by mutableStateOf(false); private set
     private var transitStatusJob: Job? = null
@@ -2464,6 +2550,9 @@ class AppModel {
         transitPhaseLoading = false
         transitRideStatus = null
         transitLiveVehicle = null
+        transitTransferMargin = TransferMargin.UNKNOWN
+        transitAlightingReminder = null
+        transitFindingReplacement = false
         transitRideAtStop = false
         mapTick++
     }
@@ -2503,7 +2592,13 @@ class AppModel {
         val s = transitJourney ?: return
         val phase = s.phase
         if (phase?.kind != TransitPhaseKind.RIDE) {
-            if (transitRideStatus != null) { transitRideStatus = null; transitLiveVehicle = null; mapTick++ }
+            if (transitRideStatus != null) {
+                transitRideStatus = null
+                transitLiveVehicle = null
+                transitTransferMargin = TransferMargin.UNKNOWN
+                transitAlightingReminder = null
+                mapTick++
+            }
             return
         }
         val live = kiteMap?.matchingVehicleFor(phase.tripId, phase.serviceDate)
@@ -2515,10 +2610,68 @@ class AppModel {
             user = user,
             gpsLost = nav?.gpsLost == true,
         )
-        val changed = status != transitRideStatus || live?.id != transitLiveVehicle?.id
+        // F5: margin only from a verified (live/GPS/realtime) arrival; a timetable-only
+        // estimate stays UNKNOWN instead of claiming a comfortable or missed transfer.
+        val verifiedArrival = status.source == TransitPositionSource.LIVE ||
+            status.source == TransitPositionSource.GPS || phase.realtime
+        val arrival = if (verifiedArrival) phase.arrive ?: status.nextStopAt else null
+        val margin = TransferMarginPolicy.evaluate(arrival, nextTransitDepartureAfterRide(s)).margin
+        val reminder = AlightingReminderPolicy.evaluate(phase, status)
+        val changed = status != transitRideStatus || live?.id != transitLiveVehicle?.id ||
+            margin != transitTransferMargin || reminder != transitAlightingReminder
         transitRideStatus = status
         transitLiveVehicle = live
+        transitTransferMargin = margin
+        transitAlightingReminder = reminder
         if (changed) mapTick++
+    }
+
+    /** The next boarding departure after the current ride (walking legs in between are skipped). */
+    private fun nextTransitDepartureAfterRide(state: TransitJourneyState): Long? {
+        val phases = state.plan.phases
+        for (index in (state.phaseIndex + 1) until phases.size) {
+            val p = phases[index]
+            if (p.kind != TransitPhaseKind.WAIT && p.kind != TransitPhaseKind.RIDE) continue
+            return p.depart ?: p.stopTimes.firstOrNull { it.at != null }?.at
+        }
+        return null
+    }
+
+    /**
+     * F5 explicit replacement: re-plan transit from the rider's current position (or the next
+     * reachable stop) to the journey destination. On failure the current itinerary — walking
+     * legs included — is left untouched and the rider keeps their started plan.
+     */
+    fun findTransitReplacement() {
+        val s = transitJourney ?: return
+        val phase = s.phase ?: return
+        if (phase.kind != TransitPhaseKind.RIDE || transitFindingReplacement) return
+        if (!TransferMarginPolicy.needsReplacement(transitTransferMargin)) return
+        val nextStop = transitRideStatus?.nextStopIndex?.let { phase.stopTimes.getOrNull(it) }
+            ?.let { stop -> stop.lat?.let { lat -> stop.lng?.let { lng -> LatLng(lat, lng) } } }
+        val from = location.last?.takeIf { it.usableForRoute }?.coord ?: nextStop ?: phase.from ?: return
+        val destination = s.plan.destination
+        val to = destination?.location ?: phase.to ?: return
+        transitFindingReplacement = true
+        transitStartError = null
+        mapTick++
+        scope.launch {
+            val trips = runCatching { Transitous.plan(from, to, nowMillis()) }.getOrNull().orEmpty()
+            transitFindingReplacement = false
+            val current = transitJourney ?: return@launch
+            if (current.startedAt != s.startedAt || current.phaseIndex != s.phaseIndex) return@launch
+            val trip = trips.firstOrNull { it.rides.isNotEmpty() }
+            val plan = trip?.let { TransitPhases.build(it, destination = destination) }
+            if (trip == null || plan == null) {
+                transitStartError = "No replacement connection found right now. Your current trip is unchanged."
+                mapTick++
+                return@launch
+            }
+            transitTransferMargin = TransferMargin.UNKNOWN
+            transitAlightingReminder = null
+            transitJourney = TransitJourneyState(plan, startedAt = s.startedAt)
+            startTransitPhase(transitJourney!!)
+        }
     }
 
     /** The walk uses the real pedestrian router; the provider walk shape is only a fallback. */
