@@ -198,6 +198,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
             hasAlsoAhead = others.isNotEmpty(),
             hasRerouting = nav.rerouting,
             hasVoiceMissing = Voice.missing && nav.voiceMode != VoiceMode.OFF && !nav.arrived,
+            hasOffline = nav.offlineGuidance.isOffline && !nav.arrived,
         )
         val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val statusInset = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
@@ -442,6 +443,21 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Sync, null, tint = primaryText)
                         Text("Rerouting…", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                    }
+                }
+                // G5: compact offline guidance notice — secondary priority, below the
+                // maneuver stack, so it can never clip or cover the primary card.
+                if (!nav.arrived && HudNotice.OFFLINE in hudNotices) {
+                    val offlineText = OfflineNavigationPolicy.bannerText(
+                        nav.offlineGuidance, AppSettings.appLanguage == AppLanguage.CS,
+                    )
+                    if (offlineText != null) {
+                        Row(Modifier.align(Alignment.CenterHorizontally).heightIn(min = 38.dp).glass(CircleShape).padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Filled.WifiOff, null, tint = primaryText, modifier = Modifier.size(17.dp))
+                            Text(offlineText, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

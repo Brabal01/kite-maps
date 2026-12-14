@@ -393,6 +393,8 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("favoriteTransitLines", "empty"),
         // Stage F-3 optional addition (default by_mode; historical keys/defaults unchanged).
         SettingsPreferenceSpec("transitLineColorMode", "by_mode"),
+        // Stage G-3 optional addition (default empty; historical keys/defaults unchanged).
+        SettingsPreferenceSpec("offlineRegions", "[]"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

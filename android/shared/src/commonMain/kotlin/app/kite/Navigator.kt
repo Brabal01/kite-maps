@@ -292,6 +292,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     private var tracker = RouteTracker(route0)
     private var rerouteSpokenAt = 0L
     private var toldNoSignal = false
+    /** G5: deterministic offline guidance state (mirrored for Compose). */
+    val offlineTracker = OfflineGuidanceTracker()
+    var offlineGuidance by mutableStateOf(offlineTracker.state); private set
+    var offlineReroutePending by mutableStateOf(false); private set
     private var spokenStage = mutableMapOf<Int, Int>()
     private var stoppedNearEnd: Long? = null
     private var trafficScale = 1.0
@@ -827,11 +831,21 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             // Back on the active route: the old deviation is resolved, so a later genuine
             // departure may be dispatched immediately instead of inheriting this cooldown.
             reroutePolicy.resolved()
+            // G5: rejoining while still offline clears the pending reroute cleanly.
+            if (!Connectivity.online) {
+                offlineTracker.onRejoinedRoute()
+                offlineGuidance = offlineTracker.state
+                offlineReroutePending = false
+            }
         }
         val nearPin = arrival?.nearPin ?: (p.remainingMeters < 400 && stops.isEmpty())
         if (trusted && !quiet && p.offRoute && !rerouting && !adoptingRoute && (toPin > 150 || !nearPin) &&
             (joinedRoute || p.offsetMeters > 400) && reroutePolicy.canRequest(now(), inFlight = rerouting)
         ) {
+            if (!Connectivity.online) {
+                offlineTracker.onOffRoute()
+                offlineGuidance = offlineTracker.state
+            }
             reroute(loc)
             return
         }
@@ -2358,19 +2372,55 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         recentFixes.removeAll { loc.timeMillis - it.timeMillis > 20_000 }
     }
 
+    /**
+     * G5: Connectivity.online transitioned. false→true emits ONE safe action — reroute
+     * now when still off-route and waiting, otherwise refresh live data — without
+     * resetting progress or duplicating voice prompts.
+     */
+    fun onConnectivityChanged(online: Boolean) {
+        val action = offlineTracker.onConnectivity(online)
+        offlineGuidance = offlineTracker.state
+        toldNoSignal = offlineTracker.state.toldNoSignal
+        when (action) {
+            OfflineReconnectAction.REROUTE_NOW -> {
+                offlineReroutePending = false
+                lastFix?.let { reroute(it) }
+            }
+            OfflineReconnectAction.REFRESH_LIVE_DATA -> {
+                offlineTracker.markReconnectHandled()
+                offlineGuidance = offlineTracker.state
+                trafficAt = 0L
+                flowAt = 0L
+                wazeAt = 0
+                refreshMeasuredFlow(force = true)
+                loadWaze()
+            }
+            OfflineReconnectAction.NONE -> Unit
+        }
+    }
+
     private fun reroute(loc: Fix, quiet: Boolean = false) {
         if (this.quiet || pauseGate.paused) return
+        // G5: offline — never spin an HTTP reroute. The downloaded route, maneuvers,
+        // progress and cached road context keep running; we wait for reconnect (or a
+        // clean rejoin) and speak the localized notice exactly once per outage.
+        if (!Connectivity.online) {
+            val speakOnce = offlineTracker.onRerouteSuppressed()
+            offlineGuidance = offlineTracker.state
+            offlineReroutePending = true
+            rerouting = false
+            if (speakOnce && !quiet) {
+                toldNoSignal = true
+                speak(OfflineNavigationPolicy.offlineVoiceNotice(AppLanguageChoice.language == AppLanguage.CS))
+            }
+            return
+        }
         clearAlternatives()
         klog("KiteTrace", "reroute from ${loc.lat},${loc.lng}")
         rerouting = true
         // The decision and dispatch happen in this same fix callback; no artificial local delay.
         reroutePolicy.dispatched(now())
-        if (!Connectivity.online) {
-            if (!quiet && !toldNoSignal) {
-                toldNoSignal = true
-                speak("No signal. Keep going, and Kite will find a new route when it's back.")
-            }
-        } else if (!quiet && since(rerouteSpokenAt) > 45 && loc.coord.distanceTo(destination.location) > 150) {
+        if (!quiet && since(rerouteSpokenAt) > 45 && loc.coord.distanceTo(destination.location) > 150) {
             rerouteSpokenAt = now()
             speak("Rerouting.")
         }

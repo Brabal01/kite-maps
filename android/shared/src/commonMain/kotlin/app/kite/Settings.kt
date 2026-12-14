@@ -228,6 +228,13 @@ object AppSettings {
         { e, v -> e.putString("recents", Json.write(v)) })
     /** Places you opened lately, newest first. */
     var recentPlaces: List<Place> by places("recentPlaces")
+    /** G6: licensed offline regions (OSM road context only), JSON list; default empty. */
+    var offlineRegions: List<OfflineRegion> by Pref("offlineRegions",
+        { p -> (Json.parse(p.getString("offlineRegions") ?: "[]") as? List<*>)?.mapNotNull { entry ->
+            @Suppress("UNCHECKED_CAST")
+            (entry as? Map<String, Any?>)?.let { OfflineRegion.decode(it) }
+        } ?: emptyList() },
+        { e, v -> e.putString("offlineRegions", Json.write(v.map { it.encode() })) })
 
     /** Countries where apps may not warn of speed cameras (France, Germany, Switzerland and a few more). */
     val camerasRestricted: Boolean get() = systemCountry() in setOf("FR", "DE", "CH", "CY", "SK", "TR")

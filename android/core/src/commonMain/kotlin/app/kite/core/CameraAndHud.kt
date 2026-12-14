@@ -278,7 +278,7 @@ object NavTripActions {
     )
 }
 
-enum class HudNotice { MANEUVER, LANES, URGENT_ALERT, GPS_NOTICE, THEN, RISK, JAM, ALSO_AHEAD, REROUTING, VOICE_MISSING }
+enum class HudNotice { MANEUVER, LANES, URGENT_ALERT, GPS_NOTICE, THEN, RISK, JAM, ALSO_AHEAD, REROUTING, VOICE_MISSING, OFFLINE }
 
 object NavHudPriority {
     fun notices(
@@ -292,6 +292,7 @@ object NavHudPriority {
         hasAlsoAhead: Boolean = false,
         hasRerouting: Boolean = false,
         hasVoiceMissing: Boolean = false,
+        hasOffline: Boolean = false,
     ): Set<HudNotice> {
         val out = linkedSetOf(HudNotice.MANEUVER)
         if (hasLanes) out += HudNotice.LANES
@@ -301,6 +302,9 @@ object NavHudPriority {
             out += HudNotice.THEN
             if (hasAlsoAhead) out += HudNotice.ALSO_AHEAD
             if (hasRerouting) out += HudNotice.REROUTING
+            // G5: offline is a secondary notice like rerouting — shed on tight views,
+            // never at the expense of the primary maneuver/lanes/alert/GPS rows.
+            if (hasOffline) out += HudNotice.OFFLINE
             // Lowest-priority secondaries also yield to an active urgent alert, at any height.
             if (!hasUrgentAlert) {
                 if (hasRisk) out += HudNotice.RISK

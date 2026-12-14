@@ -63,7 +63,7 @@ class AuroraStageD1HudCameraTests {
             heightDp = 844f, fontScale = 1f,
             hasLanes = true, hasUrgentAlert = false, hasGpsNotice = true,
             hasRisk = true, hasJam = true, hasAlsoAhead = true,
-            hasRerouting = true, hasVoiceMissing = true,
+            hasRerouting = true, hasVoiceMissing = true, hasOffline = true,
         )
         assertEquals(HudNotice.entries.toSet() - HudNotice.URGENT_ALERT, roomy)
         // Absent evidence never invents a notice, even with room.

@@ -262,10 +262,12 @@ class AuroraStageF3LinesNetworkTests {
         assertEquals(TransitLineColorMode.BY_TRANSPORT_TYPE, TransitLineColorMode.of("bogus"))
         assertEquals(TransitLineColorMode.OPERATOR_COLORS, TransitLineColorMode.of("operator"))
         assertEquals("operator", TransitLineColorMode.OPERATOR_COLORS.key)
-        // Historical keys untouched: the new key is appended after favoriteTransitLines.
+        // Historical keys untouched: the F-3 key sits after favoriteTransitLines
+        // (Stage G-3 appended offlineRegions after it, append-only).
         val keys = SettingsPreferenceContract.specs.map { it.key }
-        assertEquals("transitLineColorMode", keys.last())
-        assertEquals("favoriteTransitLines", keys[keys.lastIndex - 1])
+        assertEquals("offlineRegions", keys.last())
+        assertEquals("transitLineColorMode", keys[keys.lastIndex - 1])
+        assertEquals("favoriteTransitLines", keys[keys.lastIndex - 2])
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
     }
 

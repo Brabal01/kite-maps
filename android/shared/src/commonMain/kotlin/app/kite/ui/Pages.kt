@@ -1040,6 +1040,182 @@ private fun PrivacySettings() {
     }
 }
 
+private fun offlineBytesText(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+    else -> fmt("%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+/**
+ * G6 Offline & storage (groundwork for the Stage H1 section): licensed OSM road
+ * context only — Apple/Google/Esri/Waze bulk downloads are blocked by provider terms.
+ */
+@Composable
+fun OfflineStorageSettings(model: AppModel) {
+    val lang = SettingsText.language
+    val czech = lang == AppLanguage.CS
+    val s = AppSettings
+    val regions = s.offlineRegions
+    val totalBytes = OfflineRegionStore.totalActualBytes(regions)
+    val estimate = model.offlineViewportBounds()?.let { OfflineRegionEstimator.estimate(it) }
+    var confirmDelete by remember { mutableStateOf<OfflineRegion?>(null) }
+    SettingsGroup(
+        header = SettingsText.pick("Offline a úložiště", "Offline & storage", lang),
+        footer = SettingsText.pick(
+            "Offline funguje jen silniční kontext OpenStreetMap (licence ODbL, © přispěvatelé OpenStreetMap) a vaše uložené trasy. Mapy Apple, satelitní snímky Esri a data Waze vyžadují online přístup podle podmínek poskytovatelů — nestahují se offline.",
+            "Offline covers only OpenStreetMap road context (ODbL, © OpenStreetMap contributors) and your saved routes. Apple Maps, Esri satellite imagery and Waze feeds require online access under their providers' terms — they are never downloaded for offline use.",
+            lang,
+        ),
+    ) {
+        SettingsValueRow(
+            SettingsText.pick("Využité úložiště", "Storage used", lang),
+            FeatureRole.DIAGNOSTICS,
+            "${offlineBytesText(totalBytes)} · ${regions.size}",
+        )
+        HorizontalDivider()
+        if (estimate != null) {
+            Text(
+                SettingsText.pick(
+                    "Aktuální pohled: ${estimate.areaKm2.toLong()} km² · přibližně ${offlineBytesText(estimate.estimatedBytes)}",
+                    "Current view: ${estimate.areaKm2.toLong()} km² · about ${offlineBytesText(estimate.estimatedBytes)}",
+                    lang,
+                ),
+                fontSize = KType.footnote, color = secondaryText,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+            if (!estimate.withinCap) {
+                Text(
+                    OfflineProviderPolicy.rejectionReason(
+                        OfflineProvider.OPENSTREETMAP,
+                        model.offlineViewportBounds() ?: SignalBounds(0.0, 0.0, 0.0, 0.0), czech,
+                    ) ?: "",
+                    fontSize = KType.footnote, color = Vela.closed,
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                )
+            }
+        }
+        SettingsActionRow(
+            SettingsText.pick("Uložit aktuální oblast mapy", "Save current map area", lang),
+            FeatureRole.DIAGNOSTICS,
+            detail = estimate?.let {
+                if (it.withinCap) offlineBytesText(it.estimatedBytes)
+                else SettingsText.pick("Nad limitem ${OfflineProviderPolicy.MAX_AREA_KM2.toLong()} km²", "Over the ${OfflineProviderPolicy.MAX_AREA_KM2.toLong()} km² cap", lang)
+            },
+            showChevron = false,
+            enabled = estimate?.withinCap == true,
+        ) { model.saveCurrentMapAreaOffline() }
+        if (regions.isEmpty()) {
+            HorizontalDivider()
+            Text(
+                SettingsText.pick("Žádné offline oblasti.", "No offline regions yet.", lang),
+                fontSize = KType.footnote, color = secondaryText,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+        regions.forEach { region ->
+            HorizontalDivider()
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            region.name.ifBlank { SettingsText.pick("Offline oblast", "Offline region", lang) },
+                            fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        val ageText = region.downloadedAtMillis?.let { at ->
+                            val days = ((nowMillis() - at) / 86_400_000L).coerceAtLeast(0L)
+                            if (czech) "před $days dny" else "$days days old"
+                        }
+                        Text(
+                            listOfNotNull(
+                                when (region.status) {
+                                    OfflineRegionStatus.ESTIMATED -> SettingsText.pick("Odhadnuto", "Estimated", lang)
+                                    OfflineRegionStatus.DOWNLOADING -> SettingsText.pick("Stahuji…", "Downloading…", lang)
+                                    OfflineRegionStatus.READY -> SettingsText.pick("Připraveno", "Ready", lang)
+                                    OfflineRegionStatus.FAILED -> SettingsText.pick("Selhalo", "Failed", lang)
+                                    OfflineRegionStatus.CANCELLED -> SettingsText.pick("Zrušeno", "Cancelled", lang)
+                                },
+                                offlineBytesText(if (region.actualBytes > 0) region.actualBytes else region.estimatedBytes),
+                                ageText,
+                                region.licenseAttribution.takeIf { it.isNotBlank() },
+                                if (region.isStale(nowMillis())) SettingsText.pick("Zastaralé", "Stale") else null,
+                            ).joinToString(" · "),
+                            fontSize = KType.caption2,
+                            color = if (region.isStale(nowMillis())) Vela.closed else secondaryText,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                region.errorMessage?.let { message ->
+                    Text(message, fontSize = KType.caption2, color = Vela.closed, maxLines = 2)
+                }
+                if (region.status == OfflineRegionStatus.DOWNLOADING) {
+                    LinearProgressIndicator(
+                        progress = { region.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 6.dp),
+                    )
+                    TextButton(
+                        onClick = { model.cancelOfflineDownload(region.id) },
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Icon(Icons.Filled.Close, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(SettingsText.pick("Zrušit stahování", "Cancel download", lang))
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(
+                            onClick = { model.refreshOfflineRegion(region.id) },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(SettingsText.pick("Obnovit", "Refresh", lang))
+                        }
+                        TextButton(
+                            onClick = { confirmDelete = region },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            Icon(Icons.Filled.Delete, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(SettingsText.pick("Smazat", "Delete", lang))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    confirmDelete?.let { region ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text(SettingsText.pick("Smazat offline oblast?", "Delete offline region?", lang)) },
+            text = {
+                Text(
+                    SettingsText.pick(
+                        "Oblast ${region.name} a její uložená data (${offlineBytesText(region.actualBytes)}) budou odstraněny.",
+                        "Region ${region.name} and its stored data (${offlineBytesText(region.actualBytes)}) will be removed.",
+                        lang,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.deleteOfflineRegion(region.id)
+                    confirmDelete = null
+                }) { Text(SettingsText.pick("Smazat", "Delete", lang)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = null }) {
+                    Text(SettingsText.pick("Zrušit", "Cancel", lang))
+                }
+            },
+        )
+    }
+}
+
 @Composable
 private fun AboutSettings(summary: SettingsSummaryInput, openDiagnostics: () -> Unit, openCredits: () -> Unit) {
     val lang = SettingsText.language

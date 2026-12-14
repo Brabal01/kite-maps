@@ -124,6 +124,8 @@ fun KiteScreen(model: AppModel = Kite.model) {
         onDispose { LocationService.onUpdate = modelUpdate }
     }
     LaunchedEffect(dark) { kiteMap.applyDark(dark) }
+    // G5: connectivity edges drive the active Navigator's single safe reconnect action.
+    LaunchedEffect(Connectivity.online) { model.onConnectivityObserved() }
 
     val useAppleMaps = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE
     // Measured flow follows the Traffic switch in preview and active guidance.

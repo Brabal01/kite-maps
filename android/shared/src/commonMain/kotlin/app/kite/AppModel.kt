@@ -3412,6 +3412,186 @@ class AppModel {
         }
     }
 
+    // ---- G6 offline regions (licensed OSM road context only) ----
+
+    private var offlineDownloadJob: Job? = null
+
+    fun offlineViewportBounds(): SignalBounds? = map?.visibleBounds?.let {
+        SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
+    }
+
+    fun saveCurrentMapAreaOffline() {
+        val bounds = offlineViewportBounds() ?: return
+        val czech = AppSettings.appLanguage == AppLanguage.CS
+        val rejection = OfflineProviderPolicy.rejectionReason(OfflineProvider.OPENSTREETMAP, bounds, czech)
+        if (rejection != null) {
+            notice = rejection
+            mapTick++
+            return
+        }
+        val estimate = OfflineRegionEstimator.estimate(bounds)
+        val center = LatLng((bounds.north + bounds.south) / 2.0, (bounds.east + bounds.west) / 2.0)
+        val region = OfflineRegion(
+            id = "offline-${nowMillis()}",
+            name = fmt("%.3f, %.3f", center.lat, center.lng),
+            bounds = bounds,
+            estimatedBytes = estimate.estimatedBytes,
+        )
+        settings.offlineRegions = OfflineRegionStore.upsert(settings.offlineRegions, region)
+        startOfflineDownload(region.id)
+        mapTick++
+    }
+
+    fun startOfflineDownload(id: String) {
+        val region = OfflineRegionStore.byId(settings.offlineRegions, id) ?: return
+        val czech = AppSettings.appLanguage == AppLanguage.CS
+        val rejection = OfflineProviderPolicy.rejectionReason(OfflineProvider.OPENSTREETMAP, region.bounds, czech)
+        if (rejection != null) {
+            settings.offlineRegions = OfflineRegionStore.upsert(
+                settings.offlineRegions, OfflineRegionStore.failed(region, rejection),
+            )
+            mapTick++
+            return
+        }
+        offlineDownloadJob?.cancel()
+        settings.offlineRegions = OfflineRegionStore.upsert(
+            settings.offlineRegions,
+            region.copy(status = OfflineRegionStatus.DOWNLOADING, progress = 0f, errorMessage = null),
+        )
+        mapTick++
+        offlineDownloadJob = scope.launch {
+            try {
+                val cells = offlineRegionCells(region.bounds)
+                val wayIds = mutableSetOf<Long>()
+                val cameraIds = mutableSetOf<Long>()
+                val signalIds = mutableSetOf<Long>()
+                cells.forEachIndexed { index, cell ->
+                    ensureActive()
+                    val roadside = Overpass.roadside(
+                        cell.south, cell.west, cell.north, cell.east,
+                        speed = true, plate = true, signals = true,
+                    )
+                    val box = fmt("(%.5f,%.5f,%.5f,%.5f)", cell.south, cell.west, cell.north, cell.east)
+                    val query = "[out:json][timeout:40];way[\"highway\"][\"maxspeed\"]$box;out body geom 12000;"
+                    val data = Overpass.firstAnswer(query) { Overpass.parseWays(it) != null }
+                    val cellWays = data?.let { Overpass.parseWays(it) }.orEmpty()
+                    if (roadside != null || cellWays.isNotEmpty()) {
+                        RoadCache.shared.add(
+                            cellWays, roadside?.cameras.orEmpty(), roadside?.signals.orEmpty(),
+                        )
+                    }
+                    cellWays.forEach { wayIds.add(it.id) }
+                    roadside?.cameras?.forEach { cameraIds.add(it.id) }
+                    roadside?.signals?.forEach { signalIds.add(it.id) }
+                    val current = OfflineRegionStore.byId(settings.offlineRegions, id) ?: return@launch
+                    settings.offlineRegions = OfflineRegionStore.upsert(
+                        settings.offlineRegions,
+                        current.copy(
+                            progress = (index + 1).toFloat() / cells.size.coerceAtLeast(1),
+                            roadWayCount = wayIds.size,
+                            cameraCount = cameraIds.size,
+                            signalCount = signalIds.size,
+                        ),
+                    )
+                    mapTick++
+                }
+                val done = OfflineRegionStore.byId(settings.offlineRegions, id) ?: return@launch
+                settings.offlineRegions = OfflineRegionStore.upsert(
+                    settings.offlineRegions,
+                    done.copy(
+                        status = OfflineRegionStatus.READY,
+                        progress = 1f,
+                        actualBytes = OfflineRegionEstimator.actualBytes(
+                            wayIds.size, signalIds.size, cameraIds.size,
+                        ),
+                        downloadedAtMillis = nowMillis(),
+                        roadWayCount = wayIds.size,
+                        cameraCount = cameraIds.size,
+                        signalCount = signalIds.size,
+                        errorMessage = null,
+                    ),
+                )
+                RoadCache.shared.flush()
+            } catch (e: CancellationException) {
+                val current = OfflineRegionStore.byId(settings.offlineRegions, id)
+                if (current != null) {
+                    settings.offlineRegions = OfflineRegionStore.upsert(
+                        settings.offlineRegions, OfflineRegionStore.cancelled(current),
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                val current = OfflineRegionStore.byId(settings.offlineRegions, id)
+                if (current != null) {
+                    val message = if (AppSettings.appLanguage == AppLanguage.CS) {
+                        "Stahování se nezdařilo. Zkuste to znovu, až budete online."
+                    } else {
+                        "Download failed. Try again when you're online."
+                    }
+                    settings.offlineRegions = OfflineRegionStore.upsert(
+                        settings.offlineRegions, OfflineRegionStore.failed(current, message),
+                    )
+                }
+            } finally {
+                offlineDownloadJob = null
+                mapTick++
+            }
+        }
+    }
+
+    fun cancelOfflineDownload(id: String) {
+        val region = OfflineRegionStore.byId(settings.offlineRegions, id) ?: return
+        if (offlineDownloadJob?.isActive == true) {
+            offlineDownloadJob?.cancel()
+        } else {
+            settings.offlineRegions = OfflineRegionStore.upsert(
+                settings.offlineRegions, OfflineRegionStore.cancelled(region),
+            )
+            mapTick++
+        }
+    }
+
+    fun refreshOfflineRegion(id: String) = startOfflineDownload(id)
+
+    fun deleteOfflineRegion(id: String) {
+        if (offlineDownloadJob?.isActive == true &&
+            OfflineRegionStore.byId(settings.offlineRegions, id)?.status == OfflineRegionStatus.DOWNLOADING
+        ) {
+            offlineDownloadJob?.cancel()
+        }
+        settings.offlineRegions = OfflineRegionStore.remove(settings.offlineRegions, id)
+        mapTick++
+    }
+
+    private fun offlineRegionCells(bounds: SignalBounds): List<SignalBounds> {
+        val step = 0.1
+        var east = bounds.east
+        if (east < bounds.west) east += 360.0
+        val out = mutableListOf<SignalBounds>()
+        var south = bounds.south
+        while (south < bounds.north && out.size < 300) {
+            var west = bounds.west
+            while (west < east && out.size < 300) {
+                out += SignalBounds(
+                    north = minOf(south + step, bounds.north),
+                    east = normalizeLng(minOf(west + step, east)),
+                    south = south,
+                    west = normalizeLng(west),
+                )
+                west += step
+            }
+            south += step
+        }
+        return out.ifEmpty { listOf(bounds) }
+    }
+
+    private fun normalizeLng(lng: Double): Double {
+        var value = lng % 360.0
+        if (value > 180.0) value -= 360.0
+        if (value < -180.0) value += 360.0
+        return value
+    }
+
     fun endNavigation() {
         // D6 overlays opened over guidance must never outlive the guidance itself.
         showNavSettings = false
@@ -3706,7 +3886,26 @@ class AppModel {
         )
     }
 
+    private var lastKnownOnline = Connectivity.online
+
+    /**
+     * G5: Connectivity.online transition observer (also checked on every fix). On
+     * false→true the Navigator emits its single safe reconnect action.
+     */
+    fun onConnectivityObserved() {
+        val online = Connectivity.online
+        if (online != lastKnownOnline) {
+            lastKnownOnline = online
+            nav?.onConnectivityChanged(online)
+        }
+        // Even without an observed edge, fixes sync the tracker to the live flag.
+        nav?.let { n ->
+            if (n.offlineGuidance.online != online) n.onConnectivityChanged(online)
+        }
+    }
+
     private fun locationChanged(f: Fix) {
+        onConnectivityObserved()
         // An explicit "centre on me" may legitimately accept a fresh approximate fix even when the
         // route planner must not use it. Consume that intent before the route-fix gate.
         val recentered = tryApplyPendingRecenter()

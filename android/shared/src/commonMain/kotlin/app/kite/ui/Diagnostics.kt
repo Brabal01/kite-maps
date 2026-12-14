@@ -105,6 +105,7 @@ fun DiagnosticsSettings(model: AppModel) {
     if (AppSettings.wazeOn) WazeConnectionGroup()
     MapDiagnosticsGroup(model)
     CompanionGroup(model)
+    OfflineStorageSettings(model)
 }
 
 /**
