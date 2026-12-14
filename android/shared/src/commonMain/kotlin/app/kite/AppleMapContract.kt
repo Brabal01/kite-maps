@@ -428,7 +428,52 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     if (pickedTrip != null) {
         addTransitTrip(pickedTrip, "transit", context = false)
     } else if (lineTrip != null) {
-        addTransitTrip(lineTrip, "line", context = true)
+        // F2 exact departure: quiet before-path + emphasized onward path with direction
+        // chevrons (pins below); planner trips keep the ordinary whole-leg paint.
+        val lineState = model.transitLine
+        val split = lineState?.exactSplit?.takeIf { it.geometryAvailable }
+        if (lineState?.boarding != null && split != null) {
+            val boardingRide = lineTrip.rides.firstOrNull { it.tripId == lineState.boarding.tripId }
+                ?: lineTrip.rides.firstOrNull()
+            lineTrip.legs.forEachIndexed { idx, leg ->
+                val approximate = TransitGeometry.isApproximate(leg)
+                if (boardingRide != null && leg === boardingRide) {
+                    val baseWidth = TransitStyle.width(true, leg.isWalk, approximate)
+                    val color = TransitStyle.mapColor(leg, dark)
+                    if (!lineState.fromThisStop && split.beforePath.size >= 2) {
+                        polylines += MapPolylineItem(
+                            id = "line-exact-before-$idx", coords = split.beforePath, colorHex = color,
+                            width = baseWidth * 0.6, dashed = approximate, isAlternative = false,
+                            routeIndex = -1, revision = Geo.revision(split.beforePath),
+                            alpha = TransitStyle.alpha(leg.isWalk, approximate) * 0.5,
+                        )
+                    }
+                    if (split.onwardPath.size >= 2) {
+                        polylines += MapPolylineItem(
+                            id = "line-exact-onward-$idx", coords = split.onwardPath, colorHex = color,
+                            width = baseWidth * 1.35, dashed = approximate, isAlternative = false,
+                            routeIndex = -1, revision = Geo.revision(split.onwardPath),
+                            alpha = TransitStyle.alpha(leg.isWalk, approximate),
+                            casing = true,
+                        )
+                    }
+                } else {
+                    val path = TransitGeometry.mapPath(leg) ?: return@forEachIndexed
+                    polylines += MapPolylineItem(
+                        id = "line-$idx", coords = path,
+                        colorHex = if (leg.isWalk) TransitStyle.mapColor(null, TransitLeg.Vehicle.WALK, dark)
+                        else TransitStyle.mapColor(leg, dark),
+                        width = TransitStyle.width(true, leg.isWalk, approximate),
+                        dashed = TransitStyle.dashed(leg.isWalk, approximate),
+                        dotted = leg.isWalk, isAlternative = false, routeIndex = -1,
+                        revision = Geo.revision(path),
+                        alpha = TransitStyle.alpha(leg.isWalk, approximate),
+                    )
+                }
+            }
+        } else {
+            addTransitTrip(lineTrip, "line", context = true)
+        }
     } else {
         val mainRoute = nav?.route ?: dir?.route
         data class PreviewAlternative(val index: Int, val route: Route, val color: Long, val explicit: Boolean)
@@ -688,25 +733,56 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     if (lineTrip != null) {
         val selectedStop = model.transitLine?.selectedStopId
         val glyph = TransitLayers.stopGlyphForLegs(lineTrip.rides)
-        TransitLayers.tripStops(lineTrip)
-            .forEach { stop ->
-                val lat = stop.lat ?: return@forEach
-                val lng = stop.lng ?: return@forEach
-                val selected = selectedStop != null && stop.id == selectedStop
-                pins += MapPinItem(
-                    id = "transit-stop:${TransitLayers.tripStopKey(stop)}",
-                    lat = lat,
-                    lng = lng,
-                    title = stop.name,
-                    subtitle = listOfNotNull(
-                        stop.platform?.let { "Platform $it" },
-                        stop.at?.let { Fmt.time(it) },
-                    ).joinToString(" · "),
-                    kind = glyph.key,
-                    colorHex = if (selected) 0x0055FFL else glyph.color,
-                    selected = selected,
-                )
+        val split = model.transitLine?.exactSplit
+        val stops = TransitLayers.tripStops(lineTrip)
+        stops.forEachIndexed { stopIndex, stop ->
+            val lat = stop.lat ?: return@forEachIndexed
+            val lng = stop.lng ?: return@forEachIndexed
+            val boarding = split != null && stopIndex == split.boardIndex
+            val selected = boarding || (selectedStop != null && stop.id == selectedStop)
+            pins += MapPinItem(
+                id = "transit-stop:${TransitLayers.tripStopKey(stop)}",
+                lat = lat,
+                lng = lng,
+                title = stop.name,
+                subtitle = listOfNotNull(
+                    stop.platform?.let { "Platform $it" },
+                    stop.at?.let { Fmt.time(it) },
+                ).joinToString(" · "),
+                kind = glyph.key,
+                colorHex = if (selected) 0x0055FFL else glyph.color,
+                selected = selected,
+            )
+        }
+        // F2: small direction chevrons along the onward path (boarding -> terminus).
+        if (split != null && split.geometryAvailable && split.onwardPath.size >= 2 && cameraZoom >= 11.0) {
+            val path = split.onwardPath
+            val cum = Geo.cumulative(path)
+            val total = cum.lastOrNull() ?: 0.0
+            if (total > 0.0) {
+                val ride = lineTrip.rides.firstOrNull { it.tripId == model.transitLine?.boarding?.tripId }
+                    ?: lineTrip.rides.firstOrNull()
+                val color = ride?.let { TransitStyle.mapColor(it, dark) } ?: glyph.color
+                val count = 5
+                for (i in 1..count) {
+                    val along = total * i / (count + 1)
+                    val at = Geo.point(path, along, cum)
+                    val before = Geo.point(path, (along - 25.0).coerceAtLeast(0.0), cum)
+                    val after = Geo.point(path, (along + 25.0).coerceAtMost(total), cum)
+                    val bearing = Geo.bearing(before, after).toInt()
+                    pins += MapPinItem(
+                        id = "transit-direction:${model.transitLine?.tripId ?: "trip"}:$i:$bearing",
+                        lat = at.lat,
+                        lng = at.lng,
+                        title = "",
+                        subtitle = bearing.toString(),
+                        kind = "transit-direction",
+                        colorHex = color,
+                        selected = false,
+                    )
+                }
             }
+        }
     }
 
     // 1b2. Active ride: current and next stop stay visible while the full-line sheet is closed.

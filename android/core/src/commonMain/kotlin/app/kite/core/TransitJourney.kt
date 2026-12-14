@@ -15,6 +15,12 @@ data class TransitBoarding(
     /** Which provider supplied [tripId], and its service date when it needs one. */
     val provider: TransitProvider = TransitProvider.TRANSITOUS,
     val serviceDate: String? = null,
+    /** Boarding platform when the provider sent one; part of the exact occurrence identity. */
+    val platform: String? = null,
+    /** Provider stop sequence of the boarding call when known (loop visits differ by it). */
+    val stopSequence: Int? = null,
+    /** Monotonic exact-trip request id; late replies for older ids are always rejected. */
+    val requestId: Long = 0L,
 )
 
 enum class TransitPhaseKind { WALK, WAIT, RIDE, ALIGHT }

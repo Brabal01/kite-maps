@@ -401,6 +401,17 @@ class AppModel {
     /** The full-service detail opened from a transit leg, line chip or departure. */
     var transitLine by mutableStateOf<TransitLineState?>(null)
     private var transitLineJob: Job? = null
+    /** F2: monotonic exact-trip request; only the newest request may apply its reply. */
+    private var transitLineRequest = 0L
+    /** F2: true once the user pans/pinches during trip inspection; auto-refits stop pulling. */
+    var transitLineManualCamera by mutableStateOf(false); private set
+    /** F2: measured compact TransitLineSheet height (dp) reserved by exact-trip framing. */
+    var transitLineSheetHeightDp by mutableStateOf(160f); private set
+
+    fun setTransitLineSheetHeight(heightDp: Float) {
+        val clean = heightDp.coerceIn(0f, 600f)
+        if (abs(clean - transitLineSheetHeightDp) > 1f) transitLineSheetHeightDp = clean
+    }
     /** The active itinerary, kept across renderer switches and returning from the background. */
     var transitJourney by mutableStateOf<TransitJourneyState?>(null); private set
     /** Live/GPS/timetable position for the current ride phase; null outside a ride. */
@@ -2012,23 +2023,30 @@ class AppModel {
         val id = tripId?.trim().orEmpty()
         if (id.isEmpty() || nav != null || transitJourney != null) return
         val safeFallback = fallback?.takeIf { t -> t.serviceKey == id || t.rides.any { it.tripId == id } }
-        val exactBoarding = boarding ?: boardingOf(safeFallback, id)
+        val requestId = TransitExactTripRequests.next(transitLineRequest)
+        transitLineRequest = requestId
+        val exactBoarding = (boarding ?: boardingOf(safeFallback, id))?.copy(requestId = requestId)
         val provider = exactBoarding?.provider ?: safeFallback?.provider ?: TransitProvider.TRANSITOUS
         val serviceDate = exactBoarding?.serviceDate ?: safeFallback?.serviceDate
         transitLineJob?.cancel()
+        transitLineManualCamera = false
         transitLine = TransitLineState(
             id, safeFallback, mine = safeFallback, boarding = exactBoarding, loading = true,
             previousCamera = map?.cameraPosition, provider = provider, serviceDate = serviceDate,
+            requestId = requestId,
         )
         // The inspected run owns the transit map until it closes: cancel other line/stop fetches
-        // so a late layer answer cannot repopulate under the trip.
+        // so a late layer answer cannot repopulate under the trip. This works with the Lines
+        // layer off: enterTransitTrip only suppresses background fetches, never this run.
         kiteMap?.enterTransitTrip()
         transitLineJob = scope.launch {
             val full = if (provider == TransitProvider.OBEHY && serviceDate.isNullOrEmpty()) null else runCatching {
                 if (provider == TransitProvider.OBEHY) Obehy.trip(id, serviceDate!!)
                 else Transitous.trip(id)
             }.getOrNull()
-            if (transitLine?.tripId != id) return@launch
+            // F2: guard by the monotonic request id (not the bare trip id), so rapid taps,
+            // dismissal, or a reused trip id can never apply a stale late reply.
+            if (!TransitExactTripRequests.accepts(requestId, transitLine?.requestId ?: 0L)) return@launch
             transitLine = transitLine?.copy(
                 trip = full ?: safeFallback,
                 loading = false,
@@ -2040,11 +2058,7 @@ class AppModel {
                     else -> Connectivity.explain("Full line unavailable.")
                 },
             )
-            val path = (transitLine?.shownTrip)?.path.orEmpty()
-            if (path.size >= 2) {
-                plannerFitAllowed = true
-                frame(path, bottomFraction = 0.62f, top = 180)
-            }
+            fitTransitLineTrip()
         }
     }
 
@@ -2062,20 +2076,26 @@ class AppModel {
             serviceAt = trip?.depart,
             provider = ride.provider,
             serviceDate = ride.serviceDate ?: trip?.serviceDate,
+            platform = ride.fromPlatform,
+            stopSequence = ride.stopTimes.firstOrNull { it.id == ride.fromStopId || it.name == ride.fromName }?.sequence,
         )
     }
 
     fun selectTransitStop(stop: TransitStop) {
         val state = transitLine ?: return
-        // Opened from a departure board: stops before boarding are context, not a valid alight choice.
-        if (state.mine == null && state.boarding != null && state.fullService) {
+        // Opened from a departure board: stops before the verified boarding occurrence are
+        // context, never a valid alighting choice (loop visits resolve by sequence/time).
+        if (state.mine == null && state.boarding != null) {
             val all = state.shownTrip?.rides?.flatMap { it.stopTimes }.orEmpty()
-            val boardIndex = all.indexOfFirst {
-                (state.boarding.stopId != null && it.id == state.boarding.stopId) ||
-                    it.name == state.boarding.stopName
+            val stopIndex = all.indexOfFirst {
+                it.sequence == stop.sequence && (stop.id == null || it.id == stop.id || it.name == stop.name)
+            }.takeIf { it >= 0 } ?: all.indexOf(stop)
+            val split = state.exactSplit
+            if (split != null && stopIndex >= 0 && !split.isSelectableAlighting(stopIndex)) return
+            if (split == null && state.fullService) {
+                val boardIndex = TransitExactTripPolicy.resolveBoardIndex(all, state.boarding)
+                if (boardIndex != null && stopIndex in 0 until boardIndex) return
             }
-            val stopIndex = all.indexOfFirst { (stop.id != null && it.id == stop.id) || it.sequence == stop.sequence && it.name == stop.name }
-            if (boardIndex >= 0 && stopIndex in 0 until boardIndex) return
         }
         transitLine = state.copy(selectedStopId = stop.id)
         val lat = stop.lat ?: return
@@ -2089,17 +2109,91 @@ class AppModel {
         val state = transitLine ?: return
         if (state.mine == null || state.trip == null) return
         transitLine = state.copy(showFull = full, selectedStopId = null)
-        val path = transitLine?.shownTrip?.path.orEmpty()
-        if (path.size >= 2) frame(path, bottomFraction = 0.62f, top = 180)
+        fitTransitLineTrip()
         mapTick++
+    }
+
+    /** F2 exact-departure toggle (separate from the planner Whole service/My section toggle). */
+    fun setTransitLineFromThisStop(fromThisStop: Boolean) {
+        val state = transitLine ?: return
+        if (state.boarding == null || state.mine != null) return
+        transitLine = state.copy(fromThisStop = fromThisStop, selectedStopId = null)
+        fitTransitLineTrip()
+        mapTick++
+    }
+
+    /**
+     * F2 closest complete view of the selected run: fit coordinates come strictly from the
+     * run's geometry plus boarding/terminal markers (never GPS or the network), inside the
+     * measured unobscured rectangle (top controls + measured sheet height + label margin).
+     * Keeps the current camera when the run already fits closely; never pulls back after a
+     * manual pan/pinch unless [force] (the explicit Fit trip button).
+     */
+    fun fitTransitLineTrip(force: Boolean = false) {
+        val state = transitLine ?: return
+        if (nav != null || transitJourney != null) return
+        if (transitLineManualCamera && !force) return
+        val trip = state.shownTrip ?: return
+        val top = (directionsTopInsetDp.toInt() + 24)
+            .coerceIn(120, (mapHeightDp * 0.45f).toInt().coerceAtLeast(120))
+        val bottom = (transitLineSheetHeightDp + 36f).toInt()
+            .coerceIn(140, (mapHeightDp * 0.62f).toInt().coerceAtLeast(140))
+        val side = 36
+        val split = state.exactSplit
+        val points = if (split != null) {
+            ExactTripFramePolicy.fitPoints(split, fromBoardingOnly = state.fromThisStop && state.mine == null)
+        } else {
+            trip.path
+        }
+        if (points.isEmpty()) return
+        val runBounds = ExactTripFramePolicy.bounds(points) ?: return
+        // Already framed closely inside the unobscured rect? Keep the camera exactly as is.
+        val visible = map?.visibleBounds
+        if (visible != null && !runBounds.crossesDateLine) {
+            val latSpan = (visible.latitudeNorth - visible.latitudeSouth).coerceAtLeast(0.0)
+            val lngSpan = (visible.longitudeEast - visible.longitudeWest).coerceAtLeast(0.0)
+            if (latSpan > 0.0 && lngSpan > 0.0) {
+                val topFrac = top.toDouble() / mapHeightDp.toDouble().coerceAtLeast(1.0)
+                val bottomFrac = bottom.toDouble() / mapHeightDp.toDouble().coerceAtLeast(1.0)
+                val sideFrac = side.toDouble() / mapWidthDp.toDouble().coerceAtLeast(1.0)
+                val unobscuredSouth = visible.latitudeSouth + latSpan * bottomFrac
+                val unobscuredNorth = visible.latitudeNorth - latSpan * topFrac
+                val unobscuredWest = visible.longitudeWest + lngSpan * sideFrac
+                val unobscuredEast = visible.longitudeEast - lngSpan * sideFrac
+                if (ExactTripFramePolicy.alreadyFitsClosely(
+                        runBounds, unobscuredSouth, unobscuredWest, unobscuredNorth, unobscuredEast,
+                    )
+                ) {
+                    return
+                }
+            }
+        }
+        plannerFitAllowed = true
+        if (runBounds.crossesDateLine) {
+            // Antimeridian-safe: centre on the wrapped bounds and zoom to their span —
+            // never a world-spanning fit to the city.
+            val m = map ?: return
+            val center = runBounds.centerLatLng()
+            val spanDeg = maxOf(runBounds.latSpan, runBounds.lngSpan).coerceAtLeast(0.01)
+            val zoom = (kotlin.math.log2(360.0 / spanDeg) + 1.0).coerceIn(2.0, 16.0)
+            MapCam.animate(
+                m,
+                CameraPosition.Builder(m.cameraPosition).target(center).zoom(zoom).tilt(0.0).bearing(0.0).build(),
+                ms = 600,
+            )
+            return
+        }
+        frame(points, top = top, bottom = bottom, left = side, right = side)
     }
 
     fun closeTransitLine(restoreCamera: Boolean = true) {
         val hadLine = transitLine != null
         val back = transitLine?.previousCamera
+        transitLineRequest++
         transitLineJob?.cancel()
         transitLineJob = null
         transitLine = null
+        transitLineManualCamera = false
         if (restoreCamera) back?.let { map?.let { m -> MapCam.animate(m, CameraPosition.Builder(back).build(), ms = 400) } }
         // The saved Lines/Stops switches were never changed; reload what they asked for.
         if (hadLine) kiteMap?.restoreTransitLayersAfterTrip()
@@ -3240,6 +3334,12 @@ class AppModel {
 
     /** A manual pan/pinch/rotate while planning owns the map until the next explicit planning action. */
     fun onPlanningGesture() {
+        // F2: any manual camera move during exact-trip inspection locks out auto-refits
+        // (late replies, refreshes and vehicle updates must not pull the camera back).
+        if (transitLine != null && !transitLineManualCamera) {
+            transitLineManualCamera = true
+            fitGeneration++
+        }
         // The user's new view supersedes an old "waiting for location" tap. This happens before any
         // list/sheet state change, so a late fix cannot pull the map back.
         planningGestureAt = elapsedRealtime()
@@ -3975,9 +4075,23 @@ data class TransitLineState(
     val previousCamera: CameraPosition? = null,
     val provider: TransitProvider = TransitProvider.TRANSITOUS,
     val serviceDate: String? = null,
+    /** F2 monotonic request id guarding async completion. */
+    val requestId: Long = 0L,
+    /** F2 exact-departure view: true trims pre-boarding stops/path (separate from [showFull]). */
+    val fromThisStop: Boolean = false,
 ) {
     val shownTrip: TransitTrip? get() = if (showFull) trip ?: mine else mine ?: trip
     val fullService: Boolean get() = trip?.fullService == true
+    /** Exact run split at the verified boarding occurrence (board-opened trips only). */
+    val exactSplit: ExactTripSplit?
+        get() {
+            val b = boarding ?: return null
+            val trip = shownTrip ?: return null
+            val ride = trip.rides.firstOrNull { it.tripId == b.tripId } ?: trip.rides.firstOrNull() ?: return null
+            return TransitExactTripPolicy.split(ride, b)
+        }
+    /** True when geometry is missing and only verified stops can be shown honestly. */
+    val limitedGeometry: Boolean get() = exactSplit?.geometryAvailable == false
 }
 
 /** Street View asked for from a place: where, and what to call it. */

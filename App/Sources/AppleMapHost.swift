@@ -1612,6 +1612,21 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             return v
         }
 
+        if ann.kind == "transit-direction" {
+            // F2: small chevron along the onward path; subtitle carries the bearing (degrees).
+            let id = "aurora.transit-direction"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            v.annotation = ann
+            v.canShowCallout = false
+            v.image = makeDirectionChevronImage(colorHex: ann.colorHex)
+            let bearing = Double(ann.subtitle ?? "0") ?? 0
+            v.layer.zRotation = CGFloat(bearing * Double.pi / 180.0)
+            v.centerOffset = .zero
+            v.displayPriority = .defaultHigh
+            v.zPriority = .defaultUnselected
+            return v
+        }
+
         if ann.kind == "transit-stop-dot" {
             let id = "aurora.transit-stop-dot"
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
@@ -2083,6 +2098,26 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                         .draw(in: CGRect(x: 8, y: 8, width: 12, height: 12))
                 }
             }
+        }
+    }
+
+    /** F2 direction chevron drawn pointing up; the annotation view rotates it to its bearing. */
+    private func makeDirectionChevronImage(colorHex: Int64) -> UIImage {
+        let size = CGSize(width: 22, height: 22)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: 5, y: 15))
+            path.addLine(to: CGPoint(x: 11, y: 7))
+            path.addLine(to: CGPoint(x: 17, y: 15))
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            UIColor.white.setStroke()
+            path.lineWidth = 5
+            path.stroke()
+            uiColor(colorHex).setStroke()
+            path.lineWidth = 3
+            path.stroke()
+            _ = ctx
         }
     }
 

@@ -1944,13 +1944,22 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
     val ride = trip?.rides?.firstOrNull()
     val boardingRide = trip?.rides?.firstOrNull { it.tripId == state.boarding?.tripId } ?: ride
     val allStops = trip?.rides?.flatMap { it.stopTimes }.orEmpty()
-    val boardIndex = if (state.boarding == null) -1 else allStops.indexOfFirst {
+    // F2: the verified boarding occurrence (sequence/time/platform aware) — a loop's
+    // second visit to the same stop resolves to the exact call the rider tapped.
+    val exactSplit = state.exactSplit
+    val boardIndex = exactSplit?.boardIndex ?: if (state.boarding == null) -1 else allStops.indexOfFirst {
         (state.boarding.stopId != null && it.id == state.boarding.stopId) || it.name == state.boarding.stopName
     }
     // A full service is shown from its first to its last call, even when opened from a board.
-    // Only a provider that really returned the selected section is trimmed to that section.
-    val stops = if (state.boarding != null && state.mine == null && !state.fullService && boardIndex >= 0)
-        allStops.drop(boardIndex + 1) else allStops
+    // Only a provider that really returned the selected section is trimmed to that section;
+    // "From this stop" (F2) trims at (and includes) the boarding occurrence instead.
+    val stops = when {
+        state.boarding != null && state.mine == null && state.fromThisStop && boardIndex >= 0 ->
+            allStops.drop(boardIndex)
+        state.boarding != null && state.mine == null && !state.fullService && boardIndex >= 0 ->
+            allStops.drop(boardIndex + 1)
+        else -> allStops
+    }
     val lineExact = state.boarding != null && state.mine == null
     val lineMineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }
         ?: state.mine?.rides?.firstOrNull()
@@ -2031,6 +2040,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                 .padding(bottom = 10.dp)
                 .height(panelHeight)
                 .navigationBarsPadding()
+                .onSizeChanged { model.setTransitLineSheetHeight(with(density) { it.height.toDp().value }) }
                 .shadow(if (dark) 16.dp else 12.dp, RoundedCornerShape(28.dp))
                 .auroraPanel(RoundedCornerShape(28.dp)),
         ) {
@@ -2070,6 +2080,13 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                                 ?: state.tripId,
                             fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (model.transitLineManualCamera) {
+                        Box(Modifier.size(44.dp).clip(CircleShape).tap { model.fitTransitLineTrip(force = true) }
+                            .semantics { contentDescription = NavText.fitTrip },
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.ZoomIn, NavText.fitTrip, tint = Aurora.accent(dark), modifier = Modifier.size(22.dp))
+                        }
                     }
                     if (lineIdentity != null) {
                         Box(Modifier.size(44.dp).clip(CircleShape).tap { model.toggleFavoriteLine(lineIdentity) }
@@ -2165,6 +2182,22 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                                         .padding(horizontal = 12.dp, vertical = 13.dp))
                             }
                         }
+                    }
+                    if (exactDeparture && boardIndex > 0 && !state.loading) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(false to NavText.fullTrip, true to NavText.fromThisStop).forEach { (fromOnly, label) ->
+                                val active = state.fromThisStop == fromOnly
+                                Text(label, fontSize = KType.caption, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) Color.White else primaryText,
+                                    modifier = Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                                        .background(if (active) Aurora.accent(dark) else Vela.chip(dark))
+                                        .tap { model.setTransitLineFromThisStop(fromOnly) }
+                                        .padding(horizontal = 12.dp, vertical = 13.dp))
+                            }
+                        }
+                    }
+                    if (state.limitedGeometry) {
+                        Text(NavText.limitedGeometry, fontSize = KType.caption, color = secondaryText)
                     }
                     ride?.delayMinutes?.takeIf { it != 0 }?.let { late ->
                         Text(

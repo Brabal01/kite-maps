@@ -521,6 +521,26 @@ class KiteMap(private val model: AppModel) {
         val ride = line("vela-transit-ride", "vela-transit", c(0x1F6FEB), 7f).withProperties(lineColor(toColor(get("color"))))
         ride.setFilter(eq(get("walk"), literal(0)))
         listOf(walk, approx, rideEdge, ride).forEach { insert(it) }
+        // F2 exact departure: quiet pre-boarding context + emphasized onward path + chevrons.
+        src("vela-transit-exact")
+        val exactBeforeEdge = line("vela-transit-exact-before-edge", "vela-transit-exact", c(0x1A1A1A, 0.35f), 6.5f)
+            .withProperties(lineWidth(routeWidth(6.5f)), lineOpacity(0.5f))
+        exactBeforeEdge.setFilter(eq(get("part"), literal("before")))
+        val exactBefore = line("vela-transit-exact-before", "vela-transit-exact", c(0x64748B), 3.5f)
+            .withProperties(lineWidth(routeWidth(3.5f)), lineOpacity(0.45f), lineColor(toColor(get("color"))))
+        exactBefore.setFilter(eq(get("part"), literal("before")))
+        val exactOnwardEdge = line("vela-transit-exact-onward-edge", "vela-transit-exact", c(0x1A1A1A, 0.55f), 11f)
+            .withProperties(lineWidth(routeWidth(11f)))
+        exactOnwardEdge.setFilter(eq(get("part"), literal("onward")))
+        val exactOnward = line("vela-transit-exact-onward", "vela-transit-exact", c(0x1F6FEB), 8f)
+            .withProperties(lineWidth(routeWidth(8f)), lineColor(toColor(get("color"))))
+        exactOnward.setFilter(eq(get("part"), literal("onward")))
+        val exactChevrons = SymbolLayer("vela-transit-exact-chevrons", "vela-transit-exact").withProperties(
+            symbolPlacement(Property.SYMBOL_PLACEMENT_LINE), symbolSpacing(90f), iconImage("route-chevron"),
+            iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true),
+            iconKeepUpright(false), iconOpacity(0.8f), visibility(Property.NONE)).apply { minZoom = 12f }
+        exactChevrons.setFilter(eq(get("part"), literal("onward")))
+        listOf(exactBeforeEdge, exactBefore, exactOnwardEdge, exactOnward, exactChevrons).forEach { insert(it) }
         // E1 contrast casing sits below every traffic core (inserted first) and above the
         // cyan base line, so live traffic always reads against a dark edge and never
         // under the base paint. Levels 1..4 come from the shared RouteTraffic palette.
@@ -2186,15 +2206,21 @@ class KiteMap(private val model: AppModel) {
         val tripGlyph = TransitLayers.stopGlyphForLegs(
             model.transitLine?.shownTrip?.rides.orEmpty(),
         )
-        TransitLayers.tripStops(model.transitLine?.shownTrip).forEach { s ->
-            val lat = s.lat ?: return@forEach
-            val lng = s.lng ?: return@forEach
+        val exactSplit = model.transitLine?.exactSplit
+        TransitLayers.tripStops(model.transitLine?.shownTrip).forEachIndexed { stopIndex, s ->
+            val lat = s.lat ?: return@forEachIndexed
+            val lng = s.lng ?: return@forEachIndexed
             val selected = s.id != null && s.id == model.transitLine?.selectedStopId
+            val boarding = exactSplit != null && stopIndex == exactSplit.boardIndex
             sel.add(point(LatLng(lat, lng), mapOf(
                 "id" to "transit-stop:${TransitLayers.tripStopKey(s)}",
-                "icon" to if (selected) "pin-selected" else tripGlyph.key,
-                "anchor" to "bottom",
-                "sel" to if (selected) 1 else 0,
+                "icon" to when {
+                    boarding -> "transit-boarding-ring"
+                    selected -> "pin-selected"
+                    else -> tripGlyph.key
+                },
+                "anchor" to if (boarding) "center" else "bottom",
+                "sel" to if (selected || boarding) 1 else 0,
                 "label" to s.name,
             )))
         }
@@ -2271,7 +2297,9 @@ class KiteMap(private val model: AppModel) {
         alts = alts.filter { RouteOwnership.canRenderOnMapLibre(it) }
         val backdrop = RouteAlternativeStyle.backdrop(dark, model.settings.satellite)
         val trafficKey = main?.let { RouteTraffic.paintKey(it, from, model.settings.traffic) } ?: "none"
+        val exactState = if (n == null) model.transitLine?.takeIf { it.boarding != null } else null
         val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + mainRevision + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
+            (exactState?.let { "${it.requestId}:${it.fromThisStop}:${it.boarding?.tripId}" } ?: "") +
             (n?.nextManeuver?.alongMeters ?: "") + trafficKey +
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
             (if (n?.alternativesOpen == true) n.alternativeCandidates.joinToString("|") { it.signature } else "") +
@@ -2357,7 +2385,28 @@ class KiteMap(private val model: AppModel) {
                     ))
                 }
             })
+        // F2: an exact departure paints its split paths (quiet before, emphasized onward with
+        // direction chevrons) instead of the whole leg; other legs keep the ordinary paint.
+        val exactSplit = exactState?.exactSplit?.takeIf { it.geometryAvailable }
+        val exactRide = exactSplit?.let { split ->
+            lineTrip?.rides?.firstOrNull { it.tripId == exactState.boarding?.tripId }
+                ?: lineTrip?.rides?.firstOrNull()
+        }
+        val exactFeatures = if (exactSplit != null && exactRide != null) {
+            val exactColor = hex(TransitStyle.mapColor(exactRide, dark))
+            buildList {
+                if (!exactState.fromThisStop && exactSplit.beforePath.size >= 2) {
+                    add(polyline(exactSplit.beforePath, mapOf("part" to "before", "color" to exactColor)))
+                }
+                if (exactSplit.onwardPath.size >= 2) {
+                    add(polyline(exactSplit.onwardPath, mapOf("part" to "onward", "color" to exactColor)))
+                }
+            }
+        } else emptyList()
+        setShape(style, "vela-transit-exact", exactFeatures)
+        visible(style, "vela-transit-exact-chevrons", exactSplit != null && exactSplit.onwardPath.size >= 2)
         setShape(style, "vela-transit", trip?.legs?.mapNotNull { leg ->
+            if (exactRide != null && leg === exactRide) return@mapNotNull null
             val path = TransitGeometry.mapPath(leg) ?: return@mapNotNull null
             polyline(path, mapOf(
                 "walk" to if (leg.isWalk) 1 else if (TransitGeometry.isApproximate(leg)) 2 else 0,

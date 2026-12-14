@@ -416,6 +416,17 @@ object NavText {
     val findReplacement: String get() = pick("Najít náhradní spoj", "Find replacement")
     val findingReplacement: String get() = pick("Hledám náhradní spoj…", "Finding a replacement…")
     val favoriteStops: String get() = pick("Oblíbené zastávky", "Favorite stops")
+    val exactTripUnavailable: String get() = pick(
+        "Tento spoj nemůžu otevřít — chybí přesné ID spoje.",
+        "This departure can't be opened — its exact trip ID is missing.",
+    )
+    val fullTrip: String get() = pick("Celý spoj", "Full trip")
+    val fromThisStop: String get() = pick("Od této zastávky", "From this stop")
+    val fitTrip: String get() = pick("Přiblížit spoj", "Fit trip")
+    val limitedGeometry: String get() = pick(
+        "Zobrazené jsou pouze ověřené zastávky — přesná trasa spoje není k dispozici.",
+        "Showing verified stops only — this run's exact shape isn't available.",
+    )
     val favoriteStopsEmpty: String get() = pick("Žádné oblíbené zastávky.", "No favorite stops yet.")
     val noUpcomingDepartures: String get() = pick("Žádné blízké odjezdy", "No upcoming departures")
     val replacementNotFound: String get() = pick(

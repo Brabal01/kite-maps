@@ -119,6 +119,7 @@ object MapIcons {
     fun register(style: Style, dark: Boolean) {
         for (k in kinds) style.addImage(k.name, dot(k.icon, k.color))
         style.addImage("pin-selected", selectedPin())
+        style.addImage("transit-boarding-ring", boardingRing())
         style.addImage("pin-origin", originDot())
         style.addImage("puck", puck(dark))
         style.addImage("me-dot", meDot())
@@ -303,6 +304,13 @@ object MapIcons {
         cv.drawPath(p, paint(c(0xFF1680)))
         cv.drawPath(p, paint(c(0xB8005B), Fill.STROKE, 1.5f))
         cv.drawOval(RectF(12f, 12f, 22f, 22f), paint(Color.WHITE))
+    }
+
+    /** F2 prominent boarding ring: white halo, accent ring, solid centre (anchor centre). */
+    private fun boardingRing() = image(36f, 36f) { cv ->
+        cv.drawOval(RectF(1f, 1f, 35f, 35f), paint(Color.WHITE))
+        cv.drawOval(RectF(3.5f, 3.5f, 32.5f, 32.5f), paint(c(0xE80070), Fill.STROKE, 5f))
+        cv.drawOval(RectF(12f, 12f, 24f, 24f), paint(c(0xE80070)))
     }
 
     private fun originDot() = image(22f, 22f) { cv ->
