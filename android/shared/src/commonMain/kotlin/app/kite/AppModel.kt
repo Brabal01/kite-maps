@@ -78,6 +78,12 @@ data class DirectionsState(
     /** Null for "leave now". */
     val transitTime: Long? = null,
     val arriveBy: Boolean = false,
+    /**
+     * C7 unified trip schedule for road modes and transit alike. [transitTime]/[arriveBy]
+     * above stay as its legacy mirror so the existing transit loader keeps working; every
+     * setter writes both together.
+     */
+    val schedule: TripSchedule = TripSchedule.leaveNow(),
     val trip: Int = 0,
     /** Somewhere else to start from instead of where you are (GitHub #55): to look at a trip, not drive it. */
     val origin: Place? = null,
@@ -96,6 +102,8 @@ data class DirectionsState(
     val current: List<Route> get() = if (transit) emptyList() else routes[mode] ?: emptyList()
     val route: Route? get() = current.getOrNull(selected) ?: current.firstOrNull()
     val pickedTrip: TransitTrip? get() = if (transit) trips?.let { it.getOrNull(trip) ?: it.firstOrNull() } else null
+    /** C6 dwell propagated into C7 schedule math, in seconds. */
+    val totalDwellSeconds: Double get() = dwells.values.sum().toDouble() * 60.0
 }
 
 /** A road tapped on the planned route, waiting for "Avoid" or "Cancel". */
@@ -192,6 +200,20 @@ class AppModel {
     var previewRouteGeneration by mutableStateOf(0L); private set
     /** A hand-moved preview stays put until the next explicit step swipe or "Recentre preview". */
     var previewManual by mutableStateOf(false); private set
+    /**
+     * C8 planner junction preview — separate from the navigation [previewIndex] above and
+     * never opened while [nav] runs, so planner inspection cannot corrupt active guidance.
+     * The session owns the restore snapshot (selection + detent + camera).
+     */
+    private val plannerPreviewSession = PlannerPreviewSession()
+    var plannerPreviewIndex by mutableStateOf<Int?>(null); private set
+    /** C8 walking/cycling elevation for the planner route; null = not fetched / unavailable. */
+    var routeElevation by mutableStateOf<ElevationSummary?>(null); private set
+    var routeElevationLoading by mutableStateOf(false); private set
+    /** Route id the current elevation (or its loading/unavailable answer) belongs to. */
+    var elevationRouteId by mutableStateOf<String?>(null); private set
+    private var elevationJob: Job? = null
+    private val elevationCache = ElevationCache()
     /** Multi-point distance measurement (browse map), independent of routing and GPS. */
     var measure by mutableStateOf<MapMeasure?>(null)
     /** Sequential measurement: the latest point, waiting for the next tap to extend the path. */
@@ -931,6 +953,7 @@ class AppModel {
     }
 
     fun closeDirections() {
+        discardPlannerJunctionPreview()
         flowUpdate?.cancel()
         if (nav == null) RouteSignalPrefetch.invalidate()
         closeTransitLine()
@@ -1081,11 +1104,43 @@ class AppModel {
         edit { it.copy(optimization = null) }
     }
 
-    /** 0 leave now, 1 depart at, 2 arrive by. */
+    /** 0 leave now, 1 depart at, 2 arrive by. Transit-only reload, as before C7. */
     fun setTransitTime(kind: Int, atMillis: Long) {
         cancelRouteFrameIntent()
-        edit { it.copy(transitTime = if (kind == 0) null else atMillis, arriveBy = kind == 2) }
+        val zone = directions?.schedule?.timeZoneId ?: TripSchedule.leaveNow().timeZoneId
+        val schedule = when (kind) {
+            1 -> TripSchedule.departAt(atMillis, zone)
+            2 -> TripSchedule.arriveBy(atMillis, zone)
+            else -> TripSchedule.leaveNow(zone)
+        }
+        edit {
+            it.copy(
+                schedule = schedule,
+                transitTime = schedule.toTransitTime(),
+                arriveBy = schedule.arriveBy,
+            )
+        }
         loadTransit()
+    }
+
+    /**
+     * C7: set the unified schedule for road modes and transit. A past picked instant rolls
+     * forward by local days (overnight/DST-correct, via [ScheduleSupport]) so "today 09:00"
+     * picked after 09:00 means tomorrow 09:00 local. Road modes replan through the normal
+     * request-token path (a stale answer can never land); transit keeps its own loader.
+     */
+    fun setTripSchedule(schedule: TripSchedule) {
+        cancelRouteFrameIntent()
+        discardPlannerJunctionPreview()
+        val resolved = ScheduleSupport.resolve(schedule, nowMillis())
+        edit {
+            it.copy(
+                schedule = resolved,
+                transitTime = resolved.toTransitTime(),
+                arriveBy = resolved.arriveBy,
+            )
+        }
+        if (directions?.transit == true) loadTransit() else reloadRoutes()
     }
 
     fun showTransit() {
@@ -1111,6 +1166,15 @@ class AppModel {
     }
 
     fun selectRoute(i: Int) {
+        // C8 route-change dismissal: a junction preview ends when the route changes. The
+        // snapshot is handed back (detent restored below); the explicit new selection then
+        // wins and frames normally — selection restore from the snapshot is the Close/Back
+        // contract in closePlannerJunctionPreview, never a veto over a deliberate tap.
+        if (plannerPreviewSession.active) {
+            val snapshot = plannerPreviewSession.onRouteChanged()
+            plannerPreviewIndex = null
+            snapshot?.let { runCatching { SheetDetent.valueOf(it.detentName) }.getOrNull()?.let { detent = it } }
+        }
         cancelRouteFrameIntent()
         edit { it.copy(selected = i) }
         directions?.route?.let { RouteSignalPrefetch.warm(scope, it) { mapTick++ } }
@@ -1396,11 +1460,16 @@ class AppModel {
     private fun planIntent(d: DirectionsState) = listOf(
         d.destination.id, d.mode.name, d.reversed, d.origin?.id ?: "-",
         d.stops.joinToString(",") { it.id }, d.transit,
+        // C7: a resumed location-wait must replan with the schedule the user picked.
+        d.schedule.kind.name, d.schedule.atMillis?.toString() ?: "-", d.schedule.timeZoneId,
     ).joinToString("|")
 
     private fun appleBasemap(): Boolean = appleMapsAvailable && settings.mapEngine == MapEngineKind.APPLE
 
     private fun loadAllModes() {
+        // C8: replanning ends any planner junction preview — its snapshot pointed at the
+        // old route list, and a stale preview pin must never survive a replan.
+        discardPlannerJunctionPreview()
         flowUpdate?.cancel()
         if (nav == null) RouteSignalPrefetch.invalidate()
         val d = directions ?: return
@@ -1480,6 +1549,7 @@ class AppModel {
                         preferApple = settings.routeProvider == RouterChoice.AUTO && m == TravelMode.DRIVE && appleAllowed,
                         allowApple = appleAllowed,
                         options = routeOptions,
+                        schedule = d.schedule,
                     )
                 }.getOrElse { Directions.Result(emptyList(), it.message) }
                 if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
@@ -1810,6 +1880,172 @@ class AppModel {
                 .zoom(maxOf(m.cameraPosition.zoom, 16.0)).tilt(0.0).bearing(0.0).build(), ms = 400)
         }
         mapTick++
+    }
+
+    /**
+     * C8: open the planner junction preview on [maneuverIndex] (an index into the selected
+     * route's maneuvers). The first entry snapshots the selected route index, sheet detent
+     * and exact camera; later taps while previewing only move the maneuver. Refused during
+     * active navigation and for transit, so guidance state/camera can never be corrupted.
+     */
+    fun openPlannerJunctionPreview(maneuverIndex: Int) {
+        if (nav != null) return
+        val d = directions ?: return
+        if (d.transit) return
+        val r = d.route ?: return
+        if (maneuverIndex !in r.maneuvers.indices) return
+        if (!plannerPreviewSession.active) {
+            val cam = map?.cameraPosition ?: lastCamera
+            val camera = cam?.let {
+                CameraSnapshot(it.target, it.zoom, it.bearing, it.tilt, it.padding.toList())
+            }
+            val entered = plannerPreviewSession.enter(
+                PlannerPreviewSnapshot(
+                    selectedRouteIndex = d.selected,
+                    detentName = detent.name,
+                    camera = camera,
+                ),
+                routeId = r.id,
+                maneuverIndex = maneuverIndex,
+            )
+            if (!entered) return
+            detent = SheetDetent.PEEK
+        } else {
+            if (plannerPreviewSession.routeId != r.id) return
+            plannerPreviewSession.moveTo(maneuverIndex)
+        }
+        plannerPreviewIndex = maneuverIndex
+        plannerFitAllowed = false
+        framePlannerJunctionPreview(r, maneuverIndex)
+        mapTick++
+    }
+
+    /** Prev/next through the overview rows (silent steps already folded, as on screen). */
+    fun plannerPreviewStep(delta: Int) {
+        val idx = plannerPreviewIndex ?: return
+        val r = directions?.route ?: return
+        val steps = RouteOverview.steps(r)
+        val pos = steps.indexOfFirst { it.originalIndex == idx }
+        if (pos < 0 || steps.isEmpty()) return
+        val next = (pos + delta).coerceIn(0, steps.lastIndex)
+        openPlannerJunctionPreview(steps[next].originalIndex)
+    }
+
+    /** 1-based position of the previewed maneuver among overview rows, for "3 / 12". */
+    fun plannerPreviewPosition(route: Route): Pair<Int, Int>? {
+        val idx = plannerPreviewIndex ?: return null
+        val steps = RouteOverview.steps(route)
+        val pos = steps.indexOfFirst { it.originalIndex == idx }
+        if (pos < 0) return null
+        return (pos + 1) to steps.size
+    }
+
+    /**
+     * C8 Close/Back restore contract: put back the exact selected route index, sheet
+     * detent and camera captured when preview opened, and clear the preview pin/state.
+     * The restored explicit view owns the camera afterwards (`plannerFitAllowed` stays
+     * off), so no late fit can pull the map away from it.
+     */
+    fun closePlannerJunctionPreview() {
+        val snapshot = plannerPreviewSession.dismiss()
+        plannerPreviewIndex = null
+        if (snapshot == null) return
+        val d = directions
+        if (d != null && !d.transit && snapshot.selectedRouteIndex != d.selected &&
+            snapshot.selectedRouteIndex in d.current.indices
+        ) {
+            edit { it.copy(selected = snapshot.selectedRouteIndex) }
+        }
+        runCatching { SheetDetent.valueOf(snapshot.detentName) }.getOrNull()?.let { detent = it }
+        snapshot.camera?.let { cam ->
+            map?.let { m ->
+                MapCam.animate(
+                    m,
+                    CameraPosition.Builder()
+                        .target(cam.target)
+                        .zoom(cam.zoom)
+                        .bearing(cam.bearing)
+                        .tilt(cam.tilt)
+                        .padding(
+                            cam.padding.getOrElse(0) { 0.0 }, cam.padding.getOrElse(1) { 0.0 },
+                            cam.padding.getOrElse(2) { 0.0 }, cam.padding.getOrElse(3) { 0.0 },
+                        )
+                        .build(),
+                    ms = if (reduceMotionEnabled()) 0 else 400,
+                )
+            }
+        }
+        plannerFitAllowed = false
+        mapTick++
+    }
+
+    /** End any planner preview without restoring (replan, route change, planner closing). */
+    fun discardPlannerJunctionPreview() {
+        if (!plannerPreviewSession.active && plannerPreviewIndex == null) return
+        plannerPreviewSession.clear()
+        plannerPreviewIndex = null
+    }
+
+    /** Same [PreviewCamera] framing as navigation preview, fitted to the planner insets. */
+    private fun framePlannerJunctionPreview(route: Route, maneuverIndex: Int) {
+        val m = map ?: return
+        val top = directionsTopInsetDp.toInt()
+            .coerceIn(96, (mapHeightDp * 0.45f).toInt().coerceAtLeast(96))
+        val bottom = (if (detent == SheetDetent.PEEK) directionsPeekInsetDp else directionsBottomInsetDp)
+            .toInt().coerceIn(150, (mapHeightDp * 0.62f).toInt().coerceAtLeast(150))
+        val freeHeight = (mapHeightDp - top - bottom).coerceAtLeast(160f)
+        val frame = RouteOverview.previewFrame(route, maneuverIndex, mapWidthDp, freeHeight) ?: return
+        fitGeneration++
+        cameraIntents.request(CameraOwner.PREVIEW)
+        MapCam.animate(
+            m,
+            CameraPosition.Builder()
+                .target(frame.target)
+                .zoom(frame.zoom)
+                .bearing(frame.bearing)
+                .tilt(0.0)
+                .build(),
+            padding = intArrayOf(0, top, 0, bottom),
+            ms = if (reduceMotionEnabled()) 0 else 450,
+        )
+    }
+
+    /**
+     * C8 elevation for a walk/bike planner route: cached by route id + geometry revision,
+     * fetched once with a hard timeout, and honestly unavailable (null) on any failure —
+     * numbers are never fabricated. Cancellation propagates and cancels the load.
+     */
+    fun loadRouteElevation(route: Route) {
+        if (route.mode != TravelMode.WALK && route.mode != TravelMode.BIKE) return
+        val key = elevationCache.key(route.id, route.polyline)
+        elevationCache.get(key)?.let { cached ->
+            routeElevation = cached
+            routeElevationLoading = false
+            elevationRouteId = route.id
+            return
+        }
+        if (elevationRouteId == route.id && (routeElevationLoading || routeElevation != null)) return
+        elevationJob?.cancel()
+        elevationRouteId = route.id
+        routeElevation = null
+        routeElevationLoading = true
+        val costing = when (route.mode) {
+            TravelMode.BIKE -> "bicycle"
+            TravelMode.WALK -> "pedestrian"
+            TravelMode.DRIVE -> "auto"
+        }
+        elevationJob = scope.launch {
+            val summary = try {
+                withTimeoutOrNull(8_000) { ValhallaHeight.fetch(route.polyline, costing) }
+            } catch (e: CancellationException) {
+                throw e
+            }
+            routeElevationLoading = false
+            if (summary != null && elevationRouteId == route.id) {
+                elevationCache.put(key, summary)
+                routeElevation = summary
+            }
+        }
     }
 
     /** Explicit "show the whole plan" after the user has looked around. */
@@ -2308,6 +2544,8 @@ class AppModel {
         endpointPickToken++
         if (!d.transit) lastMode = d.mode
         endCruise()
+        // Guidance owns the map from here: a planner junction preview must not linger.
+        discardPlannerJunctionPreview()
         clearPreview()
         measure = null
         measureFirst = null

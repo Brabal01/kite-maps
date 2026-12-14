@@ -20,6 +20,24 @@ interface NativeRouteProvider {
         avoidHighways: Boolean = false,
         avoidTolls: Boolean = false,
     ): Directions.Result?
+
+    /**
+     * C7 scheduled variant. The default delegates to the unscheduled [routes] so existing
+     * providers (and test fakes) keep compiling unchanged; a provider that really accepts a
+     * departure/arrival overrides this — and must not claim schedule support it lacks.
+     */
+    suspend fun scheduledRoutes(
+        a: LatLng,
+        b: LatLng,
+        mode: TravelMode,
+        via: List<LatLng> = emptyList(),
+        alternatives: Boolean = false,
+        heading: Double? = null,
+        avoidHighways: Boolean = false,
+        avoidTolls: Boolean = false,
+        schedule: TripSchedule? = null,
+        scheduleNowMillis: Long = nowMillis(),
+    ): Directions.Result? = routes(a, b, mode, via, alternatives, heading, avoidHighways, avoidTolls)
 }
 
 /** Registered by the iOS shell; null on platforms without Apple Maps. */

@@ -151,9 +151,24 @@ fun DirectionsOverlay(model: AppModel) {
                     LocateButton(model)
                 }
             }
+            // C8 junction preview card floats above the (peeked) planner sheet on the map.
+            if (model.plannerPreviewIndex != null) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).windowInsetsPadding(safeSides)
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = model.directionsBottomInsetDp.dp + 12.dp)
+                        .fillMaxWidth(),
+                ) {
+                    PlannerJunctionPreviewCard(model, d)
+                }
+            }
         }
     }
-    androidx.compose.ui.backhandler.BackHandler { model.closeDirections() }
+    // C8: Back first closes a junction preview (restoring detent/camera/selection);
+    // only a second Back leaves the planner.
+    androidx.compose.ui.backhandler.BackHandler {
+        if (model.plannerPreviewIndex != null) model.closePlannerJunctionPreview() else model.closeDirections()
+    }
 }
 
 /** R04 Transit top header banner: next boarding leg, line chip, stop name, and countdown. */
@@ -442,6 +457,13 @@ fun routeSourceLabel(r: Route): String = when (r.source) {
 fun closingWarning(d: DirectionsState): ClosingCheck.Warning? {
     val r = d.route ?: return null
     if (d.transit || d.previewOnly) return null
+    // C7: a scheduled trip is judged at its scheduled arrival (duration + dwell included),
+    // not at "leave now + duration". Leave-now keeps the original now-based check exactly.
+    if (!d.schedule.isLeaveNow) {
+        val arrival = ScheduleSupport.arrivalMillis(d.schedule, nowMillis(), r.durationSeconds, d.totalDwellSeconds)
+        val at = ScheduleSupport.local(arrival, d.schedule.timeZoneId)
+        return ClosingCheck.warning(d.destination.statusText, at.hour * 60 + at.minute, 0.0)
+    }
     val now = kotlin.time.Clock.System.now().toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault())
     return ClosingCheck.warning(d.destination.statusText, now.hour * 60 + now.minute, r.durationSeconds)
 }
@@ -660,7 +682,10 @@ fun TripHeader(model: AppModel) {
         // C4: one comparison model for planning cards and live alternatives. Deltas are always
         // relative to the route picked now; toll evidence is copied, never inferred.
         val comparisons = remember(d.current, d.selected, model.tollInfoById) {
-            RouteComparison.planningRows(d.current, d.selected, nowMillis(), model.tollInfoById).associateBy { it.routeId }
+            RouteComparison.planningRows(
+                d.current, d.selected, nowMillis(), model.tollInfoById,
+                schedule = d.schedule, dwellSeconds = d.totalDwellSeconds,
+            ).associateBy { it.routeId }
         }
         // C4: when avoiding tolls, ask the map matcher once per drive route so the comparison has
         // real evidence. A null/unknown answer is never turned into "no tolls".
@@ -1051,8 +1076,15 @@ fun TripBody(model: AppModel) {
             d.transit -> TransitBody(model, d)
             r != null -> {
                 val comparisons = remember(d.current, d.selected, model.tollInfoById) {
-                    RouteComparison.planningRows(d.current, d.selected, nowMillis(), model.tollInfoById).associateBy { it.routeId }
+                    RouteComparison.planningRows(
+                d.current, d.selected, nowMillis(), model.tollInfoById,
+                schedule = d.schedule, dwellSeconds = d.totalDwellSeconds,
+            ).associateBy { it.routeId }
                 }
+                // C7 lives in the scrollable body (like C6 stops), so the first-open peek —
+                // route cards + Start — keeps its checkpoint-1 bounds untouched.
+                TripScheduleControl(model, d)
+                ScheduleNotice(model, d, r)
                 RouteOptionsNotice(model, r)
                 if (r.mode == TravelMode.DRIVE) RouteCharges(r)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1124,8 +1156,7 @@ fun TripBody(model: AppModel) {
                     }
                 }
                 HorizontalDivider()
-                Text("Steps", fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText)
-                StepsList(r)
+                RouteOverviewSection(model, d, r)
                 Row(Modifier.height(52.dp).clip(CircleShape).background(Vela.tonal(dark)).tap { ctx.share(d.destination.shareUrl) }.padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Filled.Share, null, tint = Vela.onTonal(dark), modifier = Modifier.size(20.dp))
@@ -1157,7 +1188,10 @@ private fun PlannerStops(model: AppModel, d: DirectionsState) {
                 destination = Place("planner-destination", "", plan.to, "internal"),
                 dwells = d.dwells,
                 from = plan.from,
-                nowMillis = nowMillis(),
+                // C7: stop times start at the scheduled departure (arrive-by backs dwell out).
+                nowMillis = ScheduleSupport.departureMillis(
+                    d.schedule, nowMillis(), route.durationSeconds, d.totalDwellSeconds,
+                ),
                 totalSeconds = route.durationSeconds,
             )
         }
@@ -1359,6 +1393,332 @@ object RouteTollsDemo { var tolls: List<String>? = null }
 /** Made-up charges for the build's screenshots. */
 object RouteChargesDemo { var charges: List<RoadCharge> = emptyList() }
 
+/**
+ * C7 Leave now / Depart at / Arrive by, shared by road modes and transit. Every target is
+ * at least 44dp. Switching kind keeps the previously picked instant; a first pick defaults
+ * to the next whole hour (tomorrow, if that hour has passed today). The date/time picker
+ * hands back an absolute instant; [AppModel.setTripSchedule] rolls a past pick forward by
+ * local days, which is the overnight rule.
+ */
+@Composable
+private fun TripScheduleControl(model: AppModel, d: DirectionsState) {
+    val dark = LocalDark.current
+    val schedule = d.schedule
+    var picking by remember { mutableStateOf(false) }
+    if (picking) {
+        DateTimePicker(schedule.atMillis ?: nowMillis(), { picking = false }) { picked ->
+            picking = false
+            val zone = schedule.timeZoneId
+            val next = when (schedule.kind) {
+                TripScheduleKind.ARRIVE_BY -> TripSchedule.arriveBy(picked, zone)
+                else -> TripSchedule.departAt(picked, zone)
+            }
+            model.setTripSchedule(next)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
+            val labels = listOf(NavText.leaveNow, NavText.departAt, NavText.arriveBy)
+            labels.forEachIndexed { i, label ->
+                SegmentedButton(
+                    selected = schedule.kind.transitKindInt == i,
+                    onClick = {
+                        val zone = schedule.timeZoneId
+                        val now = nowMillis()
+                        val fallback = ScheduleSupport.resolveClockTime(
+                            now, (ScheduleSupport.local(now, zone).hour + 1) % 24,
+                            ScheduleSupport.local(now, zone).minute, zone,
+                        )
+                        val at = schedule.atMillis ?: fallback
+                        model.setTripSchedule(
+                            when (i) {
+                                1 -> TripSchedule.departAt(at, zone)
+                                2 -> TripSchedule.arriveBy(at, zone)
+                                else -> TripSchedule.leaveNow(zone)
+                            }
+                        )
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(i, 3),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+        if (!schedule.isLeaveNow) {
+            val at = schedule.atMillis ?: nowMillis()
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(NavText.scheduleTime, fontSize = KType.subheadline, color = primaryText, modifier = Modifier.weight(1f))
+                Box(
+                    Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp)).background(Vela.chip(dark))
+                        .tap { picking = true }.padding(horizontal = 10.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "${ScheduleSupport.formatDate(at, schedule.timeZoneId)} ${ScheduleSupport.formatClock(at, schedule.timeZoneId)}",
+                        fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * C7 honest schedule reporting for the road actually on screen: when the provider that
+ * answered cannot take a schedule, say so in place (never pretend it was honoured); when
+ * it did, show the scheduled departure/arrival with dwell already included.
+ */
+@Composable
+private fun ScheduleNotice(model: AppModel, d: DirectionsState, route: Route) {
+    val schedule = d.schedule
+    if (schedule.isLeaveNow) return
+    val report = ScheduleSupport.reportForSource(route.source, schedule)
+    Row(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(Icons.Filled.Schedule, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+        Text(
+            when {
+                report != null && !report.supported -> NavText.scheduleNotApplied(report.provider)
+                else -> {
+                    val t = ScheduleSupport.times(schedule, nowMillis(), route.durationSeconds, d.totalDwellSeconds)
+                    NavText.scheduleTimes(
+                        ScheduleSupport.formatClock(t.departureMillis, schedule.timeZoneId),
+                        ScheduleSupport.formatClock(t.arrivalMillis, schedule.timeZoneId),
+                        t.crossesMidnight,
+                    )
+                }
+            },
+            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = primaryText, maxLines = 3,
+        )
+    }
+}
+
+/**
+ * C8 scrollable maneuver overview with the evidenced restriction summary and honest
+ * walking/cycling elevation. Every step row (44dp+) opens its junction preview on the
+ * map; complex junctions are labelled from their own provider type/lanes only.
+ * Clean-air/charge detail stays in [RouteCharges] above — this section summarises what
+ * it found rather than repeating the same rows.
+ */
+@Composable
+private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) {
+    val dark = LocalDark.current
+    val restrictions = remember(r.id, model.tollInfoById[r.id], d.avoidNames, model.routeOptions, AppSettings.cleanCar) {
+        RouteOverview.restrictions(
+            r,
+            tollInfo = model.tollInfoFor(r.id),
+            cleanCar = AppSettings.cleanCar,
+            avoidNames = d.avoidNames,
+            options = model.routeOptions,
+        )
+    }
+    if (r.mode == TravelMode.WALK || r.mode == TravelMode.BIKE) {
+        LaunchedEffect(r.id, r.mode) { model.loadRouteElevation(r) }
+    }
+    val steps = remember(r.id) { RouteOverview.steps(r) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(NavText.routeOverview, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText)
+        if (restrictions.hasAnyEvidence || restrictions.tollEvidence != TollEvidence.UNKNOWN) {
+            Column(
+                Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(NavText.restrictions, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                when (restrictions.tollEvidence) {
+                    TollEvidence.HAS_TOLLS -> Text(
+                        NavText.tollsOnRoute(restrictions.tollNames.joinToString(", ")),
+                        fontSize = 13.sp, color = primaryText,
+                    )
+                    TollEvidence.TOLL_FREE_CONFIRMED -> Text(
+                        NavText.tollsConfirmedNone, fontSize = 13.sp, color = primaryText,
+                    )
+                    TollEvidence.UNKNOWN -> Unit
+                }
+                if (restrictions.avoidedRoadNames.isNotEmpty()) {
+                    Text(NavText.avoidedRoads(restrictions.avoidedRoadNames.joinToString(", ")),
+                        fontSize = 13.sp, color = secondaryText)
+                }
+                if (restrictions.requestedAvoidOptions.isNotEmpty()) {
+                    Text(
+                        NavText.requestedAvoidances(
+                            restrictions.requestedAvoidOptions.sortedBy { it.ordinal }.joinToString(", ") { NavText.routeOption(it) }
+                        ),
+                        fontSize = 13.sp, color = secondaryText,
+                    )
+                }
+                if (restrictions.ferryEvidence) Text(NavText.ferryOnRoute, fontSize = 13.sp, color = primaryText)
+                if (restrictions.stairsEvidence) Text(NavText.stairsOnRoute, fontSize = 13.sp, color = primaryText)
+                if (restrictions.unpavedEvidence) Text(NavText.unpavedOnRoute, fontSize = 13.sp, color = primaryText)
+            }
+        }
+        if (r.mode == TravelMode.WALK || r.mode == TravelMode.BIKE) {
+            val elevation = model.routeElevation.takeIf { model.elevationRouteId == r.id }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Terrain, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+                when {
+                    elevation != null -> Text(
+                        NavText.elevationSummary(
+                            Fmt.distance(elevation.ascentMeters),
+                            Fmt.distance(elevation.descentMeters),
+                            "${Fmt.distance(elevation.minMeters)}–${Fmt.distance(elevation.maxMeters)}",
+                        ),
+                        fontSize = 13.sp, color = primaryText, maxLines = 2,
+                    )
+                    model.routeElevationLoading || model.elevationRouteId != r.id -> {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(NavText.elevationLoading, fontSize = 13.sp, color = secondaryText)
+                    }
+                    else -> Text(NavText.elevationUnavailable, fontSize = 13.sp, color = secondaryText)
+                }
+            }
+        }
+        steps.forEach { step ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = SpokenText.forScreen(step.instruction)
+                    }
+                    .tap { model.openPlannerJunctionPreview(step.originalIndex) }
+                    .padding(vertical = 9.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Icon(maneuverIcon(step.type), null, tint = primaryText, modifier = Modifier.size(30.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        SpokenText.forScreen(step.instruction), fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium, color = primaryText,
+                    )
+                    step.road?.let { Text(it, fontSize = KType.subheadline, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    if (step.distanceMeters > 0) {
+                        Text(Fmt.distance(step.distanceMeters), fontSize = KType.subheadline, color = secondaryText)
+                    }
+                }
+                val complexKind = step.complexKind
+                if (complexKind != null) {
+                    Box(
+                        Modifier.clip(CircleShape).background(Vela.tonal(dark)).padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            NavText.junctionKind(complexKind),
+                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(Modifier.padding(start = 44.dp))
+        }
+        if (steps.isEmpty()) {
+            Text(NavText.pick("Žádné kroky.", "No steps."), fontSize = 15.sp, color = secondaryText)
+        }
+    }
+}
+
+/**
+ * C8 inline junction preview card: the maneuver, its verified lane strip when it has one,
+ * prev/next through the overview rows and Close. Closing restores the exact pre-preview
+ * selection, detent and camera (see [AppModel.closePlannerJunctionPreview]).
+ */
+@Composable
+private fun PlannerJunctionPreviewCard(model: AppModel, d: DirectionsState) {
+    val dark = LocalDark.current
+    val index = model.plannerPreviewIndex ?: return
+    val r = d.route ?: return
+    val maneuver = r.maneuvers.getOrNull(index) ?: return
+    val position = model.plannerPreviewPosition(r)
+    val lanes = LaneGuide.strip(maneuver)
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState())
+            .glass(RoundedCornerShape(24.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(maneuverIcon(maneuver.type), null, tint = primaryText, modifier = Modifier.size(28.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    SpokenText.forScreen(maneuver.instruction), fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2,
+                )
+                val sub = listOfNotNull(
+                    maneuver.road,
+                    if (maneuver.distanceMeters > 0) Fmt.distance(maneuver.distanceMeters) else null,
+                    RouteOverview.complexKind(maneuver)?.let { NavText.junctionKind(it) },
+                ).joinToString(" · ")
+                if (sub.isNotBlank()) {
+                    Text(sub, fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark))
+                    .semantics { contentDescription = NavText.close }
+                    .tap { model.closePlannerJunctionPreview() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Close, NavText.close, tint = primaryText, modifier = Modifier.size(20.dp))
+            }
+        }
+        if (lanes != null) {
+            LaneStrip(lanes, maneuver.type)
+        }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (position != null) {
+                Text(
+                    "${position.first} / ${position.second}",
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = secondaryText,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            val atStart = position != null && position.first <= 1
+            val atEnd = position != null && position.second > 0 && position.first >= position.second
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark))
+                    .semantics { contentDescription = NavText.previousStep }
+                    .tap { if (!atStart) model.plannerPreviewStep(-1) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.KeyboardArrowLeft, NavText.previousStep,
+                    tint = if (atStart) secondaryText.copy(alpha = 0.35f) else primaryText,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark))
+                    .semantics { contentDescription = NavText.nextStep }
+                    .tap { if (!atEnd) model.plannerPreviewStep(1) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight, NavText.nextStep,
+                    tint = if (atEnd) secondaryText.copy(alpha = 0.35f) else primaryText,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Box(
+                Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
+                    .tap { model.closePlannerJunctionPreview() }.padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(NavText.close, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+            }
+        }
+    }
+}
+
 /** The steps worth saying, each with the length of the quiet name changes after it added on. */
 @Composable
 fun StepsList(route: Route, from: Int = 0) {
@@ -1390,14 +1750,6 @@ private fun clock(t: Long) = Fmt.time(t)
 /** The Transit tab: each trip as a row of line chips with its times, the picked one's legs below. */
 @Composable
 fun TransitBody(model: AppModel, state: DirectionsState) {
-    var kind by remember { mutableIntStateOf(if (state.transitTime == null) 0 else if (state.arriveBy) 2 else 1) }
-    var whenAt by remember { mutableLongStateOf(state.transitTime ?: nowMillis()) }
-    var picking by remember { mutableStateOf(false) }
-    if (picking) DateTimePicker(whenAt, { picking = false }) { t ->
-        picking = false
-        whenAt = max(t, nowMillis() - 3_600_000)
-        model.setTransitTime(kind, whenAt)
-    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val hereName = state.origin?.name ?: "Your location"
         Text(
@@ -1408,20 +1760,8 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
             fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            listOf("Now", "Depart at", "Arrive by").forEachIndexed { i, label ->
-                SegmentedButton(kind == i, { kind = i; model.setTransitTime(i, whenAt) }, SegmentedButtonDefaults.itemShape(i, 3)) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            }
-        }
-        if (kind != 0) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Time", fontSize = KType.subheadline, color = primaryText, modifier = Modifier.weight(1f))
-                Text(LocalFormat.dateTime(whenAt),
-                    fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Vela.chip(LocalDark.current)).tap { picking = true }
-                        .padding(horizontal = 10.dp, vertical = 12.dp))
-            }
-        }
+        // C7: transit and road modes share one schedule control and one state.
+        TripScheduleControl(model, state)
     }
     val trips = state.trips
     when {

@@ -78,6 +78,8 @@ object RouteComparison {
         candidates: List<Candidate>,
         selectedId: String,
         nowMillis: Long,
+        schedule: TripSchedule? = null,
+        dwellSeconds: Double = 0.0,
     ): List<RouteComparisonRow> {
         if (candidates.isEmpty()) return emptyList()
         val selected = candidates.firstOrNull { it.route.id == selectedId } ?: candidates.first()
@@ -115,7 +117,14 @@ object RouteComparison {
                 distanceMeters = c.distanceMeters,
                 deltaSeconds = c.durationSeconds - selected.durationSeconds,
                 deltaMeters = c.distanceMeters - selected.distanceMeters,
-                arrivalMillis = nowMillis + (c.durationSeconds * 1000.0).toLong(),
+                // C7: displayed arrival follows the chosen schedule (depart-at adds travel +
+                // dwell; arrive-by lands every candidate on the requested arrival, its
+                // required departure differing per route). Leave-now keeps now + duration.
+                arrivalMillis = if (schedule != null) {
+                    ScheduleSupport.arrivalMillis(schedule, nowMillis, c.durationSeconds, dwellSeconds)
+                } else {
+                    nowMillis + (c.durationSeconds * 1000.0).toLong()
+                },
                 tollEvidence = c.tollEvidence,
                 tollNames = c.tollNames,
                 benefits = benefits,
@@ -129,6 +138,8 @@ object RouteComparison {
         selectedIndex: Int,
         nowMillis: Long,
         tollInfo: Map<String, RouteTollInfo> = emptyMap(),
+        schedule: TripSchedule? = null,
+        dwellSeconds: Double = 0.0,
     ): List<RouteComparisonRow> {
         if (routes.isEmpty()) return emptyList()
         val selected = routes.getOrNull(selectedIndex) ?: routes.first()
@@ -144,6 +155,8 @@ object RouteComparison {
             },
             selectedId = selected.id,
             nowMillis = nowMillis,
+            schedule = schedule,
+            dwellSeconds = dwellSeconds,
         )
     }
 

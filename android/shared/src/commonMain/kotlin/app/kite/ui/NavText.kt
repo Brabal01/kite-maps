@@ -210,4 +210,57 @@ object NavText {
     fun arrivalTime(value: String): String = pick("Příjezd $value", "Arrive $value")
     fun departureTime(value: String): String = pick("Odjezd $value", "Depart $value")
     fun estimatedArrival(value: String): String = pick("Odhadovaný příjezd $value", "Estimated arrival $value")
+
+    // C7 trip schedule (road modes and transit share these controls).
+    val leaveNow: String get() = pick("Teď", "Now")
+    val departAt: String get() = pick("Odjezd v", "Depart at")
+    val arriveBy: String get() = pick("Příjezd do", "Arrive by")
+    val scheduleTime: String get() = pick("Čas", "Time")
+    val scheduleNextDay: String get() = pick("(+1 den)", "(next day)")
+    fun scheduleTimes(departure: String, arrival: String, nextDay: Boolean): String =
+        pick(
+            "Odjezd $departure · Příjezd $arrival${if (nextDay) " (+1 den)" else ""}",
+            "Depart $departure · Arrive $arrival${if (nextDay) " (next day)" else ""}",
+        )
+    fun scheduleEngine(engine: app.kite.core.ScheduleProvider): String = when (engine) {
+        app.kite.core.ScheduleProvider.TRANSIT -> pick("Veřejná doprava", "Transit")
+        app.kite.core.ScheduleProvider.VALHALLA -> "Valhalla"
+        app.kite.core.ScheduleProvider.APPLE -> "Apple Maps"
+        app.kite.core.ScheduleProvider.OSRM -> "OSRM"
+        app.kite.core.ScheduleProvider.GOOGLE -> "Google"
+    }
+    /** Honest notice: the actual provider was given no departure/arrival schedule. */
+    fun scheduleNotApplied(engine: app.kite.core.ScheduleProvider): String = pick(
+        "${scheduleEngine(engine)} neumí plánovat podle času odjezdu/příjezdu. Zobrazené časy platí pro odjezd teď.",
+        "${scheduleEngine(engine)} can't plan by departure/arrival time. Times shown are for leaving now.",
+    )
+
+    // C8 route overview, restrictions, elevation and junction preview.
+    val routeOverview: String get() = pick("Přehled trasy", "Route overview")
+    val restrictions: String get() = pick("Omezení na trase", "Restrictions on this route")
+    val complexJunction: String get() = pick("Složité křižení", "Junction")
+    val previewJunction: String get() = pick("Náhled křižení", "Junction preview")
+    val previousStep: String get() = pick("Předchozí krok", "Previous step")
+    val nextStep: String get() = pick("Další krok", "Next step")
+    fun tollsOnRoute(names: String): String = pick("Mýtné: $names", "Tolls: $names")
+    val tollsConfirmedNone: String get() = pick("Bez mýtného (potvrzeno)", "No tolls (confirmed)")
+    fun avoidedRoads(names: String): String = pick("Vyhýbáním se: $names", "Avoiding: $names")
+    fun requestedAvoidances(names: String): String = pick("Vyhnout se: $names", "Avoid: $names")
+    val ferryOnRoute: String get() = pick("Trajekt na trase", "Ferry on this route")
+    val stairsOnRoute: String get() = pick("Schody na trase", "Stairs on this route")
+    val unpavedOnRoute: String get() = pick("Nezpevněná cesta na trase", "Unpaved road on this route")
+    val elevation: String get() = pick("Převýšení", "Elevation")
+    val elevationLoading: String get() = pick("Zjišťuji převýšení…", "Loading elevation…")
+    val elevationUnavailable: String get() = pick("Převýšení není dostupné", "Elevation unavailable")
+    fun elevationSummary(ascent: String, descent: String, range: String): String =
+        pick("Stoupání $ascent · Klesání $descent · $range", "Ascent $ascent · Descent $descent · $range")
+    fun junctionKind(kind: app.kite.core.JunctionKind): String = when (kind) {
+        app.kite.core.JunctionKind.ROUNDABOUT -> pick("Kruhový objezd", "Roundabout")
+        app.kite.core.JunctionKind.RAMP -> pick("Sjezd/nájezd", "Ramp")
+        app.kite.core.JunctionKind.FORK -> pick("Rozvětvení", "Fork")
+        app.kite.core.JunctionKind.KEEP -> pick("Držte směr", "Keep direction")
+        app.kite.core.JunctionKind.MERGE -> pick("Slévání", "Merge")
+        app.kite.core.JunctionKind.LANE_GUIDED -> pick("Podle pruhů", "Lane-guided")
+        app.kite.core.JunctionKind.UTURN -> pick("Otočení", "U-turn")
+    }
 }

@@ -493,6 +493,13 @@ object Directions {
         allowApple: Boolean = true,
         /** C5 options; the legacy avoid booleans remain the fallback for older callers. */
         options: RouteOptions? = null,
+        /**
+         * C7 trip schedule. Valhalla (`date_time`) and Apple (`MKDirections` dates) really
+         * receive it; OSRM/Google requests carry no schedule field, so a route from them is
+         * reported schedule-unsupported by [ScheduleSupport] instead of pretending otherwise.
+         */
+        schedule: TripSchedule? = null,
+        scheduleNowMillis: Long = nowMillis(),
     ): Result = withContext(Dispatchers.Default) {
         val opts = options ?: RouteOptions(avoidHighways = avoidHighways, avoidTolls = avoidTolls)
         val appleAvoidOptions = NativeRouteProviders.apple?.supportsAvoidOptions() == true
@@ -549,15 +556,16 @@ object Directions {
                     async(Dispatchers.Default) {
                         runCatching {
                             withTimeoutOrNull(AppleValhallaGuide.CANDIDATE_TIMEOUT_MS) {
-                                ValhallaRouting.routes(a, b, mode, false, false, via, alternatives = false, heading = null)
+                                ValhallaRouting.routes(a, b, mode, false, false, via, alternatives = false, heading = null, schedule = schedule, scheduleNowMillis = scheduleNowMillis)
                             }
                         }.getOrNull()
                     }
                 } else null
                 val native = try {
-                    apple.routes(
+                    apple.scheduledRoutes(
                         a, b, mode, via, alternatives, heading,
                         avoidHighways = opts.avoidHighways, avoidTolls = opts.avoidTolls,
+                        schedule = schedule, scheduleNowMillis = scheduleNowMillis,
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -608,6 +616,7 @@ object Directions {
         if (router != RouterChoice.OSRM) {
             val valhalla = ValhallaRouting.routes(
                 a, b, mode, opts.avoidHighways, opts.avoidTolls, via, alternatives, heading, options = opts,
+                schedule = schedule, scheduleNowMillis = scheduleNowMillis,
             )
             if (valhalla != null && valhalla.isNotEmpty()) return@withContext Result(valhalla)
             if (router == RouterChoice.VALHALLA) {

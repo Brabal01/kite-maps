@@ -41,6 +41,10 @@ interface AppleDirectionsBridge {
         alternatives: Boolean,
         avoidHighways: Boolean,
         avoidTolls: Boolean,
+        /** C7 epoch millis for `MKDirections.Request.departureDate`; -1 when unset. */
+        departureEpochMillis: Long,
+        /** C7 epoch millis for `MKDirections.Request.arrivalDate`; -1 when unset. */
+        arrivalEpochMillis: Long,
         completion: (AppleDirectionsResponse) -> Unit,
     )
 }
@@ -72,12 +76,34 @@ private object AppleNativeRoutes : NativeRouteProvider {
         heading: Double?,
         avoidHighways: Boolean,
         avoidTolls: Boolean,
+    ): Directions.Result? = scheduledRoutes(
+        a, b, mode, via, alternatives, heading, avoidHighways, avoidTolls, schedule = null,
+    )
+
+    override suspend fun scheduledRoutes(
+        a: LatLng,
+        b: LatLng,
+        mode: TravelMode,
+        via: List<LatLng>,
+        alternatives: Boolean,
+        heading: Double?,
+        avoidHighways: Boolean,
+        avoidTolls: Boolean,
+        schedule: TripSchedule?,
+        scheduleNowMillis: Long,
     ): Directions.Result? {
         // MKDirections is point-to-point and has no heading input. Highway/toll preferences are
         // passed on iOS 16+ and rejected above on older systems so a route never silently ignores
         // those choices; heading is only a U-turn preference and does not change the endpoints.
+        // C7: departureDate/arrivalDate carry the schedule (epoch millis, -1 = unset).
+        val appleSchedule = schedule?.let { ScheduleSupport.appleSchedule(it, scheduleNowMillis) }
+            ?: AppleSchedule(null, null)
         if (via.isEmpty()) {
-            val response = request(a, b, mode, alternatives, avoidHighways, avoidTolls)
+            val response = request(
+                a, b, mode, alternatives, avoidHighways, avoidTolls,
+                departureEpochMillis = appleSchedule.departureMillis ?: -1L,
+                arrivalEpochMillis = appleSchedule.arrivalMillis ?: -1L,
+            )
             val routes = response.routes.mapNotNull { toRoute(it, mode) }
             return if (routes.isEmpty()) {
                 Directions.Result(
@@ -95,8 +121,13 @@ private object AppleNativeRoutes : NativeRouteProvider {
         for (i in 0 until points.size - 1) {
             // Only the first leg is varied. Later legs start at the same fixed stop and therefore
             // stay valid for every first-leg candidate; each combination remains a real provider path.
+            // C7 across chained legs: the departure belongs to the first leg, the requested
+            // arrival to the last — intermediate legs carry no schedule date of their own.
+            val lastLeg = i == points.size - 2
             val response = request(points[i], points[i + 1], mode, alternatives = alternatives && i == 0,
-                avoidHighways = avoidHighways, avoidTolls = avoidTolls)
+                avoidHighways = avoidHighways, avoidTolls = avoidTolls,
+                departureEpochMillis = if (i == 0) appleSchedule.departureMillis ?: -1L else -1L,
+                arrivalEpochMillis = if (lastLeg) appleSchedule.arrivalMillis ?: -1L else -1L)
             val routes = response.routes.mapNotNull { toRoute(it, mode) }
             if (routes.isEmpty()) {
                 return Directions.Result(
@@ -125,6 +156,8 @@ private object AppleNativeRoutes : NativeRouteProvider {
         alternatives: Boolean,
         avoidHighways: Boolean,
         avoidTolls: Boolean,
+        departureEpochMillis: Long,
+        arrivalEpochMillis: Long,
     ): AppleDirectionsResponse {
         val bridge = AppleDirections.bridge
             ?: return AppleDirectionsResponse(emptyList(), "Apple Maps routing isn't available on this device.")
@@ -140,6 +173,8 @@ private object AppleNativeRoutes : NativeRouteProvider {
                 alternatives = alternatives,
                 avoidHighways = avoidHighways,
                 avoidTolls = avoidTolls,
+                departureEpochMillis = departureEpochMillis,
+                arrivalEpochMillis = arrivalEpochMillis,
             ) { response ->
                 if (cont.isActive) cont.resume(response)
             }

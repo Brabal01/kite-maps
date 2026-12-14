@@ -24,6 +24,8 @@ final class AppleDirectionsHost: NSObject, AppleDirectionsBridge {
         alternatives: Bool,
         avoidHighways: Bool,
         avoidTolls: Bool,
+        departureEpochMillis: Int64,
+        arrivalEpochMillis: Int64,
         completion: @escaping (AppleDirectionsResponse) -> Void
     ) {
         let from = CLLocationCoordinate2D(latitude: fromLat, longitude: fromLng)
@@ -37,6 +39,13 @@ final class AppleDirectionsHost: NSObject, AppleDirectionsBridge {
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: from))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
         request.requestsAlternateRoutes = alternatives
+        // C7: epoch millis from the shared schedule; -1 means "not set on this leg". At most
+        // one date is set per request (departure for the first leg, arrival for the last).
+        if departureEpochMillis > 0 {
+            request.departureDate = Date(timeIntervalSince1970: Double(departureEpochMillis) / 1000.0)
+        } else if arrivalEpochMillis > 0 {
+            request.arrivalDate = Date(timeIntervalSince1970: Double(arrivalEpochMillis) / 1000.0)
+        }
         if #available(iOS 16.0, *) {
             if avoidHighways { request.highwayPreference = .avoid }
             if avoidTolls { request.tollPreference = .avoid }

@@ -22,9 +22,11 @@ object ValhallaRouting {
         avoidHighways: Boolean, avoidTolls: Boolean,
         via: List<LatLng>, alternatives: Boolean, heading: Double? = null,
         options: RouteOptions? = null,
+        schedule: TripSchedule? = null,
+        scheduleNowMillis: Long = nowMillis(),
     ): List<Route>? {
         val o = options ?: RouteOptions(avoidHighways = avoidHighways, avoidTolls = avoidTolls)
-        val body = requestBody(a, b, mode, o, via, alternatives, heading)
+        val body = requestBody(a, b, mode, o, via, alternatives, heading, schedule, scheduleNowMillis)
 
         val response = try {
             Http.post(
@@ -59,6 +61,8 @@ object ValhallaRouting {
         via: List<LatLng>,
         alternatives: Boolean,
         heading: Double? = null,
+        schedule: TripSchedule? = null,
+        scheduleNowMillis: Long = nowMillis(),
     ): Map<String, Any?> {
         val first = LinkedHashMap<String, Any?>()
         first["lat"] = a.lat
@@ -76,6 +80,9 @@ object ValhallaRouting {
         // Required at the top level (not inside directions_options) for lane guidance.
         body["turn_lanes"] = true
         body["alternates"] = if (alternatives) 2 else 0
+        // C7: type 1 = depart at, type 2 = arrive by, value is local origin time. Leave-now
+        // sends nothing, keeping the historical request body byte-identical.
+        schedule?.let { s -> ScheduleSupport.valhallaDateTime(s, scheduleNowMillis)?.let { body["date_time"] = it } }
         val opts = LinkedHashMap<String, Any?>()
         if (options.avoidFerries) opts["use_ferry"] = 0.0
         when (mode) {
