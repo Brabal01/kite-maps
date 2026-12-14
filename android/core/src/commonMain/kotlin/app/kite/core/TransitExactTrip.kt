@@ -27,13 +27,11 @@ data class ExactTripSplit(
     val onwardPath: List<LatLng>,
     val geometryAvailable: Boolean,
     val fitPoints: List<LatLng>,
+    /** The run's full ordered stop list, in travel order (immutable constructor state). */
+    val orderedStops: List<TransitStop> = emptyList(),
 ) {
     /** Stops from the boarding occurrence onward, in travel order. */
     val onwardStops: List<TransitStop> get() = stopsFrom(boardIndex)
-
-    private var orderedStops: List<TransitStop> = emptyList()
-
-    fun withStops(stops: List<TransitStop>): ExactTripSplit = apply { orderedStops = stops }
 
     fun stopsFrom(index: Int): List<TransitStop> =
         if (orderedStops.size > index) orderedStops.drop(index.coerceAtLeast(0)) else emptyList()
@@ -130,7 +128,8 @@ object TransitExactTripPolicy {
                 onwardPath = emptyList(),
                 geometryAvailable = false,
                 fitPoints = points,
-            ).withStops(stops)
+                orderedStops = stops,
+            )
         }
         val vertices = stopVertexIndices(path, stops)
         val boardVertex = vertices.getOrElse(boardIndex) { 0 }
@@ -149,7 +148,8 @@ object TransitExactTripPolicy {
             onwardPath = onward,
             geometryAvailable = true,
             fitPoints = fit.distinct(),
-        ).withStops(stops)
+            orderedStops = stops,
+        )
     }
 
     private fun pointOf(stop: TransitStop): LatLng? =
@@ -273,8 +273,8 @@ object ExactTripFramePolicy {
         visibleWest: Double,
         visibleNorth: Double,
         visibleEast: Double,
-        minFill: Double = 0.5,
-        maxFill: Double = 0.98,
+        minFill: Double = 0.65,
+        maxFill: Double = 0.94,
     ): Boolean {
         val visibleLatSpan = (visibleNorth - visibleSouth).coerceAtLeast(0.0)
         var visibleLngSpan = visibleEast - visibleWest

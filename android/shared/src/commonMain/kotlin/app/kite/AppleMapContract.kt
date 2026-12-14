@@ -734,22 +734,31 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         val selectedStop = model.transitLine?.selectedStopId
         val glyph = TransitLayers.stopGlyphForLegs(lineTrip.rides)
         val split = model.transitLine?.exactSplit
-        val stops = TransitLayers.tripStops(lineTrip)
+        // F2 review: match against the split's ordered stops by (sequence, id, name) —
+        // tripStops() deduplicates loop revisits, which could shift the boarding marker.
+        val stops = split?.orderedStops?.takeIf { it.isNotEmpty() } ?: TransitLayers.tripStops(lineTrip)
+        fun sameCall(a: TransitStop, b: TransitStop): Boolean =
+            a.sequence == b.sequence && (a.id == b.id || a.name == b.name)
         stops.forEachIndexed { stopIndex, stop ->
+            if (split != null && model.transitLine?.fromThisStop == true && stopIndex < split.boardIndex) {
+                return@forEachIndexed
+            }
             val lat = stop.lat ?: return@forEachIndexed
             val lng = stop.lng ?: return@forEachIndexed
-            val boarding = split != null && stopIndex == split.boardIndex
-            val selected = boarding || (selectedStop != null && stop.id == selectedStop)
+            val boarding = split != null && sameCall(stop, split.boardingStop)
+            val terminus = split != null && sameCall(stop, split.terminalStop)
+            val selected = boarding || terminus || (selectedStop != null && stop.id == selectedStop)
             pins += MapPinItem(
                 id = "transit-stop:${TransitLayers.tripStopKey(stop)}",
                 lat = lat,
                 lng = lng,
                 title = stop.name,
                 subtitle = listOfNotNull(
+                    if (terminus) "Terminus" else null,
                     stop.platform?.let { "Platform $it" },
                     stop.at?.let { Fmt.time(it) },
                 ).joinToString(" · "),
-                kind = glyph.key,
+                kind = if (boarding) "transit-boarding-ring" else glyph.key,
                 colorHex = if (selected) 0x0055FFL else glyph.color,
                 selected = selected,
             )

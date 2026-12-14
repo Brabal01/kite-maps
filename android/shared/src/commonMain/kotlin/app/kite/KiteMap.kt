@@ -2207,11 +2207,21 @@ class KiteMap(private val model: AppModel) {
             model.transitLine?.shownTrip?.rides.orEmpty(),
         )
         val exactSplit = model.transitLine?.exactSplit
-        TransitLayers.tripStops(model.transitLine?.shownTrip).forEachIndexed { stopIndex, s ->
+        // F2 review: orderedStops from the split (tripStops dedupes loop revisits), matched
+        // by (sequence, id, name); pre-boarding pins are filtered in From-this-stop mode.
+        val tripPins = exactSplit?.orderedStops?.takeIf { it.isNotEmpty() }
+            ?: TransitLayers.tripStops(model.transitLine?.shownTrip)
+        fun sameCall(a: TransitStop, b: TransitStop): Boolean =
+            a.sequence == b.sequence && (a.id == b.id || a.name == b.name)
+        tripPins.forEachIndexed { stopIndex, s ->
+            if (exactSplit != null && model.transitLine?.fromThisStop == true && stopIndex < exactSplit.boardIndex) {
+                return@forEachIndexed
+            }
             val lat = s.lat ?: return@forEachIndexed
             val lng = s.lng ?: return@forEachIndexed
             val selected = s.id != null && s.id == model.transitLine?.selectedStopId
-            val boarding = exactSplit != null && stopIndex == exactSplit.boardIndex
+            val boarding = exactSplit != null && sameCall(s, exactSplit.boardingStop)
+            val terminus = exactSplit != null && sameCall(s, exactSplit.terminalStop)
             sel.add(point(LatLng(lat, lng), mapOf(
                 "id" to "transit-stop:${TransitLayers.tripStopKey(s)}",
                 "icon" to when {
@@ -2220,8 +2230,8 @@ class KiteMap(private val model: AppModel) {
                     else -> tripGlyph.key
                 },
                 "anchor" to if (boarding) "center" else "bottom",
-                "sel" to if (selected || boarding) 1 else 0,
-                "label" to s.name,
+                "sel" to if (selected || boarding || terminus) 1 else 0,
+                "label" to if (terminus) "→ ${s.name}" else s.name,
             )))
         }
         // During an active ride, keep the current and next stop visible on the map even though

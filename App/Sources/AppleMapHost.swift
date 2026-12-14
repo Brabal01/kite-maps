@@ -945,6 +945,23 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             view.accessibilityTraits = .button
             return
         }
+        if ann.kind == "transit-direction" {
+            view.image = makeDirectionChevronImage(colorHex: ann.colorHex)
+            let bearing = Double(ann.subtitle ?? "0") ?? 0
+            view.transform = CGAffineTransform(rotationAngle: CGFloat((bearing - mapView.camera.heading) * .pi / 180.0))
+            view.centerOffset = .zero
+            view.displayPriority = .defaultHigh
+            view.zPriority = .defaultUnselected
+            return
+        }
+        if ann.kind == "transit-boarding-ring" {
+            view.image = makeBoardingRingImage(colorHex: ann.colorHex)
+            view.accessibilityLabel = accessibilityTransitLabel(ann)
+            view.centerOffset = .zero
+            view.displayPriority = .required
+            view.zPriority = .max
+            return
+        }
         if ann.kind == "transit-stop-dot" {
             view.image = makeTransitStopDotImage(colorHex: ann.colorHex)
             view.accessibilityLabel = accessibilityTransitLabel(ann)
@@ -1478,6 +1495,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         if let user = userAnnotation, user.bearing >= 0.0, let v = mapView.view(for: user) {
             v.transform = CGAffineTransform(rotationAngle: CGFloat((user.bearing - mapView.camera.heading) * .pi / 180.0))
         }
+        // F2 chevrons stay road-aligned as the map rotates between snapshot updates.
+        for ann in renderedPinAnnotations.values where ann.kind == "transit-direction" {
+            guard let v = mapView.view(for: ann) else { continue }
+            let bearing = Double(ann.subtitle ?? "0") ?? 0
+            v.transform = CGAffineTransform(rotationAngle: CGFloat((bearing - mapView.camera.heading) * .pi / 180.0))
+        }
         callbacks.onCameraChanged(camera: getCameraPosition())
     }
 
@@ -1620,10 +1643,23 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             v.canShowCallout = false
             v.image = makeDirectionChevronImage(colorHex: ann.colorHex)
             let bearing = Double(ann.subtitle ?? "0") ?? 0
-            v.layer.zRotation = CGFloat(bearing * Double.pi / 180.0)
+            v.transform = CGAffineTransform(rotationAngle: CGFloat((bearing - mapView.camera.heading) * .pi / 180.0))
             v.centerOffset = .zero
             v.displayPriority = .defaultHigh
             v.zPriority = .defaultUnselected
+            return v
+        }
+
+        if ann.kind == "transit-boarding-ring" {
+            let id = "aurora.transit-boarding-ring"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            v.annotation = ann
+            v.canShowCallout = false
+            v.image = makeBoardingRingImage(colorHex: ann.colorHex)
+            v.accessibilityLabel = accessibilityTransitLabel(ann)
+            v.centerOffset = .zero
+            v.displayPriority = .required
+            v.zPriority = .max
             return v
         }
 
@@ -2097,6 +2133,24 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                     glyph.withTintColor(.white, renderingMode: .alwaysOriginal)
                         .draw(in: CGRect(x: 8, y: 8, width: 12, height: 12))
                 }
+            }
+        }
+    }
+
+    /** F2 prominent boarding ring matching MapLibre: white halo, accent ring, solid centre. */
+    private func makeBoardingRingImage(colorHex: Int64) -> UIImage {
+        cachedTransitImage("boarding-ring|\(colorHex)") {
+            let size = CGSize(width: 36, height: 36)
+            return UIGraphicsImageRenderer(size: size).image { _ in
+                let color = uiColor(colorHex)
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 34, height: 34)).fill()
+                color.setStroke()
+                let ring = UIBezierPath(ovalIn: CGRect(x: 4, y: 4, width: 28, height: 28))
+                ring.lineWidth = 5
+                ring.stroke()
+                color.setFill()
+                UIBezierPath(ovalIn: CGRect(x: 12, y: 12, width: 12, height: 12)).fill()
             }
         }
     }

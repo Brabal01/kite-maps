@@ -21,6 +21,11 @@ data class TransitBoarding(
     val stopSequence: Int? = null,
     /** Monotonic exact-trip request id; late replies for older ids are always rejected. */
     val requestId: Long = 0L,
+    /** Mode/line paint for the immediate compact header before the service reply lands. */
+    val mode: String = "",
+    val routeType: Int? = null,
+    val color: Long? = null,
+    val textColor: Long? = null,
 )
 
 enum class TransitPhaseKind { WALK, WAIT, RIDE, ALIGHT }

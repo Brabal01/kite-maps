@@ -212,8 +212,11 @@ class AuroraStageF2ExactDepartureTripTests {
     @Test
     fun alreadyFitsCloselyKeepsCameraOnlyWhenTightAndInside() {
         val run = ExactTripFramePolicy.bounds(listOf(LatLng(0.0, 0.0), LatLng(1.0, 1.0)))!!
-        // Visible rect just larger than the run: tight fit already.
+        // Visible rect just larger than the run: tight fit already (fill ~0.91 within 0.65..0.94).
         assertTrue(ExactTripFramePolicy.alreadyFitsClosely(run, -0.05, -0.05, 1.05, 1.05))
+        // Fill below the 0.65 floor or above the 0.94 ceiling is not "close" — refit tightens.
+        assertFalse(ExactTripFramePolicy.alreadyFitsClosely(run, -0.275, -0.275, 1.275, 1.275))
+        assertFalse(ExactTripFramePolicy.alreadyFitsClosely(run, -0.01, -0.01, 1.01, 1.01))
         // City-wide zoom: the run is a speck — refit is warranted.
         assertFalse(ExactTripFramePolicy.alreadyFitsClosely(run, -5.0, -5.0, 6.0, 6.0))
         // Run outside the visible rect: refit is warranted.

@@ -100,6 +100,7 @@ fun BrowseOverlay(model: AppModel) {
         val full = maxHeight
         val density = LocalDensity.current
         val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+        LaunchedEffect(statusTop) { model.setStatusTopInset(statusTop.value) }
         val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val wide = maxWidth > maxHeight && maxHeight < 560.dp
         val sides = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)

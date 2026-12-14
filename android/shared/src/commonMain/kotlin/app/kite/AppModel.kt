@@ -412,6 +412,30 @@ class AppModel {
         val clean = heightDp.coerceIn(0f, 600f)
         if (abs(clean - transitLineSheetHeightDp) > 1f) transitLineSheetHeightDp = clean
     }
+
+    /** F2 review: measured status-bar top inset (dp) for exact-trip framing from a stop board. */
+    var statusTopInsetDp by mutableStateOf(47f); private set
+
+    fun setStatusTopInset(heightDp: Float) {
+        val clean = heightDp.coerceIn(0f, 120f)
+        if (abs(clean - statusTopInsetDp) > 0.5f) statusTopInsetDp = clean
+    }
+
+    /**
+     * F2 review: stop-board UI state survives exact-trip inspection because it lives here,
+     * not in the (disposed) board composition. Cleared only by [closePlace].
+     */
+    private val stopBoardStates = mutableMapOf<String, StopBoardUiState>()
+
+    fun stopBoardState(placeId: String): StopBoardUiState = stopBoardStates[placeId] ?: StopBoardUiState()
+
+    fun saveStopBoardState(placeId: String, state: StopBoardUiState) {
+        if (stopBoardStates[placeId] != state) stopBoardStates[placeId] = state
+    }
+
+    fun clearStopBoardState(placeId: String) {
+        stopBoardStates.remove(placeId)
+    }
     /** The active itinerary, kept across renderer switches and returning from the background. */
     var transitJourney by mutableStateOf<TransitJourneyState?>(null); private set
     /** Live/GPS/timetable position for the current ride phase; null outside a ride. */
@@ -916,6 +940,7 @@ class AppModel {
     }
 
     fun closePlace() {
+        selected?.id?.let { clearStopBoardState(it) }
         selected = null
         if (results.isNotEmpty()) detent = SheetDetent.HALF
         // Back on the plain map: an empty box, so it doesn't look like a search is still on.
@@ -2078,6 +2103,10 @@ class AppModel {
             serviceDate = ride.serviceDate ?: trip?.serviceDate,
             platform = ride.fromPlatform,
             stopSequence = ride.stopTimes.firstOrNull { it.id == ride.fromStopId || it.name == ride.fromName }?.sequence,
+            mode = ride.mode,
+            routeType = ride.routeType,
+            color = ride.color,
+            textColor = ride.textColor,
         )
     }
 
@@ -2133,9 +2162,15 @@ class AppModel {
         val state = transitLine ?: return
         if (nav != null || transitJourney != null) return
         if (transitLineManualCamera && !force) return
+        // Explicit Fit trip tap: the manual lockout clears and the tight fit always animates.
+        if (force) transitLineManualCamera = false
         val trip = state.shownTrip ?: return
-        val top = (directionsTopInsetDp.toInt() + 24)
-            .coerceIn(120, (mapHeightDp * 0.45f).toInt().coerceAtLeast(120))
+        // From a stop board there is no Directions header measuring directionsTopInsetDp
+        // (it can be 0 or stale from an earlier session) — use the real status-bar inset.
+        val rawTop = if (directions != null) directionsTopInsetDp + 24f
+            else maxOf(64f, statusTopInsetDp + 16f)
+        val top = rawTop.toInt()
+            .coerceIn(64, (mapHeightDp * 0.45f).toInt().coerceAtLeast(64))
         val bottom = (transitLineSheetHeightDp + 36f).toInt()
             .coerceIn(140, (mapHeightDp * 0.62f).toInt().coerceAtLeast(140))
         val side = 36
@@ -2149,7 +2184,7 @@ class AppModel {
         val runBounds = ExactTripFramePolicy.bounds(points) ?: return
         // Already framed closely inside the unobscured rect? Keep the camera exactly as is.
         val visible = map?.visibleBounds
-        if (visible != null && !runBounds.crossesDateLine) {
+        if (!force && visible != null && !runBounds.crossesDateLine) {
             val latSpan = (visible.latitudeNorth - visible.latitudeSouth).coerceAtLeast(0.0)
             val lngSpan = (visible.longitudeEast - visible.longitudeWest).coerceAtLeast(0.0)
             if (latSpan > 0.0 && lngSpan > 0.0) {
@@ -4057,6 +4092,17 @@ data class MapMeasure(val points: List<LatLng>) {
     val meters: Double get() = MeasurePath(points).meters
     val id: String get() = points.joinToString(":") { "${it.lat},${it.lng}" }.let { "measure:$it" }
 }
+
+/**
+ * F2 review: one stop board's UI state, owned by AppModel so it survives the board leaving
+ * composition during exact-trip inspection. Cleared only when the place sheet closes.
+ */
+data class StopBoardUiState(
+    val scrollPx: Int = 0,
+    val linesOpen: Boolean = false,
+    val filter: DepartureLine? = null,
+    val showMore: Boolean = false,
+)
 
 /** Full-line state: fallback data from the plan stays visible while the detailed service loads. */
 data class TransitLineState(

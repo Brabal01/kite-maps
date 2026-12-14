@@ -2071,15 +2071,34 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(Modifier.fillMaxWidth().onSizeChanged { measuredHeaderPx = it.height }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (ride != null) LineChip(ride)
+                    // F2 review: while the exact service loads, the tapped departure's own
+                    // mode/line chip shows immediately — never a blank header or a raw trip id.
+                    val boardingLeg = ride ?: state.boarding?.let { b ->
+                        TransitLeg(false, b.mode, routeType = b.routeType, line = b.line,
+                            color = b.color, textColor = b.textColor)
+                    }
+                    if (boardingLeg != null) LineChip(boardingLeg)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(if (state.loading && trip == null && ride == null) NavText.loadingLine else NavText.lineDetail,
                             fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             ride?.let { listOfNotNull(it.headsign?.let { h -> "→ $h" }, it.agencyName).joinToString(" · ") }
-                                ?: state.tripId,
+                                ?: state.boarding?.let { b ->
+                                    listOfNotNull(
+                                        b.headsign?.let { h -> "→ $h" },
+                                        b.depart?.let { Fmt.time(it) },
+                                        b.stopName.takeIf { it.isNotBlank() },
+                                    ).joinToString(" · ")
+                                }
+                                ?: "",
                             fontSize = KType.caption, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
+                        if (state.loading && state.boarding != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Text(NavText.loadingLine, fontSize = 11.sp, color = secondaryText, maxLines = 1)
+                            }
+                        }
                     }
                     if (model.transitLineManualCamera) {
                         Box(Modifier.size(44.dp).clip(CircleShape).tap { model.fitTransitLineTrip(force = true) }

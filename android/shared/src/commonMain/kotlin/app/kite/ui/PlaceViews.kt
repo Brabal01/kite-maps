@@ -24,8 +24,6 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -141,8 +139,19 @@ fun PlaceHeader(model: AppModel, place: Place) {
 @Composable
 fun PlaceBody(model: AppModel, place: Place) {
     if (place.isTransitStopSheet) {
-        // F2: saveable scroll so Back from an exact trip restores this board as it was.
-        val scrollState = rememberSaveable(place.id, saver = ScrollState.Saver) { ScrollState(0) }
+        // F2 review: scroll lives in AppModel (survives this branch leaving composition
+        // during exact-trip inspection) and is saved back on dispose while still selected.
+        val scrollState = remember(place.id) { ScrollState(model.stopBoardState(place.id).scrollPx) }
+        DisposableEffect(place.id, scrollState) {
+            onDispose {
+                if (model.selected?.id == place.id) {
+                    model.saveStopBoardState(
+                        place.id,
+                        model.stopBoardState(place.id).copy(scrollPx = scrollState.value),
+                    )
+                }
+            }
+        }
         Column(
             Modifier.fillMaxSize().verticalScroll(scrollState)
                 .padding(horizontal = KSpace.md).padding(bottom = 48.dp),
@@ -347,18 +356,6 @@ fun InfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String)
     }
 }
 
-private val departureLineSaver = listSaver<MutableState<DepartureLine?>, String>(
-    save = { state ->
-        val filter = state.value
-        if (filter == null) emptyList() else listOf(filter.vehicle.name, filter.line)
-    },
-    restore = { saved ->
-        mutableStateOf(
-            if (saved.size == 2) runCatching { DepartureLine(TransitLeg.Vehicle.valueOf(saved[0]), saved[1]) }.getOrNull() else null,
-        )
-    },
-)
-
 /** Next departures at a stop from Transitous, refreshed every 30 seconds while it's open. */
 @Composable
 fun DepartureBoard(model: AppModel, place: Place) {
@@ -376,9 +373,18 @@ fun DepartureBoard(model: AppModel, place: Place) {
     var nearbyHubs by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableStateOf(emptyList<TransitStopPlace>()) }
     var retry by remember(place.id, setting, primary, fallback, tappedStop?.pinId) { mutableIntStateOf(0) }
     var updated by remember(place.id, setting) { mutableStateOf<Long?>(null) }
-    var linesOpen by rememberSaveable(place.id, setting) { mutableStateOf(false) }
-    var filter by rememberSaveable(place.id, setting, saver = departureLineSaver) { mutableStateOf<DepartureLine?>(null) }
-    var showMore by rememberSaveable(place.id, setting) { mutableStateOf(false) }
+    // F2 review: board UI state is owned by AppModel (keyed by place) so Back from an exact
+    // trip restores scroll/filter exactly; it is cleared only by closePlace().
+    val savedBoard = model.stopBoardState(place.id)
+    var linesOpen by remember(place.id, setting) { mutableStateOf(savedBoard.linesOpen) }
+    var filter by remember(place.id, setting) { mutableStateOf<DepartureLine?>(savedBoard.filter) }
+    var showMore by remember(place.id, setting) { mutableStateOf(savedBoard.showMore) }
+    LaunchedEffect(place.id, linesOpen, filter, showMore) {
+        model.saveStopBoardState(
+            place.id,
+            model.stopBoardState(place.id).copy(linesOpen = linesOpen, filter = filter, showMore = showMore),
+        )
+    }
     LaunchedEffect(place.id, setting, primary, fallback, tappedStop?.pinId, retry) {
         fun boardStopId(stop: TransitStopPlace): String =
             if (stop.provider == TransitProvider.TRANSITOUS) stop.parentId.ifBlank { stop.id } else stop.id
@@ -592,6 +598,7 @@ fun DepartureBoard(model: AppModel, place: Place) {
                                     headsign = d.headsign, routeId = d.routeId, stopId = d.stopId, stopName = place.name,
                                     depart = d.time, serviceAt = d.time, provider = d.provider, serviceDate = d.serviceDate,
                                     platform = d.platform,
+                                    mode = d.mode, routeType = d.routeType, color = d.color, textColor = d.textColor,
                                 ))
                             }
                         }
