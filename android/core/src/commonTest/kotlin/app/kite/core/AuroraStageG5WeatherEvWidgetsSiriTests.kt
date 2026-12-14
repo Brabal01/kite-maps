@@ -72,6 +72,18 @@ class AuroraStageG5WeatherEvWidgetsSiriTests {
     }
 
     @Test
+    fun weatherCacheBucketIsStableWithinFiveMinuteWindow() {
+        val base = 1_800_000_000_000L
+        val keyA = RouteWeatherPolicy.cacheBucketKey("route1", base)
+        val keyB = RouteWeatherPolicy.cacheBucketKey("route1", base + 1L)
+        val keyC = RouteWeatherPolicy.cacheBucketKey("route1", base + 299_999L)
+        assertEquals(keyA, keyB)
+        assertEquals(keyA, keyC, "leave-now ticks inside one 5-minute bucket share one fetch")
+        assertFalse(keyA == RouteWeatherPolicy.cacheBucketKey("route1", base + 300_000L))
+        assertFalse(keyA == RouteWeatherPolicy.cacheBucketKey("route2", base))
+    }
+
+    @Test
     fun weatherStatusHorizonAndFreshness() {
         val now = 1_800_000_000_000L
         assertFalse(RouteWeatherPolicy.beyondHorizon(now + 3L * 86_400_000L, now))
@@ -164,9 +176,32 @@ class AuroraStageG5WeatherEvWidgetsSiriTests {
 
         val longPlan = EvChargeStopPlanner.plan(route, routeDistanceKm = 450.0, profile, chargers)
         assertTrue(longPlan.needsCharging)
-        assertEquals(listOf(130.0, 330.0), longPlan.stops.map { it.atKm })
+        // Subsequent legs respect the 15% reserve: 200 km × 85% = 170 km spacing.
+        assertEquals(listOf(130.0, 300.0), longPlan.stops.map { it.atKm })
         assertEquals("near-stop", longPlan.stops.first().candidates.first().id)
         assertTrue(longPlan.stops.first().candidates.none { it.id == "wrong" })
+    }
+
+    @Test
+    fun wayCenterAndType2ComboParseAsCcs150kw() {
+        // Real `out center tags` way shape + European CCS2 tagging.
+        val json = """
+            {"elements":[
+              {"type":"way","id":9,
+               "center":{"lat":49.591,"lon":17.251},
+               "tags":{"amenity":"charging_station","name":"Rychlonabíječka",
+                       "socket:type2_combo":"yes","socket:type2_combo:output":"150 kW",
+                       "socket:type2":"yes","operator":"CEZ"}}
+            ]}
+        """.encodeToByteArray()
+        val chargers = EvCharging.parseOverpassChargers(json)
+        assertEquals(1, chargers.size, "out-center ways must not be dropped")
+        assertEquals(EvConnectorType.CCS, EvConnectorType.ofOsmSocket("type2_combo"))
+        assertEquals(EvConnectorType.CCS, EvConnectorType.ofOsmSocket("type1_combo"))
+        assertEquals(EvConnectorType.CCS, EvConnectorType.ofOsmTagKey("socket:type2_combo"))
+        assertEquals(setOf(EvConnectorType.CCS, EvConnectorType.TYPE_2), chargers.single().connectors)
+        assertEquals(150, chargers.single().maxPowerKw)
+        assertTrue(chargers.single().location.lat > 49.59 && chargers.single().location.lat < 49.60)
     }
 
     @Test
@@ -197,6 +232,11 @@ class AuroraStageG5WeatherEvWidgetsSiriTests {
         assertEquals(WidgetDeepLinks.Target.Departures, WidgetDeepLinks.parse(WidgetDeepLinks.departures()))
         val saved = WidgetDeepLinks.Target.Saved("parking:123")
         assertEquals(saved, WidgetDeepLinks.parse(WidgetDeepLinks.encode(saved)))
+        val messy = WidgetDeepLinks.Target.Saved("stop 1/a:50%")
+        assertEquals(messy, WidgetDeepLinks.parse(WidgetDeepLinks.encode(messy)))
+        assertEquals("stop 1/a:50%", (WidgetDeepLinks.parse(WidgetDeepLinks.saved("stop 1/a:50%")) as WidgetDeepLinks.Target.Saved).id)
+        val messyStop = WidgetDeepLinks.Target.Stop("obehy", "stop 1/a:50%")
+        assertEquals(messyStop, WidgetDeepLinks.parse(WidgetDeepLinks.encode(messyStop)))
         val stop = WidgetDeepLinks.Target.Stop("obehy", "jdf:stop:42")
         assertEquals(stop, WidgetDeepLinks.parse(WidgetDeepLinks.encode(stop)))
         assertEquals(null, WidgetDeepLinks.parse("https://example.com/widget/home"))

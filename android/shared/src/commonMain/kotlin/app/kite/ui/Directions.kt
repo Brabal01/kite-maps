@@ -1595,7 +1595,7 @@ private fun EvChargingCard(model: AppModel, r: Route) {
     var socText by remember(profile) { mutableStateOf(profile?.currentSocPercent?.toString() ?: "") }
     var powerText by remember(profile) { mutableStateOf(profile?.minPowerKw?.toString() ?: "") }
     var connectors by remember(profile) { mutableStateOf(profile?.connectors ?: EvConnectorType.entries.toSet()) }
-    LaunchedEffect(r.id) { model.refreshEvChargers(r) }
+    LaunchedEffect(r.id, profile) { if (profile != null) model.refreshEvChargers(r) }
     Column(
         Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1671,8 +1671,8 @@ private fun EvChargingCard(model: AppModel, r: Route) {
             if (!plan.needsCharging) {
                 Text(
                     NavText.pick(
-                        "Dosah až ${plan.reachableKm.toInt()} km bez nabíjení.",
-                        "Reachable for about ${plan.reachableKm.toInt()} km without charging.",
+                        "Dosah až ${TripStatisticsCalculator.formatDistance(plan.reachableKm * 1000.0, Fmt.metric)} bez nabíjení.",
+                        "Reachable for about ${TripStatisticsCalculator.formatDistance(plan.reachableKm * 1000.0, Fmt.metric)} without charging.",
                     ),
                     fontSize = 13.sp, color = primaryText,
                 )
@@ -1680,8 +1680,8 @@ private fun EvChargingCard(model: AppModel, r: Route) {
             plan.stops.forEach { stop ->
                 Text(
                     NavText.pick(
-                        "Nabíjecí zastávka asi po ${stop.atKm.toInt()} km:",
-                        "Charge stop after about ${stop.atKm.toInt()} km:",
+                        "Nabíjecí zastávka asi po ${TripStatisticsCalculator.formatDistance(stop.atKm * 1000.0, Fmt.metric)}:",
+                        "Charge stop after about ${TripStatisticsCalculator.formatDistance(stop.atKm * 1000.0, Fmt.metric)}:",
                     ),
                     fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
                 )

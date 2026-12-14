@@ -20,7 +20,9 @@ enum class EvConnectorType(val key: String) {
             val v = value.trim().lowercase().replace('-', '_').replace(' ', '_')
             return when {
                 v.contains("chademo") -> CHADEMO
-                v.contains("ccs") -> CCS
+                // CCS2 is tagged socket:type2_combo across Europe — combo/ccs must win
+                // over the bare type2 substring or every CCS fast charger vanishes.
+                v.contains("combo") || v.contains("ccs") -> CCS
                 v.contains("nacs") || v.contains("tesla") -> NACS
                 v.contains("type2") || v.contains("type_2") || v == "mennekes" -> TYPE_2
                 else -> null
@@ -113,7 +115,7 @@ object EvCharging {
                 name = (tags["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "Charging station",
                 location = location,
                 connectors = connectors,
-                maxPowerKw = parseMaxPowerKw(tags["maxpower"] as? String),
+                maxPowerKw = parseChargerPowerKw(tags),
                 operatorName = (tags["operator"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
                 distanceFromRouteMeters = if (routeLine != null && cum != null) {
                     Geo.project(location, routeLine, cum).offset
@@ -125,6 +127,13 @@ object EvCharging {
     }
 
     private fun nodeLocation(element: Map<String, Any?>): LatLng? {
+        // `out center` ways (our query) carry only "center" — without this, every
+        // way charging station was silently dropped.
+        element["center"].asMap()?.let { center ->
+            val lat = center["lat"].num()
+            val lng = center["lon"].num()
+            if (lat != null && lng != null) return LatLng(lat, lng)
+        }
         val lat = element["lat"].num()
         val lng = element["lon"].num()
         if (lat != null && lng != null) return LatLng(lat, lng)
@@ -144,6 +153,15 @@ object EvCharging {
     fun parseMaxPowerKw(raw: String?): Int? {
         val digits = raw?.filter { it.isDigit() || it == '.' }?.takeIf { it.isNotBlank() } ?: return null
         return digits.toDoubleOrNull()?.toInt()?.takeIf { it > 0 }
+    }
+
+    /** Best known power across maxpower / output / any socket:*:output tag. */
+    fun parseChargerPowerKw(tags: Map<String, Any?>): Int? {
+        val candidates = listOfNotNull(
+            tags["maxpower"] as? String,
+            tags["output"] as? String,
+        ) + tags.entries.filter { it.key.contains(":output") }.mapNotNull { it.value as? String }
+        return candidates.mapNotNull { parseMaxPowerKw(it) }.maxOrNull()
     }
 
     /** Compatible = a shared connector, and known power meets the profile floor. */
@@ -190,6 +208,9 @@ object EvChargeStopPlanner {
         }
         val compatible = EvCharging.compatibleChargers(chargers, profile)
         val cum = Geo.cumulative(routeLine)
+        // Subsequent legs respect the reserve: charge to full, drive to reserve, repeat.
+        val legKm = profile.usableRangeKm * (100 - profile.reserveSocPercent).coerceAtLeast(10) / 100.0
+        if (legKm <= 0.0) return EvChargeStopPlan(needsCharging = true, reachableKm = reachable, stops = emptyList())
         val stops = mutableListOf<EvChargeStop>()
         var atKm = reachable
         while (atKm < routeDistanceKm) {
@@ -198,7 +219,7 @@ object EvChargeStopPlanner {
                 .sortedBy { it.location.distanceTo(point) }
                 .take(3)
             stops += EvChargeStop(atKm = atKm, point = point, candidates = near)
-            atKm += profile.usableRangeKm
+            atKm += legKm
             if (stops.size > 20) break
         }
         return EvChargeStopPlan(needsCharging = true, reachableKm = reachable, stops = stops)

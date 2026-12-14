@@ -905,11 +905,9 @@ class AppModel {
             WidgetDeepLinks.Target.Home -> perform(LaunchKind.HOME)
             WidgetDeepLinks.Target.Work -> perform(LaunchKind.WORK)
             WidgetDeepLinks.Target.Car -> perform(LaunchKind.CAR)
-            WidgetDeepLinks.Target.Favorites -> {
-                tab = AppTab.SAVED
-                mapTick++
-            }
-            WidgetDeepLinks.Target.Departures -> openNearbyDepartures()
+            // G5 review: widget shortcuts ride the same cold-start queue as Siri.
+            WidgetDeepLinks.Target.Favorites -> perform(LaunchKind.FAVORITES)
+            WidgetDeepLinks.Target.Departures -> perform(LaunchKind.DEPARTURES)
             is WidgetDeepLinks.Target.Saved -> {
                 val place = settings.saved.firstOrNull { it.id == target.id }
                     ?: settings.recentPlaces.firstOrNull { it.id == target.id }
@@ -3813,7 +3811,7 @@ class AppModel {
     private var weatherFetchedAt = 0L
 
     fun maybeFetchRouteWeather(route: Route, departureMillis: Long) {
-        val key = "${route.id}@$departureMillis"
+        val key = RouteWeatherPolicy.cacheBucketKey(route.id, departureMillis)
         if (weatherRouteKey == key && routeWeather != null && nowMillis() - weatherFetchedAt < 15 * 60_000L) return
         weatherRouteKey = key
         val points = RouteWeatherPolicy.checkpoints(route.polyline, departureMillis, route.durationSeconds)

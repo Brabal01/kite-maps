@@ -75,6 +75,13 @@ object RouteWeatherPolicy {
     fun beyondHorizon(etaMillis: Long, fetchedAtMillis: Long): Boolean =
         etaMillis - fetchedAtMillis > HORIZON_MS
 
+    /**
+     * Weather cache bucket: "leave now" departures bucket to 5-minute windows so
+     * repeated frameRoute() calls within the freshness window reuse one fetch.
+     */
+    fun cacheBucketKey(routeId: String, departureMillis: Long): String =
+        "$routeId@${departureMillis / 300_000L}"
+
     fun hazardsFor(weatherCode: Int?, windSpeedKmh: Double?, precipitationProbability: Int?): Set<WeatherHazard> {
         val out = mutableSetOf<WeatherHazard>()
         when (weatherCode) {

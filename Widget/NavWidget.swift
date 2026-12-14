@@ -33,11 +33,38 @@ struct QuickLaunchProvider: TimelineProvider {
     }
 }
 
-private func quickLinkLabel(_ text: String, url: String) -> some View {
-    Link(destination: URL(string: url) ?? URL(string: "kite://widget/home")!) {
-        Text(text)
-            .font(.system(size: 15, weight: .semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
+/// iOS 17+ requires containerBackground; iOS 16.2 falls back to a plain background.
+private struct KiteWidgetBackground: View {
+    var body: some View {
+        Color(.systemBackground)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func kiteWidgetBackground() -> some View {
+        if #available(iOS 17.0, *) {
+            self.containerBackground(for: .widget) {
+                KiteWidgetBackground()
+            }
+        } else {
+            self.background(KiteWidgetBackground())
+        }
+    }
+}
+
+private func quickTile(systemImage: String, label: String, urlString: String) -> some View {
+    Link(destination: URL(string: urlString) ?? URL(string: "kite://widget/home")!) {
+        VStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.system(size: 20, weight: .semibold))
+            Text(label)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .padding(.vertical, 6)
     }
 }
 
@@ -45,13 +72,8 @@ struct KiteDestinationsWidget: Widget {
     let kind = "KiteDestinationsWidget"
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: QuickLaunchProvider()) { _ in
-            VStack(spacing: 6) {
-                quickLinkLabel("Home", url: "kite://widget/home")
-                quickLinkLabel("Work", url: "kite://widget/work")
-                quickLinkLabel("Find my car", url: "kite://widget/car")
-                quickLinkLabel("Favorites", url: "kite://widget/favorites")
-            }
-            .padding(12)
+            DestinationsWidgetView()
+                .kiteWidgetBackground()
         }
         .configurationDisplayName("Kite Destinations")
         .description("Quick directions home, to work, and back to your car.")
@@ -59,19 +81,58 @@ struct KiteDestinationsWidget: Widget {
     }
 }
 
+private struct DestinationsWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        if family == .systemSmall {
+            // Small widgets honor only .widgetURL (multiple Links are ignored):
+            // one clean quick-launch card that fits the 158pt square.
+            VStack(spacing: 6) {
+                Image(systemName: "house.fill")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundColor(teal)
+                Text("Kite")
+                    .font(.system(size: 17, weight: .bold))
+                Text("Directions")
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .widgetURL(URL(string: "kite://widget/home"))
+        } else {
+            // Medium: a 2×2 grid of 52pt tiles (~128pt tall, zero clipping).
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    quickTile(systemImage: "house.fill", label: "Home", urlString: "kite://widget/home")
+                    quickTile(systemImage: "briefcase.fill", label: "Work", urlString: "kite://widget/work")
+                }
+                HStack(spacing: 8) {
+                    quickTile(systemImage: "car.fill", label: "Find my car", urlString: "kite://widget/car")
+                    quickTile(systemImage: "star.fill", label: "Favorites", urlString: "kite://widget/favorites")
+                }
+            }
+            .padding(10)
+        }
+    }
+}
+
 struct KiteDeparturesWidget: Widget {
     let kind = "KiteDeparturesWidget"
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: QuickLaunchProvider()) { _ in
-            VStack(spacing: 6) {
-                quickLinkLabel("Nearby departures", url: "kite://widget/departures")
-                quickLinkLabel("Saved favorites", url: "kite://widget/favorites")
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    quickTile(systemImage: "tram.fill", label: "Nearby departures", urlString: "kite://widget/departures")
+                    quickTile(systemImage: "star.fill", label: "Saved favorites", urlString: "kite://widget/favorites")
+                }
                 Text("Live times load in Kite.")
                     .font(.system(size: 12))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
             }
-            .padding(12)
+            .padding(10)
+            .kiteWidgetBackground()
         }
         .configurationDisplayName("Kite Departures")
         .description("Open Kite at nearby departures and saved favorites.")

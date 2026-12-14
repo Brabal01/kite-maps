@@ -44,7 +44,9 @@ object WidgetDeepLinks {
         val link = Link(url)
         if (link.scheme?.lowercase() != SCHEME) return null
         if (link.host?.lowercase() != HOST) return null
-        val segments = link.path.split('/').filter { it.isNotEmpty() }
+        // Decode per segment from the RAW path: Link.path is pre-decoded, which would
+        // turn an encoded %2F inside an id back into a segment boundary.
+        val segments = link.rawPath.split('/').filter { it.isNotEmpty() }.map { Link.pct(it) }
         return when (segments.firstOrNull()?.lowercase()) {
             "home" -> Target.Home
             "work" -> Target.Work
