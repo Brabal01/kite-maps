@@ -116,6 +116,27 @@ class AuroraStageG1LiveActivityTests {
     }
 
     @Test
+    fun reroutingPayloadClearsStaleGuidance() {
+        val en = payload(distance = "300 m", road = "Main Street", rerouting = true)
+        assertEquals("", en.distance)
+        assertEquals("…", en.compactDistance)
+        assertEquals("Rerouting…", en.instruction)
+        assertEquals(null, en.road)
+        assertEquals("arrow.triangle.2.circlepath", en.symbol)
+        assertEquals(30, en.staleAfterSeconds)
+        val cz = payload(distance = "300 m", road = "Main Street", rerouting = true, czech = true)
+        assertEquals("Přepočítávám…", cz.instruction)
+        assertEquals("", cz.distance)
+        assertEquals("…", cz.compactDistance)
+        // Arrival label stays clean and localized alongside the cleared reroute state.
+        val arrivedCz = payload(arrived = true, czech = true)
+        assertEquals("V cíli", arrivedCz.arrivedLabel)
+        assertEquals("Cíl", arrivedCz.arrivedShort)
+        assertEquals("arrow.turn.up.left", arrivedCz.symbol, "arrival keeps the caller's symbol")
+        assertEquals("Main Street", arrivedCz.road)
+    }
+
+    @Test
     fun lifecycleStartUpdateRerouteArriveCancelRestartAndOrphans() {
         var state = LiveActivityLifecycle.started(destination = "Home")
         assertEquals(LiveActivityState.Phase.ACTIVE, state.phase)

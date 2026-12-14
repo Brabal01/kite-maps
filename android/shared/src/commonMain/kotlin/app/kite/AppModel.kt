@@ -3092,7 +3092,7 @@ class AppModel {
                 }
             }
         }
-        n.onRouteChanged = { mapTick++ }
+        n.onRouteChanged = { if (nav === n) driveNote(n); mapTick++ }
         n.onEstimate = { f ->
             val current = transitJourney
             if (nav === n && current != null && current.plan.trip.id == state.plan.trip.id &&
@@ -3162,6 +3162,9 @@ class AppModel {
         // end a preview that can no longer be matched to the new geometry.
         n.onRouteChanged = {
             if (nav === n) {
+                // G1 review: an adopted reroute/alternative pushes to the Live Activity now
+                // (the policy bypasses its 2s throttle on the route-revision change).
+                driveNote(n)
                 fitGeneration++
                 // D9 Drive -> Walk (and back): keep the compass heading stream in sync with
                 // the adopted route's mode so walking guidance has live headings.
@@ -3216,7 +3219,7 @@ class AppModel {
         rememberTrip(n)
         location.setNavigating(true, walking = n.route.mode == TravelMode.WALK)
         DriveSession.start(n.destination.name)
-        location.last?.let { n.handle(it); followCamera(n, it, animated = false) }
+        location.last?.let { n.handle(it); driveNote(n); followCamera(n, it, animated = false) }
     }
 
     fun requestAlternativeRoutes() {
@@ -3722,7 +3725,8 @@ class AppModel {
 
     /** The next turn and arrival time on the lock screen: Android's drive notification, the iPhone's Live Activity. */
     private fun driveNote(n: Navigator) {
-        if (n.progress == null) return
+        // G1 review: rerouting/arrival must push even before progress exists.
+        if (n.progress == null && !n.rerouting && !n.arrived) return
         DriveSession.show(TurnStates.of(n))
     }
 

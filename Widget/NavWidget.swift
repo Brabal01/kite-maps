@@ -39,14 +39,16 @@ struct NavLiveActivity: Widget {
                     Image(systemName: symbolName(s))
                         .font(.system(size: 38, weight: .bold))
                         .foregroundColor(symbolTint(s))
+                        .opacity(context.isStale ? 0.55 : 1.0)
                         .padding(.leading, 6)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(s.arrived ? "" : s.distance)
+                    Text(s.arrived || s.rerouting ? "" : s.distance)
                         .font(.system(size: 26, weight: .heavy))
                         .lineLimit(1)
                         .minimumScaleFactor(0.65)
                         .monospacedDigit()
+                        .opacity(context.isStale ? 0.55 : 1.0)
                         .padding(.trailing, 6)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
@@ -59,7 +61,7 @@ struct NavLiveActivity: Widget {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                             }
-                            Text(s.etaLabel)
+                            Text(s.arrived ? context.attributes.destination : s.etaLabel)
                                 .font(.system(size: 15, weight: .medium))
                                 .layoutPriority(1)
                                 .monospacedDigit()
@@ -68,18 +70,22 @@ struct NavLiveActivity: Widget {
                         .foregroundColor(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(context.isStale ? 0.55 : 1.0)
                     .padding(.horizontal, 6)
                 }
             } compactLeading: {
                 Image(systemName: symbolName(s)).font(.system(size: 16, weight: .bold)).foregroundColor(symbolTint(s))
+                    .opacity(context.isStale ? 0.55 : 1.0)
             } compactTrailing: {
-                Text(s.arrived ? s.arrivedShort : s.compactDistance)
+                Text(s.rerouting ? "…" : (s.arrived ? s.arrivedShort : s.compactDistance))
                     .font(.system(size: 15, weight: .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .monospacedDigit()
+                    .opacity(context.isStale ? 0.55 : 1.0)
             } minimal: {
                 Image(systemName: symbolName(s)).font(.system(size: 15, weight: .bold)).foregroundColor(symbolTint(s))
+                    .opacity(context.isStale ? 0.55 : 1.0)
             }
         }
     }

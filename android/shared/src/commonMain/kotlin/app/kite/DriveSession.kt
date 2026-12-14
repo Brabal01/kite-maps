@@ -43,10 +43,15 @@ object TurnStates {
         val p = n.progress
         val m = n.nextManeuver
         val left = p?.remainingSeconds ?: n.route.durationSeconds
+        val reroutingNow = n.rerouting && !n.arrived
         val title: String
         val text: String
         if (n.arrived) {
             title = "You have arrived"; text = n.destination.name
+        } else if (reroutingNow) {
+            // G1 review: stale turn guidance clears while rerouting (Android text too).
+            title = LiveActivityPolicy.reroutingLabel(AppSettings.appLanguage == AppLanguage.CS)
+            text = n.destination.name
         } else {
             title = if (m == null || p == null) "To ${n.destination.name}" else "${Fmt.distance(p.distanceToNext)} · ${SpokenText.forScreen(m.instruction)}"
             text = if (p == null) "Tap to go back to the map" else "Arrive ${Fmt.arrival(p.remainingSeconds)} · ${Fmt.distance(p.remainingMeters)} to go"
@@ -55,14 +60,18 @@ object TurnStates {
         val distance = p?.let { Fmt.distance(it.distanceToNext) } ?: ""
         val arrivalClock = Fmt.arrival(left)
         return TurnState(title, text,
-            symbol = m?.let { symbol(it.type) } ?: "arrow.up",
-            distance = distance,
-            instruction = if (n.arrived) LiveActivityPolicy.arrivedLabel(czech) else Banner.headline(m),
-            road = if (n.arrived) null else m?.road,
+            symbol = if (reroutingNow) "arrow.triangle.2.circlepath" else m?.let { symbol(it.type) } ?: "arrow.up",
+            distance = if (reroutingNow) "" else distance,
+            instruction = when {
+                n.arrived -> LiveActivityPolicy.arrivedLabel(czech)
+                reroutingNow -> LiveActivityPolicy.reroutingLabel(czech)
+                else -> Banner.headline(m)
+            },
+            road = if (n.arrived || reroutingNow) null else m?.road,
             arrival = arrivalClock,
             arrived = n.arrived,
             type = if (n.arrived) ManeuverType.ARRIVE else m?.type ?: ManeuverType.STRAIGHT,
-            compactDistance = LiveActivityPolicy.compactDistance(distance),
+            compactDistance = if (reroutingNow) "…" else LiveActivityPolicy.compactDistance(distance),
             etaLabel = LiveActivityPolicy.etaLabel(arrivalClock, czech),
             arrivedShort = LiveActivityPolicy.arrivedShort(czech),
             rerouting = n.rerouting,

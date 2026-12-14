@@ -44,11 +44,13 @@ object LiveActivityPolicy {
         arrived: Boolean,
         routeRevision: Long,
     ): LiveTurnPayload = LiveTurnPayload(
-        symbol = symbol,
-        distance = distance,
-        compactDistance = compactDistance(distance),
-        instruction = instruction,
-        road = road,
+        // G1 review: while rerouting, stale guidance to the missed turn is CLEARED —
+        // never shown as if still valid. Arrival keeps its own honest labels below.
+        symbol = if (rerouting && !arrived) "arrow.triangle.2.circlepath" else symbol,
+        distance = if (rerouting && !arrived) "" else distance,
+        compactDistance = if (rerouting && !arrived) "…" else compactDistance(distance),
+        instruction = if (rerouting && !arrived) reroutingLabel(czech) else instruction,
+        road = if (rerouting && !arrived) null else road,
         arrival = arrival,
         etaLabel = etaLabel(arrival, czech),
         arrivedLabel = arrivedLabel(czech),
