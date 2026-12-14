@@ -116,6 +116,10 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
     val ctx = Phone
     var showSteps by remember { mutableStateOf(false) }
     var showAlong by remember { mutableStateOf(false) }
+    var showLiveShare by remember { mutableStateOf(false) }
+    var liveRecipient by remember { mutableStateOf("") }
+    var liveMinutes by remember { mutableStateOf<Int?>(30) }
+    var liveUntilArrival by remember { mutableStateOf(false) }
     var confirmEnd by remember { mutableStateOf(false) }
     // Screenshot run: the end trip question.
     if (DemoScript.step == "endtrip") LaunchedEffect(Unit) { kotlinx.coroutines.delay(4000); confirmEnd = true }
@@ -167,8 +171,16 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
     )
 
     fun etaText(): String {
+        // G7: one-time ETA snapshot via the shared localized formatter (explicit tap only).
         val left = nav.progress?.remainingSeconds ?: nav.route.durationSeconds
-        return "On my way to ${nav.destination.name}, arriving around ${Fmt.arrival(left)} (${Fmt.duration(left)} away).\n${nav.destination.shareUrl}"
+        val remaining = nav.progress?.remainingMeters
+        val snapshot = OneTimeEtaShare.format(
+            destination = nav.destination.name,
+            remainingDistance = remaining?.let { Fmt.distance(it) } ?: "",
+            etaClock = Fmt.arrival(left),
+            czech = AppSettings.appLanguage == AppLanguage.CS,
+        )
+        return "$snapshot\n${nav.destination.shareUrl}"
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -862,6 +874,57 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         }
     }
 
+    if (showLiveShare) {
+        AlertDialog(
+            onDismissRequest = { showLiveShare = false },
+            title = { Text(NavText.pick("Živé sdílení cesty", "Live trip sharing")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(LiveTripShareCoordinator.backendExplanation(AppSettings.appLanguage == AppLanguage.CS),
+                        fontSize = 13.sp, color = secondaryText)
+                    OutlinedTextField(
+                        value = liveRecipient,
+                        onValueChange = { liveRecipient = it },
+                        singleLine = true,
+                        label = { Text(NavText.pick("Příjemce", "Recipient")) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(15, 30, 60).forEach { minutes ->
+                            val active = !liveUntilArrival && liveMinutes == minutes
+                            Text(
+                                "$minutes min", fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) Color.White else primaryText,
+                                modifier = Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                                    .background(if (active) Aurora.accent(LocalDark.current) else Vela.chip(LocalDark.current))
+                                    .tap { liveMinutes = minutes; liveUntilArrival = false }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                            )
+                        }
+                        Text(
+                            NavText.pick("Do příjezdu", "Until arrival"), fontSize = 13.sp,
+                            fontWeight = if (liveUntilArrival) FontWeight.Bold else FontWeight.Medium,
+                            color = if (liveUntilArrival) Color.White else primaryText,
+                            modifier = Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                                .background(if (liveUntilArrival) Aurora.accent(LocalDark.current) else Vela.chip(LocalDark.current))
+                                .tap { liveUntilArrival = true }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.startLiveTripShare(liveRecipient, liveMinutes, liveUntilArrival)
+                    showLiveShare = false
+                }) { Text(NavText.pick("Zahájit sdílení", "Start sharing")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLiveShare = false }) { Text(NavText.cancel) }
+            },
+        )
+    }
     if (showAlong) AlongRouteSheet(model, nav) { showAlong = false }
     if (showSteps) {
         TripSheet("Your trip", "Done", { showSteps = false }) {
@@ -871,6 +934,35 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                     TripAction(Icons.Filled.Search, "Find on route") { showSteps = false; showAlong = true }
                     TripAction(Icons.Filled.Share, "Share ETA") { ctx.share(etaText()) }
                     TripAction(Icons.Filled.ZoomOutMap, "Overview") { showSteps = false; model.overviewNav() }
+                }
+                // G7: live trip sharing is opt-in and local-only in this build — the one-time
+                // ETA snapshot above works immediately; continuous tracking needs a relay.
+                val liveSession = model.liveTripShare
+                Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        NavText.pick("Živé sdílení cesty", "Live trip sharing"),
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                    )
+                    Text(
+                        LiveTripShareCoordinator.backendExplanation(AppSettings.appLanguage == AppLanguage.CS),
+                        fontSize = 13.sp, color = secondaryText,
+                    )
+                    if (liveSession != null && liveSession.active) {
+                        Text(
+                            "${NavText.pick("Sdíleno s", "Sharing with")} ${liveSession.recipient} · " +
+                                if (liveSession.untilArrival) NavText.pick("do příjezdu", "until arrival")
+                                else NavText.pick("dočasně", "temporarily"),
+                            fontSize = 13.sp, color = primaryText,
+                        )
+                        PillButton(NavText.pick("Zastavit sdílení", "Stop sharing"), Icons.Filled.Close) {
+                            model.revokeLiveTripShare()
+                        }
+                    } else {
+                        PillButton(NavText.pick("Sdílet živě", "Share live trip"), Icons.Filled.Share) {
+                            showLiveShare = true
+                        }
+                    }
                 }
                 StepsList(nav.route, nav.progress?.nextIndex ?: 0)
             }

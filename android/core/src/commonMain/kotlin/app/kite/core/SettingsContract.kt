@@ -162,6 +162,7 @@ object SettingsFeatureRoles {
 enum class SettingsSection(val title: LocalizedText, val role: FeatureRole) {
     MENU(LocalizedText("Nastavení", "Settings"), FeatureRole.SETTINGS),
     DRIVING(LocalizedText("Jízda", "Driving"), FeatureRole.NAVIGATION),
+    TRIP_HISTORY(LocalizedText("Historie cest a statistiky", "Trip history & statistics"), FeatureRole.NAVIGATION),
     TRANSIT(LocalizedText("Veřejná doprava", "Public transport"), FeatureRole.TRANSIT),
     CAMERAS(LocalizedText("Radary a kamery", "Cameras"), FeatureRole.SPEED_CAMERAS),
     WAZE(LocalizedText("Dopravní hlášení", "Road alerts"), FeatureRole.ROAD_ALERTS),
@@ -192,7 +193,7 @@ object SettingsMenuModel {
         ),
         SettingsMenuGroup(
             LocalizedText("Navigace", "Navigation"),
-            listOf(SettingsSection.DRIVING),
+            listOf(SettingsSection.DRIVING, SettingsSection.TRIP_HISTORY),
         ),
         SettingsMenuGroup(
             LocalizedText("Veřejná doprava", "Public transit"),
@@ -225,6 +226,7 @@ object SettingsCopy {
         SettingsSection.MAP -> LocalizedText("Motiv, jednotky, vykreslování a zoom", "Theme, units, renderer and zoom").text(lang)
         SettingsSection.PLACES -> LocalizedText("Domov a práce pro rychlé trasy", "Home and work for one-tap routes").text(lang)
         SettingsSection.DRIVING -> LocalizedText("Trasy, čisté zóny a hlas", "Routes, clean air and voice").text(lang)
+        SettingsSection.TRIP_HISTORY -> LocalizedText("Místní historie a statistiky cest", "Local trip history and statistics").text(lang)
         SettingsSection.TRANSIT -> LocalizedText("Zdroj, linky, zastávky a živá vozidla", "Provider, lines, stops and live vehicles").text(lang)
         SettingsSection.CAMERAS -> LocalizedText("Rychlost, značky a dohled", "Speed, plates and surveillance").text(lang)
         SettingsSection.WAZE -> LocalizedText("Hlášení řidičů a policejní riziko", "Drivers' reports and police risk").text(lang)
@@ -261,6 +263,7 @@ data class SettingsSummaryInput(
     val noGoogle: Boolean = false,
     val offlineRegionCount: Int = 0,
     val offlineBytesLabel: String = "",
+    val tripHistoryLabel: String = "",
 )
 
 /** One place for every menu value, so every subpage entry shows a real current state. */
@@ -274,6 +277,9 @@ object SettingsSummaries {
             else -> LocalizedText("Nenastaveno", "Not set").text(lang)
         }
         SettingsSection.DRIVING -> s.defaultModeLabel
+        SettingsSection.TRIP_HISTORY -> s.tripHistoryLabel.ifBlank {
+            LocalizedText("Žádné cesty", "No trips").text(lang)
+        }
         SettingsSection.TRANSIT -> s.transitProviderLabel
         SettingsSection.CAMERAS -> countOn(
             listOf(s.speedCameras, s.plateCameras, s.surveillanceCameras), lang,
@@ -402,6 +408,11 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("transitLineColorMode", "by_mode"),
         // Stage G-3 optional addition (default empty; historical keys/defaults unchanged).
         SettingsPreferenceSpec("offlineRegions", "[]"),
+        // Stage G-4 optional additions (backward-compatible defaults; historical block frozen).
+        SettingsPreferenceSpec("privateMode", "false"),
+        SettingsPreferenceSpec("tripHistory", "[]"),
+        SettingsPreferenceSpec("parkingTimer", "null"),
+        SettingsPreferenceSpec("parkingNote", ""),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()
@@ -410,5 +421,7 @@ object SettingsPreferenceContract {
 
     /** True only when every key is unique and every historical key is still registered. */
     fun validate(): Boolean =
-        specs.size == keys.size && specs.all { it.key.isNotBlank() && it.defaultValue.isNotBlank() }
+        specs.size == keys.size && specs.all {
+            it.key.isNotBlank() && (it.defaultValue.isNotBlank() || it.key == "parkingNote")
+        }
 }

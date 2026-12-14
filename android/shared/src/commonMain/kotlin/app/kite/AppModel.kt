@@ -1112,7 +1112,15 @@ class AppModel {
                 LaunchKind.CAR -> settings.parking
             }
             if (target == null) {
-                if (kind == LaunchKind.CAR) { nav?.say("No parking spot saved yet.") ?: run { notice = "No parking spot saved yet. Tap P on the map when you park." } }
+                if (kind == LaunchKind.CAR) {
+                    // G10 audit: FindMyCarIntent with no saved car → clear localized notice.
+                    val message = if (AppLanguageChoice.language == AppLanguage.CS) {
+                        "Žádné uložené místo auta. Klepněte na P na mapě, když zaparkujete."
+                    } else {
+                        "No parking spot saved yet. Tap P on the map when you park."
+                    }
+                    nav?.say(message) ?: run { notice = message }
+                }
                 // Mid-drive, keep the trip going: a picker on top of it, cancelled, would lose it.
                 else if (nav != null) nav?.say("No ${if (kind == LaunchKind.HOME) "home" else "work"} address saved yet. Set it in Saved after this drive.")
                 else picking = if (kind == LaunchKind.HOME) PickKind.HOME else PickKind.WORK
@@ -1177,7 +1185,52 @@ class AppModel {
     fun clearParking() {
         if (selected?.id == settings.parking?.id) selected = null
         if (notice?.startsWith("Parking spot saved") == true) notice = null
+        // G10/G11: clearing the spot also cancels the timer + pending notification.
+        cancelParkingTimer()
         settings.parking = null
+        settings.parkingNote = ""
+        mapTick++
+    }
+
+    /** G10: edit the parking note (level/zone/bay) and optionally rename the spot. */
+    fun updateParkingNote(note: String, rename: String? = null) {
+        settings.parkingNote = note
+        if (!rename.isNullOrBlank()) {
+            settings.parking = settings.parking?.copy(name = rename.trim())
+        }
+        settings.parkingTimer?.let { timer ->
+            val updated = timer.copy(note = note)
+            settings.parkingTimer = updated
+            ParkingReminder.schedule(updated) { status ->
+                settings.parkingTimer = settings.parkingTimer?.copy(notificationStatus = status)
+                mapTick++
+            }
+        }
+        mapTick++
+    }
+
+    /** G10: one-tap walking directions back to the parked car (same path as FindMyCarIntent). */
+    fun directionsToParkedCar() = perform(LaunchKind.CAR)
+
+    /** G11: set/replace the parking timer (permission requested only now, by the bridge). */
+    fun setParkingTimer(durationMinutes: Int) {
+        val state = ParkingTimerPolicy.create(
+            nowMillis = nowMillis(),
+            durationMinutes = durationMinutes,
+            note = settings.parkingNote,
+        )
+        settings.parkingTimer = state
+        ParkingReminder.schedule(state) { status ->
+            settings.parkingTimer = settings.parkingTimer?.copy(notificationStatus = status)
+            mapTick++
+        }
+        mapTick++
+    }
+
+    fun cancelParkingTimer() {
+        settings.parkingTimer = null
+        ParkingReminder.cancel()
+        mapTick++
     }
 
     /** Long press: a dropped pin with the address there. */
@@ -2824,7 +2877,9 @@ class AppModel {
 
     /** End the transit itinerary; the planning sheet stays available for another trip. */
     fun endTransitJourney() {
-        if (transitJourney == null) return
+        val finished = transitJourney ?: return
+        // G8: only a completed transit journey is recorded (cancelled rides are not trips).
+        if (finished.done) recordCompletedTransitTrip(finished)
         stopTransitNavigation()
         transitJourney = null
         transitStartError = null
@@ -3228,6 +3283,7 @@ class AppModel {
         rememberTrip(n)
         location.setNavigating(true, walking = n.route.mode == TravelMode.WALK)
         DriveSession.start(n.destination.name)
+        navigationStartedAtMs = nowMillis()
         companionStart(n.destination.name)
         location.last?.let { n.handle(it); driveNote(n); followCamera(n, it, animated = false) }
     }
@@ -3595,6 +3651,97 @@ class AppModel {
         mapTick++
     }
 
+    /** G8: when the current road navigation started (trip-history duration source). */
+    private var navigationStartedAtMs = 0L
+
+    /** G7: opt-in live trip share session (local contract only — see TripSharingPolicy). */
+    var liveTripShare by mutableStateOf<LiveTripShareSession?>(null); private set
+
+    fun startLiveTripShare(recipient: String, durationMinutes: Int?, untilArrival: Boolean) {
+        val n = nav ?: return
+        val session = LiveTripShareCoordinator.start(
+            recipient = recipient,
+            destination = n.destination.name,
+            durationMinutes = durationMinutes,
+            untilArrival = untilArrival,
+            nowMillis = nowMillis(),
+            privateMode = settings.privateMode,
+            generation = (liveTripShare?.generation ?: 0L) + 1L,
+        )
+        if (session == null) {
+            notice = if (settings.privateMode) {
+                LiveTripShareCoordinator.blockedInPrivateMode(AppSettings.appLanguage == AppLanguage.CS)
+            } else if (AppSettings.appLanguage == AppLanguage.CS) {
+                "Zadejte příjemce a dobu sdílení."
+            } else {
+                "Choose a recipient and a sharing duration."
+            }
+            mapTick++
+            return
+        }
+        liveTripShare = session
+        notice = LiveTripShareCoordinator.backendExplanation(AppSettings.appLanguage == AppLanguage.CS)
+        mapTick++
+    }
+
+    fun revokeLiveTripShare() {
+        liveTripShare = liveTripShare?.let { LiveTripShareCoordinator.revoke(it) }
+        mapTick++
+    }
+
+    /** G4: private mode toggle — recording stops immediately and live share revokes. */
+    fun setPrivateMode(on: Boolean) {
+        settings.privateMode = on
+        if (on) {
+            liveTripShare = LiveTripShareCoordinator.applyPrivateMode(liveTripShare, true)
+        }
+        mapTick++
+    }
+
+    /** G8: record the finished road trip locally (private/simulated/short rules in core). */
+    private fun recordCompletedTrip(n: Navigator) {
+        val endedAt = nowMillis()
+        val distance = n.progress?.alongMeters ?: if (n.arrived) n.route.distanceMeters else 0.0
+        if (!TripHistoryStore.shouldRecord(settings.privateMode, DemoScript.active, distance, n.arrived)) return
+        val startedAt = navigationStartedAtMs.takeIf { it > 0L } ?: (endedAt - (n.route.durationSeconds * 1000).toLong())
+        val origin = n.route.polyline.firstOrNull()
+        val entry = TripHistoryEntry(
+            id = "trip-$endedAt",
+            startedAtMillis = startedAt,
+            endedAtMillis = endedAt,
+            mode = TripHistoryEntry.fromTravelMode(n.route.mode),
+            originName = origin?.let { fmt("%.4f, %.4f", it.lat, it.lng) } ?: "",
+            destinationName = n.destination.name,
+            distanceMeters = distance,
+            durationSeconds = ((endedAt - startedAt) / 1000.0).coerceAtLeast(0.0),
+            routeSummary = n.route.summary ?: "",
+            routeSample = TripHistoryStore.sampleRoute(n.route.polyline, distance),
+        )
+        settings.tripHistory = TripHistoryStore.record(settings.tripHistory, entry)
+    }
+
+    /** G8: record a completed transit journey (mode key TRANSIT). */
+    private fun recordCompletedTransitTrip(state: TransitJourneyState) {
+        val trip = state.plan.trip
+        val distance = Geo.length(trip.path).takeIf { it > 0.0 }
+            ?: trip.legs.sumOf { it.distanceMeters }
+        if (!TripHistoryStore.shouldRecord(settings.privateMode, DemoScript.active, distance, arrived = true)) return
+        val entry = TripHistoryEntry(
+            id = "trip-${nowMillis()}",
+            startedAtMillis = state.startedAt,
+            endedAtMillis = nowMillis(),
+            mode = TripHistoryEntry.TRANSIT_MODE,
+            originName = state.plan.phases.firstOrNull()?.fromName ?: "",
+            destinationName = state.plan.destination?.name
+                ?: state.plan.phases.lastOrNull()?.toName ?: "",
+            distanceMeters = distance,
+            durationSeconds = state.plan.totalSeconds,
+            routeSummary = state.plan.rides.joinToString("+") { it.line },
+            routeSample = TripHistoryStore.sampleRoute(trip.path, distance),
+        )
+        settings.tripHistory = TripHistoryStore.record(settings.tripHistory, entry)
+    }
+
     fun endNavigation() {
         // D6 overlays opened over guidance must never outlive the guidance itself.
         showNavSettings = false
@@ -3608,6 +3755,11 @@ class AppModel {
         navPlace = null
         navPlaceToken++
         alternativesOverview = false
+        // G7/G8: record the finished trip locally, then stop any live share session.
+        nav?.let { ended ->
+            recordCompletedTrip(ended)
+            liveTripShare = liveTripShare?.let { LiveTripShareCoordinator.onTripEnded(it) }
+        }
         nav?.stop()
         glide.stop()
         nav = null

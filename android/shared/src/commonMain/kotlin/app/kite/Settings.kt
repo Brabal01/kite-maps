@@ -228,6 +228,26 @@ object AppSettings {
         { e, v -> e.putString("recents", Json.write(v)) })
     /** Places you opened lately, newest first. */
     var recentPlaces: List<Place> by places("recentPlaces")
+    /** G4: private mode stops trip-history recording and live sharing immediately. */
+    var privateMode by bool("privateMode")
+    /** G8/G9: local trip history (never recorded while [privateMode] is on), newest first. */
+    var tripHistory: List<TripHistoryEntry> by Pref("tripHistory",
+        { p -> (Json.parse(p.getString("tripHistory") ?: "[]") as? List<*>)?.mapNotNull { entry ->
+            @Suppress("UNCHECKED_CAST")
+            (entry as? Map<String, Any?>)?.let { TripHistoryEntry.decode(it) }
+        } ?: emptyList() },
+        { e, v -> e.putString("tripHistory", Json.write(v.map { it.encode() })) })
+    /** G11: persisted parking timer; null when no timer is running. */
+    var parkingTimer: ParkingTimerState? by Pref("parkingTimer",
+        { p -> (Json.parse(p.getString("parkingTimer") ?: "null") as? Map<*, *>)?.let { raw ->
+            @Suppress("UNCHECKED_CAST")
+            ParkingTimerState.decode(raw as Map<String, Any?>)
+        } },
+        { e, v -> if (v == null) e.remove("parkingTimer") else e.putString("parkingTimer", Json.write(v.encode())) })
+    /** G10: user note (level/zone/bay) for the saved parking spot. */
+    var parkingNote: String by Pref("parkingNote",
+        { p -> p.getString("parkingNote") ?: "" },
+        { e, v -> e.putString("parkingNote", v) })
     /** G6: licensed offline regions (OSM road context only), JSON list; default empty. */
     var offlineRegions: List<OfflineRegion> by Pref("offlineRegions",
         { p -> (Json.parse(p.getString("offlineRegions") ?: "[]") as? List<*>)?.mapNotNull { entry ->

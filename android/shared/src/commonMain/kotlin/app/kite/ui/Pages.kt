@@ -3,6 +3,7 @@
 package app.kite.ui
 
 import kotlinx.coroutines.IO
+import kotlinx.datetime.offsetAt
 
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.foundation.Canvas
@@ -23,6 +24,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
@@ -303,7 +306,8 @@ fun SettingsPage(model: AppModel) {
                     SettingsSection.LIVECAMS -> LiveCamSettings()
                     SettingsSection.MAP -> MapSettings(model)
                     SettingsSection.PLACES -> PlacesSettings(model)
-                    SettingsSection.PRIVACY -> PrivacySettings()
+                    SettingsSection.PRIVACY -> PrivacySettings(model)
+                    SettingsSection.TRIP_HISTORY -> TripHistorySettings(model)
                     SettingsSection.OFFLINE_STORAGE -> OfflineStorageSettings(model)
                     SettingsSection.ABOUT -> AboutSettings(
                         summary,
@@ -345,6 +349,8 @@ private fun settingsSummaryInput(lang: AppLanguage): SettingsSummaryInput {
         noGoogle = s.noGoogle,
         offlineRegionCount = s.offlineRegions.size,
         offlineBytesLabel = offlineBytesText(OfflineRegionStore.totalActualBytes(s.offlineRegions)),
+        tripHistoryLabel = if (s.tripHistory.isEmpty()) "" else
+            SettingsText.pick("${s.tripHistory.size} cest", "${s.tripHistory.size} trips", lang),
     )
 }
 
@@ -1004,7 +1010,7 @@ private fun PlacesSettings(model: AppModel) {
 }
 
 @Composable
-private fun PrivacySettings() {
+private fun PrivacySettings(model: AppModel) {
     val s = AppSettings
     val lang = SettingsText.language
     val hasPlacesKey = googlePlacesApiKey != null
@@ -1031,6 +1037,16 @@ private fun PrivacySettings() {
             else null,
         ) { s.noGoogle = it }
         RowDivider()
+        ToggleRow(
+            SettingsText.pick("Soukromý režim", "Private mode", lang),
+            FeatureRole.PRIVACY, s.privateMode,
+            detail = SettingsText.pick(
+                "Zastaví ukládání historie cest a okamžitě zruší sdílení cesty.",
+                "Stops trip-history recording and revokes live trip sharing immediately.",
+                lang,
+            ),
+        ) { model.setPrivateMode(it) }
+        RowDivider()
         SettingsValueRow(
             SettingsText.pick("Oficiální Places UI Kit", "Official Places UI Kit", lang),
             FeatureRole.PLACES,
@@ -1038,6 +1054,161 @@ private fun PrivacySettings() {
                 mapLayerReady -> SettingsText.pick("Vrstva připravena", "Layer ready", lang)
                 hasPlacesKey -> SettingsText.pick("Jen klíč · vrstva nedostupná", "Key only · layer unavailable", lang)
                 else -> SettingsText.pick("Nenastaveno", "Not configured", lang)
+            },
+        )
+    }
+}
+
+/** G8/G9 local trip history + reconciled statistics (never recorded in private mode). */
+@Composable
+private fun TripHistorySettings(model: AppModel) {
+    val lang = SettingsText.language
+    val s = AppSettings
+    var period by remember { mutableStateOf(TripStatsPeriod.WEEK) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val now = nowMillis()
+    val tzOffsetMinutes = kotlinx.datetime.TimeZone.currentSystemDefault()
+        .offsetAt(kotlin.time.Instant.fromEpochMilliseconds(now)).totalSeconds / 60
+    val stats = TripStatisticsCalculator.summarize(s.tripHistory, period, now, tzOffsetMinutes)
+    SettingsGroup(
+        header = SettingsText.pick("Historie cest a statistiky", "Trip history & statistics", lang),
+        footer = if (s.privateMode) {
+            SettingsText.pick(
+                "Soukromý režim je zapnutý — nové cesty se neukládají.",
+                "Private mode is on — new trips aren't recorded.",
+                lang,
+            )
+        } else {
+            SettingsText.pick(
+                "Cesty zůstávají jen v tomto telefonu. Vyloučené cesty se do statistik nepočítají.",
+                "Trips stay only on this phone. Excluded trips never count toward statistics.",
+                lang,
+            )
+        },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            TripStatsPeriod.entries.forEach { option ->
+                val active = period == option
+                val label = when (option) {
+                    TripStatsPeriod.DAY -> SettingsText.pick("Den", "Day", lang)
+                    TripStatsPeriod.WEEK -> SettingsText.pick("Týden", "Week", lang)
+                    TripStatsPeriod.MONTH -> SettingsText.pick("Měsíc", "Month", lang)
+                }
+                Row(
+                    Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                        .background(if (active) Aurora.accent(LocalDark.current) else Vela.chip(LocalDark.current))
+                        .tap { period = option }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        label, fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) Color.White else primaryText, maxLines = 1,
+                    )
+                }
+            }
+        }
+        SettingsValueRow(
+            SettingsText.pick("Celkem", "Total", lang),
+            FeatureRole.NAVIGATION,
+            "${TripStatisticsCalculator.formatDistance(stats.totalDistanceMeters, Fmt.metric)} · ${Fmt.duration(stats.totalDurationSeconds)} · ${stats.tripCount}",
+        )
+        stats.perMode.entries.sortedBy { it.key }.forEach { (mode, modeStats) ->
+            RowDivider()
+            SettingsValueRow(
+                mode,
+                FeatureRole.NAVIGATION,
+                "${TripStatisticsCalculator.formatDistance(modeStats.distanceMeters, Fmt.metric)} · ${modeStats.tripCount}",
+            )
+        }
+        if (s.tripHistory.isEmpty()) {
+            HorizontalDivider()
+            Text(
+                SettingsText.pick("Zatím žádné zaznamenané cesty.", "No recorded trips yet.", lang),
+                fontSize = KType.footnote, color = secondaryText,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+        s.tripHistory.forEach { entry ->
+            HorizontalDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val modeIcon = when (entry.mode) {
+                    "WALK" -> Icons.AutoMirrored.Filled.DirectionsWalk
+                    "BIKE" -> Icons.AutoMirrored.Filled.DirectionsBike
+                    "TRANSIT" -> Icons.Filled.Tram
+                    else -> Icons.Filled.DirectionsCar
+                }
+                Icon(modeIcon, null, tint = secondaryText, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        listOfNotNull(
+                            entry.destinationName.takeIf { it.isNotBlank() },
+                            entry.routeSummary.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ").ifBlank { entry.mode },
+                        fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${Fmt.time(entry.startedAtMillis)} · ${TripStatisticsCalculator.formatDistance(entry.distanceMeters, Fmt.metric)} · ${Fmt.duration(entry.durationSeconds)}",
+                        fontSize = KType.caption2, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Switch(
+                    checked = !entry.excludedFromStats,
+                    onCheckedChange = {
+                        s.tripHistory = TripHistoryStore.toggleExcluded(s.tripHistory, entry.id)
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = SettingsText.pick(
+                            "Počítat do statistik", "Count in statistics", lang,
+                        )
+                    },
+                )
+                IconButton(onClick = { s.tripHistory = TripHistoryStore.delete(s.tripHistory, entry.id) },
+                    modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.Filled.Delete, SettingsText.pick("Smazat cestu", "Delete trip", lang),
+                        tint = secondaryText, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        if (s.tripHistory.isNotEmpty()) {
+            HorizontalDivider()
+            SettingsActionRow(
+                SettingsText.pick("Smazat celou historii", "Clear all history", lang),
+                FeatureRole.PRIVACY,
+                showChevron = false,
+            ) { confirmClear = true }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text(SettingsText.pick("Smazat celou historii cest?", "Clear all trip history?", lang)) },
+            text = {
+                Text(SettingsText.pick(
+                    "Všechny lokálně uložené cesty budou odstraněny.",
+                    "All locally stored trips will be removed.",
+                    lang,
+                ))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    s.tripHistory = TripHistoryStore.clearAll()
+                    confirmClear = false
+                }) { Text(SettingsText.pick("Smazat vše", "Clear all", lang)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) {
+                    Text(SettingsText.pick("Zrušit", "Cancel", lang))
+                }
             },
         )
     }

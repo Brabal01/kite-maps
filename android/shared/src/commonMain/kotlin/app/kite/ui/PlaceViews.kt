@@ -285,11 +285,117 @@ private fun isStop(p: Place): Boolean {
     return listOf("station", "bus stop", "stop ", "transit", "subway", "metro", "tram", "light rail", "terminal", "depot").any { text.contains(it) }
 }
 
+/** G10/G11 parked-car card: note, parking timer with honest notification fallback, directions back. */
+@Composable
+private fun ParkingControls(model: AppModel) {
+    val dark = LocalDark.current
+    val timer = AppSettings.parkingTimer
+    var note by remember { mutableStateOf(AppSettings.parkingNote) }
+    var customMinutes by remember { mutableStateOf("") }
+    var nowMs by remember { mutableLongStateOf(nowMillis()) }
+    LaunchedEffect(timer?.expiresAtMillis) {
+        while (timer != null) {
+            nowMs = nowMillis()
+            delay(1_000)
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth().auroraCard(KRadius.card).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(Aurora.accent(dark)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.LocalParking, null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(NavText.pick("Zaparkované auto", "Parked car"), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text(
+                    AppSettings.parking?.address ?: NavText.pick("Uložené místo parkování", "Saved parking spot"),
+                    fontSize = 13.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text(NavText.pick("Podlaží / zóna / místo", "Level / zone / bay")) },
+            )
+            PillButton(NavText.pick("Uložit", "Save"), Icons.Filled.Check) { model.updateParkingNote(note) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf(NavText.pick("30 min", "30m") to 30, NavText.pick("1 hod", "1h") to 60, NavText.pick("2 hod", "2h") to 120)
+                .forEach { (label, minutes) ->
+                    Text(
+                        label, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        color = if (timer != null) Color.White else primaryText,
+                        modifier = Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                            .background(if (timer != null) Aurora.accent(dark) else Vela.chip(dark))
+                            .tap { model.setParkingTimer(minutes) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
+                }
+            OutlinedTextField(
+                value = customMinutes,
+                onValueChange = { customMinutes = it.filter { ch -> ch.isDigit() }.take(4) },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text(NavText.pick("Vlastní (min)", "Custom (min)")) },
+            )
+            PillButton(NavText.pick("Nastavit", "Set"), Icons.Filled.Timer) {
+                customMinutes.toIntOrNull()?.takeIf { it > 0 }?.let { model.setParkingTimer(it) }
+            }
+        }
+        if (timer != null) {
+            val remaining = timer.remainingSeconds(nowMs)
+            val remainingText = when {
+                timer.isExpired(nowMs) -> NavText.pick("Čas vypršel", "Time expired")
+                remaining >= 3600 -> "${remaining / 3600}h ${(remaining % 3600) / 60}m"
+                else -> "${remaining / 60}m ${remaining % 60}s"
+            }
+            Text(
+                "${NavText.pick("Zbývá", "Remaining")}: $remainingText",
+                fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText,
+            )
+            if (timer.inAppFallbackActive(nowMs)) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x26F59E0B))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.NotificationsOff, null, tint = Color(0xFFB45309), modifier = Modifier.size(18.dp))
+                    Text(
+                        NavText.pick(
+                            "Oznámení jsou vypnutá — časovač běží jen v Kite.",
+                            "Notifications are denied — the timer counts down in Kite only.",
+                        ),
+                        fontSize = 13.sp, color = primaryText, modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            TextButton(onClick = { model.cancelParkingTimer() }, modifier = Modifier.heightIn(min = 44.dp)) {
+                Text(NavText.pick("Zrušit časovač", "Cancel timer"))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton(
+                NavText.pick("Jít k autu", "Walk to car"), Icons.AutoMirrored.Filled.DirectionsWalk, filled = true,
+            ) { model.directionsToParkedCar() }
+            PillButton(NavText.pick("Smazat místo", "Clear spot"), Icons.Outlined.Cancel) { model.clearParking() }
+        }
+    }
+}
+
 @Composable
 private fun PlaceOverview(model: AppModel, place: Place) {
     val ctx = Phone
     var hoursOpen by remember(place.id) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (place.id == AppSettings.parking?.id) ParkingControls(model)
         place.editorialSummary?.let { s -> Copyable(s) { Text(s, color = primaryText) } }
         place.address?.let { a -> Copyable(a) { InfoRow(Icons.Outlined.Place, a) } }
         if (isStop(place)) DepartureBoard(model, place)

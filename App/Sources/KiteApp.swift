@@ -26,6 +26,8 @@ struct KiteApp: App {
         let watchRelay = WatchRelay()
         WatchRelays.shared.bridge = watchRelay
         watchRelay.cleanupOrphans()
+        // G11: parking-timer local notifications (permission requested only on demand).
+        ParkingReminders.shared.bridge = LocalReminder()
     }
 
     var body: some Scene {
