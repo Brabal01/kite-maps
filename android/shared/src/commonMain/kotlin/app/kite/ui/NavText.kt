@@ -4,6 +4,7 @@ import app.kite.AppSettings
 import app.kite.core.AppLanguage
 import app.kite.core.LaneAdvice
 import app.kite.core.LaneGuidance
+import app.kite.core.ManeuverType
 
 /**
  * The Stage B strings that must exist in Czech and English. The rest of Kite's older UI is still
@@ -43,6 +44,10 @@ object NavText {
 
     /** Localized "Use left/right/middle lane(s)" only when [advice] is genuinely distinguishing. */
     fun useLaneAdvice(advice: LaneAdvice?): String? = LaneGuidance.useLaneText(advice, czech)
+
+    /** Localized split instruction ("Use the two left lanes", "Keep right at the fork", …). */
+    fun splitAdvice(advice: LaneAdvice?, movement: ManeuverType): String? =
+        LaneGuidance.splitText(advice, movement, czech)
 
     val lastKnownTitle: String get() = pick("Poslední známá poloha", "Last known location")
     fun lastKnownDetail(waiting: Boolean): String {

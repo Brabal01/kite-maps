@@ -1,5 +1,6 @@
 package app.kite.core
 
+import kotlin.math.abs
 import kotlin.math.max
 
 /**
@@ -23,7 +24,33 @@ data class LaneAhead(
     val lanes: List<Lane>,
     val thenManeuver: Maneuver?,
     val thenGapMeters: Double?,
+    /** The provider maneuver's OWN movement at this lane point (straight, fork right, …).
+     *  Never guessed from lane count or a later turn: it is the type of the step that carries
+     *  these lanes, so a fork keeps its fork-ness end to end. */
+    val movement: ManeuverType = ManeuverType.STRAIGHT,
+    /** True when the lane point is the next spoken maneuver's own junction (its laneIndex is
+     *  the next step, or the point sits within the same-junction gap of it): one combined
+     *  presentation, no second distance header. */
+    val sameJunction: Boolean = false,
 )
+
+/**
+ * One nearer split actually ahead of the vehicle: a lane point whose junction is NOT the next
+ * spoken turn (or is that same junction), with the route's real movement there and the lanes in
+ * travel order. Produced from provider evidence ([LaneGuidance.resolve]) or verified mapped
+ * `turn:lanes` ([TurnLaneGuide.Crossing]) — never from road width or lane count.
+ */
+data class LaneSplit(
+    val meters: Double,
+    val lanes: List<Lane>,
+    val movement: ManeuverType,
+    val sameJunctionAsNext: Boolean = false,
+    val mapped: Boolean = false,
+) {
+    /** Stable identity for one split on one route: position bucket + movement + lane evidence. */
+    val key: String get() = "${(meters / 10.0).toInt()}:$movement:" +
+        lanes.joinToString("|") { it.indications.joinToString("+") }
+}
 
 /**
  * Chooses the provider lane point for a straight-ahead approach. It never invents lanes: the
@@ -33,6 +60,15 @@ data class LaneAhead(
  */
 object LaneGuidance {
     const val LIVE_LEAD = 350.0
+
+    /** Maneuver types that can carry the lanes of a nearer split (movement preserved). */
+    private val LANE_POINT_TYPES = setOf(
+        ManeuverType.STRAIGHT,
+        ManeuverType.FORK_LEFT, ManeuverType.FORK_RIGHT,
+        ManeuverType.KEEP_LEFT, ManeuverType.KEEP_RIGHT,
+        ManeuverType.RAMP_LEFT, ManeuverType.RAMP_RIGHT,
+        ManeuverType.SLIGHT_LEFT, ManeuverType.SLIGHT_RIGHT,
+    )
 
     fun display(step: Maneuver?, distance: Double?, mode: TravelMode, preview: Boolean): List<Lane>? {
         if (mode != TravelMode.DRIVE || step == null) return null
@@ -66,17 +102,22 @@ object LaneGuidance {
         var bestPoint = Double.MAX_VALUE
         for (i in maneuvers.indices) {
             val m = maneuvers[i]
-            if (m.type != ManeuverType.STRAIGHT) continue
+            // A nearer lane point can belong to a straight-through step OR to the route's own
+            // fork/keep/ramp/slight movement at a split. The movement is preserved, never
+            // flattened to STRAIGHT: "keep right at the fork" must survive to the banner.
+            if (m.type !in LANE_POINT_TYPES) continue
             val lanes = m.usableLanes
             if (lanes.isEmpty() || lanes.any { it.synthetic }) continue
             val at = m.lanesAt ?: m.alongMeters
             if (!at.isFinite()) continue
             val distance = at - traveledMeters
             if (distance < MIN_DISTANCE_METERS || distance > maxAheadMeters) continue
-            // A straight lane point is relevant when it is before the next spoken instruction, or
-            // when it is that instruction itself ("Continue straight", then the real turn).
+            // Relevant when it is before the next spoken instruction, when it IS that
+            // instruction, or when its lane point sits at that same junction (within the
+            // same-junction gap): the last case collapses into one combined presentation.
             val beforeNext = at < nextSpoken.alongMeters - MIN_GAP_TO_TURN_METERS
-            if (!beforeNext && i != nextIndex) continue
+            val atSameJunction = abs(at - nextSpoken.alongMeters) <= MIN_GAP_TO_TURN_METERS
+            if (!beforeNext && i != nextIndex && !atSameJunction) continue
             if (at < bestPoint) {
                 bestPoint = at
                 bestIndex = i
@@ -94,6 +135,9 @@ object LaneGuidance {
             lanes = lane.usableLanes,
             thenManeuver = then,
             thenGapMeters = then?.let { max(0.0, it.alongMeters - bestPoint) },
+            movement = lane.type,
+            sameJunction = bestIndex == nextIndex ||
+                abs(bestPoint - nextSpoken.alongMeters) <= MIN_GAP_TO_TURN_METERS,
         )
     }
 
@@ -111,7 +155,74 @@ object LaneGuidance {
         }
         val first = valid.firstOrNull() ?: return null
         if (!active && valid.size >= lanes.size) return null
+        // Contiguity guard: disjoint valid lanes (0 and 2, middle invalid) must NEVER be
+        // advised as a range — that would tell the driver to use the invalid lane between
+        // them. Honest per-lane arrows still render; only the recommendation is withheld.
+        if (valid.zipWithNext().any { (a, b) -> b - a != 1 }) return null
         return LaneAdvice(first = first, last = valid.last(), total = lanes.size, count = valid.size)
+    }
+
+    /** Direction tokens that serve [movement], in provider/OSM indication vocabulary. */
+    private fun movementTokens(movement: ManeuverType): Set<String> = when (movement) {
+        ManeuverType.STRAIGHT -> setOf("straight", "through")
+        ManeuverType.FORK_RIGHT, ManeuverType.KEEP_RIGHT, ManeuverType.RAMP_RIGHT,
+        ManeuverType.SLIGHT_RIGHT -> setOf("slight right", "right", "merge right")
+
+        ManeuverType.FORK_LEFT, ManeuverType.KEEP_LEFT, ManeuverType.RAMP_LEFT,
+        ManeuverType.SLIGHT_LEFT -> setOf("slight left", "left", "merge left")
+
+        ManeuverType.TURN_RIGHT -> setOf("right", "sharp right")
+        ManeuverType.TURN_LEFT -> setOf("left", "sharp left")
+        ManeuverType.SHARP_RIGHT -> setOf("sharp right", "right")
+        ManeuverType.SHARP_LEFT -> setOf("sharp left", "left")
+        else -> setOf("straight", "through")
+    }
+
+    /**
+     * The lanes that genuinely serve the route's movement at a split, as a contiguous advice
+     * range — or null when there is no reliable, meaningful recommendation (all lanes serve
+     * it = ordinary intersection, disjoint servers, unknown/synthetic evidence). Null keeps
+     * neutral arrows and omits both the cue text and any voice cue; it never invents a range.
+     */
+    fun splitAdvice(lanes: List<Lane>, movement: ManeuverType): LaneAdvice? {
+        if (lanes.size < 2) return null
+        if (lanes.any { it.synthetic || !it.known || it.indications.isEmpty() }) return null
+        val tokens = movementTokens(movement)
+        val serving = lanes.indices.filter { lanes[it].indications.any { ind -> ind in tokens } }
+        if (serving.isEmpty() || serving.size >= lanes.size) return null
+        if (serving.zipWithNext().any { (a, b) -> b - a != 1 }) return null
+        return LaneAdvice(first = serving.first(), last = serving.last(), total = lanes.size, count = serving.size)
+    }
+
+    /** Provider evidence beats mapped unless the mapped split is clearly nearer (15m slack). */
+    fun chooseSplit(native: LaneSplit?, mapped: LaneSplit?): LaneSplit? =
+        if (native != null && (mapped == null || native.meters <= mapped.meters + 15.0)) native else mapped
+
+    /**
+     * Short actionable split instruction for [advice] at a junction where the route moves
+     * [movement]. Lane choice is never phrased as a turn: straight-through splits say which
+     * lanes to use; forks/ramps say to keep to that side. Direction-only guidance is used
+     * when the movement's side is verified; without a reliable [advice] there is no cue.
+     */
+    fun splitText(advice: LaneAdvice?, movement: ManeuverType, czech: Boolean): String? {
+        if (advice == null) return null
+        fun edgeText(right: Boolean): String? = when {
+            right && advice.last != advice.total - 1 -> null
+            !right && advice.first != 0 -> null
+            movement == ManeuverType.FORK_RIGHT || movement == ManeuverType.FORK_LEFT ->
+                if (czech) (if (right) "Držte se vpravo na rozvětvení" else "Držte se vlevo na rozvětvení")
+                else (if (right) "Keep right at the fork" else "Keep left at the fork")
+            movement == ManeuverType.KEEP_RIGHT || movement == ManeuverType.SLIGHT_RIGHT -> if (czech) "Držte se vpravo" else "Keep right"
+            movement == ManeuverType.KEEP_LEFT || movement == ManeuverType.SLIGHT_LEFT -> if (czech) "Držte se vlevo" else "Keep left"
+            else -> useLaneText(advice, czech)
+        }
+        return when (movement) {
+            ManeuverType.FORK_RIGHT, ManeuverType.KEEP_RIGHT, ManeuverType.SLIGHT_RIGHT ->
+                edgeText(right = true) ?: useLaneText(advice, czech)
+            ManeuverType.FORK_LEFT, ManeuverType.KEEP_LEFT, ManeuverType.SLIGHT_LEFT ->
+                edgeText(right = false) ?: useLaneText(advice, czech)
+            else -> useLaneText(advice, czech)
+        }
     }
 
     /**
@@ -205,5 +316,92 @@ object LaneGuide {
     fun named(lanes: List<Lane>): Pair<List<Lane>, String>? {
         val advice = LaneGuidance.advice(lanes) ?: return null
         return lanes to LaneGuidance.adviceEnglish(advice)
+    }
+}
+
+/** Result of one [LaneSplitTracker] tick: what to show, and whether to speak it (once). */
+data class LaneSplitUpdate(val shown: LaneSplit?, val speak: Boolean)
+
+/**
+ * Pure lane-split presentation/voice state machine, fed once per accepted fix by Navigator.
+ *
+ * Stability rules:
+ *  - A split appears inside a speed-aware approach window and stays until it is passed
+ *    (travelled > split + [LaneGuidance.MIN_DISTANCE_METERS]), the route generation changes
+ *    (reroute), or GPS evidence becomes unreliable (!reliable clears the cue immediately).
+ *  - While stopped (< 0.5 m/s) the shown split is FROZEN: GPS jitter at standstill must not
+ *    flash or swap between two splits. It still retires on passage/unreliable evidence.
+ *  - Two consecutive splits retire/appear in travel order without skipping the second.
+ *
+ * Voice (at most one cue per split per route generation): only a meaningful split
+ * ([LaneGuidance.splitAdvice] non-null — never an ordinary all-valid intersection), only
+ * when the caller says voice is eligible (VoiceMode.ALL, not quiet/preview/on-call), only
+ * inside a timely speak window, never when an urgent turn is imminent (deferred, not lost,
+ * if the split is still ahead when the turn passes), and never for a same-junction split
+ * (the turn instruction itself speaks for that junction). Duplicates are suppressed by the
+ * split's stable key; the spoken set survives GPS loss within a generation but resets on
+ * reroute.
+ */
+class LaneSplitTracker {
+    private var generation: Long = Long.MIN_VALUE
+    private var active: LaneSplit? = null
+    private val spokenKeys = mutableSetOf<String>()
+
+    fun approachWindowMeters(speedMps: Double): Double =
+        (speedMps.coerceAtLeast(0.0) * 8.0).coerceIn(150.0, 500.0)
+
+    fun speakWindowMeters(speedMps: Double): Double =
+        (speedMps.coerceAtLeast(0.0) * 12.0).coerceIn(200.0, 400.0)
+
+    fun update(
+        candidate: LaneSplit?,
+        traveledMeters: Double,
+        speedMps: Double,
+        reliable: Boolean,
+        routeGeneration: Long,
+        urgentTurnImminent: Boolean,
+        voiceEligible: Boolean,
+    ): LaneSplitUpdate {
+        if (routeGeneration != generation) {
+            generation = routeGeneration
+            active = null
+            spokenKeys.clear()
+        }
+        if (!reliable) {
+            active = null
+            return LaneSplitUpdate(shown = null, speak = false)
+        }
+        val stopped = speedMps < 0.5
+        // Retire on passage (with the same-junction-distance tolerance the resolver uses).
+        if (active != null && traveledMeters > active!!.meters + LaneGuidance.MIN_DISTANCE_METERS) {
+            active = null
+        }
+        val shown: LaneSplit? = when {
+            candidate == null -> if (stopped) active else null
+            active == null -> candidate.takeIf {
+                it.meters - traveledMeters in LaneGuidance.MIN_DISTANCE_METERS..approachWindowMeters(speedMps)
+            }
+            candidate.key == active!!.key -> candidate
+            stopped -> active
+            candidate.meters < active!!.meters && candidate.meters - traveledMeters >= LaneGuidance.MIN_DISTANCE_METERS ->
+                candidate
+            traveledMeters <= active!!.meters -> active
+            else -> candidate.takeIf {
+                it.meters - traveledMeters in LaneGuidance.MIN_DISTANCE_METERS..approachWindowMeters(speedMps)
+            }
+        }
+        active = shown
+        if (shown == null || !voiceEligible || urgentTurnImminent || shown.sameJunctionAsNext) {
+            return LaneSplitUpdate(shown, speak = false)
+        }
+        if (shown.key in spokenKeys) return LaneSplitUpdate(shown, speak = false)
+        val distance = shown.meters - traveledMeters
+        val timely = distance >= LaneGuidance.MIN_DISTANCE_METERS && distance <= speakWindowMeters(speedMps)
+        if (!timely) return LaneSplitUpdate(shown, speak = false)
+        if (LaneGuidance.splitAdvice(shown.lanes, shown.movement) == null) {
+            return LaneSplitUpdate(shown, speak = false)
+        }
+        spokenKeys.add(shown.key)
+        return LaneSplitUpdate(shown, speak = true)
     }
 }

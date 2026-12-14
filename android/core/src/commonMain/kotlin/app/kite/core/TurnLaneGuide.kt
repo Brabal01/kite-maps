@@ -107,7 +107,17 @@ object TurnLaneGuide {
         return if (changed) out else null
     }
 
-    data class Crossing(val meters: Double, val lanes: List<Lane>)
+    /**
+     * A mapped nearer junction. [movement] is the route's real movement there: crossings()
+     * only accepts junctions the route passes with bearing continuity (<= 25 degrees), so
+     * STRAIGHT is measured evidence for this path, not an assumption. Lane evidence and
+     * travel order are preserved end to end into the split cue.
+     */
+    data class Crossing(
+        val meters: Double,
+        val lanes: List<Lane>,
+        val movement: ManeuverType = ManeuverType.STRAIGHT,
+    )
 
     // Include road topology along the path, even between instructions. One bounded
     // corridor per kilometre, never a request per fix or a bounding box for a whole trip.
@@ -154,7 +164,7 @@ object TurnLaneGuide {
                 val approaches = tagged.filter { it.nodes.first() == way.nodes[end] || it.nodes.last() == way.nodes[end] }
                 val lanes = lanesFor(line, cum, step, approaches) ?: continue
                 if (lanes.any { !it.known } || lanes.all { it.indications == listOf("straight") }) continue
-                found += Crossing(meters, lanes)
+                found += Crossing(meters, lanes, ManeuverType.STRAIGHT)
             }
         }
         return found.sortedBy { it.meters }

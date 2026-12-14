@@ -419,25 +419,72 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     val reliableForLanes: Boolean
         get() = !arrived && !gpsLost && !estimating && routeFixAccepted && progress?.offRoute == false
 
-    /** Nearest approach before the spoken step. Prefer provider evidence at the same junction. */
-    val laneAhead: TurnLaneGuide.Crossing?
-        get() {
-            if (route.mode != TravelMode.DRIVE || !reliableForLanes) return null
-            val p = progress ?: return null
-            val next = p.nextIndex ?: return null
-            val step = route.maneuvers.getOrNull(next) ?: return null
-            val native = LaneGuidance.resolve(route.maneuvers, p.alongMeters, next, route.mode, LaneGuidance.LIVE_LEAD)
-                ?.takeIf { it.laneIndex != next && it.lanes.size >= 2 }
-            val lead = (speedMps * 8.0).coerceIn(150.0, 500.0)
-            val mapped = crossings.firstOrNull {
-                it.meters - p.alongMeters in LaneGuidance.MIN_DISTANCE_METERS..lead &&
-                    it.meters < step.alongMeters - 30.0
-            }
-            if (native != null && (mapped == null || native.lanePointMeters <= mapped.meters + 15.0)) {
-                return TurnLaneGuide.Crossing(native.lanePointMeters, native.lanes)
-            }
-            return mapped
+    /**
+     * The stabilized nearer split worth showing right now, or null. Fed once per accepted fix
+     * through [laneSplitTracker] (speed-aware approach window, frozen while stopped, retired
+     * on passage/reroute/GPS loss). The movement is the route's real movement at that junction
+     * — never flattened to STRAIGHT for a fork.
+     */
+    var laneAhead by mutableStateOf<LaneSplit?>(null); private set
+    private val laneSplitTracker = LaneSplitTracker()
+    /** Maneuver preview is active (AppModel-owned): split voice stays silent during preview. */
+    var previewing = false
+
+    /** Nearest split candidate before the spoken step. Prefer provider evidence at the same junction. */
+    private fun laneSplitCandidate(p: RouteTracker.Progress): LaneSplit? {
+        if (route.mode != TravelMode.DRIVE || !reliableForLanes) return null
+        val next = p.nextIndex ?: return null
+        val step = route.maneuvers.getOrNull(next) ?: return null
+        val native = LaneGuidance.resolve(route.maneuvers, p.alongMeters, next, route.mode, LaneGuidance.LIVE_LEAD)
+            ?.takeIf { it.laneIndex != next && it.lanes.size >= 2 }
+        val lead = (speedMps * 8.0).coerceIn(150.0, 500.0)
+        val mapped = crossings.firstOrNull {
+            it.meters - p.alongMeters in LaneGuidance.MIN_DISTANCE_METERS..lead &&
+                it.meters < step.alongMeters - 30.0
         }
+        val nativeSplit = native?.let {
+            LaneSplit(
+                meters = it.lanePointMeters, lanes = it.lanes, movement = it.movement,
+                sameJunctionAsNext = it.sameJunction, mapped = false,
+            )
+        }
+        val mappedSplit = mapped?.let {
+            LaneSplit(
+                meters = it.meters, lanes = it.lanes, movement = it.movement,
+                sameJunctionAsNext = false, mapped = true,
+            )
+        }
+        return LaneGuidance.chooseSplit(nativeSplit, mappedSplit)
+    }
+
+    /**
+     * Advance the lane-split state machine for this fix and speak at most one timely cue per
+     * split: only for a meaningful split, deferred while a turn is imminent, silent in
+     * preview/quiet/on-call, and never for walking/cycling (no candidate outside DRIVE).
+     */
+    private fun updateLaneSplit(p: RouteTracker.Progress) {
+        if (route.mode != TravelMode.DRIVE || quiet) {
+            if (laneAhead != null) laneAhead = null
+            return
+        }
+        val candidate = laneSplitCandidate(p)
+        val urgent = p.distanceToNext != null && p.distanceToNext < 150.0 &&
+            candidate != null && !candidate.sameJunctionAsNext
+        val voiceEligible = voiceMode == VoiceMode.ALL && !previewing && !Voice.onCall && !stopped && !arrived
+        val result = laneSplitTracker.update(
+            candidate, p.alongMeters, speedMps, reliableForLanes, routeGeneration, urgent, voiceEligible,
+        )
+        laneAhead = result.shown
+        if (!result.speak) return
+        val shown = result.shown ?: return
+        val advice = LaneGuidance.splitAdvice(shown.lanes, shown.movement) ?: return
+        val czech = AppLanguageChoice.language == AppLanguage.CS
+        val text = LaneGuidance.splitText(advice, shown.movement, czech) ?: return
+        val distance = shown.meters - p.alongMeters
+        val phrase = if (czech) "Za ${Fmt.spokenDistance(distance)}, ${text.lowercasedFirst()}"
+        else "In ${Fmt.spokenDistance(distance)}, ${text.lowercasedFirst()}"
+        speak(phrase)
+    }
 
     /** The road being driven now, for the name under the arrow. */
     val currentRoad: String?
@@ -584,6 +631,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 loc.lat, loc.lng, p.alongMeters.toInt(), p.offsetMeters.toInt(), p.nextIndex ?: -1, p.distanceToNext.toInt(), p.offRoute, speedMps.toInt()))
         }
         announce(p)
+        updateLaneSplit(p)
         refreshMeasuredFlow()
         if (!p.offRoute && !adoptingRoute) refreshCrossings()
         maybeLoadTurnLanes()

@@ -12,9 +12,13 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.material3.Text
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.kite.LocalDark
 import app.kite.core.Lane
 import app.kite.core.ManeuverType
@@ -23,10 +27,23 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Compose counterpart of Nova's LaneGuidanceStripView. Each physical lane
- * keeps all its branches on a single stem, in travel order. */
+/**
+ * Compose counterpart of Nova's LaneGuidanceStripView. Each physical lane
+ * keeps all its branches on a single stem, in travel order.
+ *
+ * [headerText] is the integrated split instruction inside the navy panel (no stacked pill):
+ * it carries the actionable text and its distance, while the tiles stay the evidence.
+ * [highlightIndices] non-null pins highlighting to exactly those lanes (split path: empty =
+ * neutral arrows, no invented recommendation); null keeps the legacy maneuver-advice styling.
+ */
 @Composable
-internal fun LaneStrip(lanes: List<Lane>, maneuver: ManeuverType?) {
+internal fun LaneStrip(
+    lanes: List<Lane>,
+    maneuver: ManeuverType?,
+    highlightIndices: Set<Int>? = null,
+    headerText: String? = null,
+    summaryText: String? = null,
+) {
     val branch = when (maneuver) {
         ManeuverType.STRAIGHT -> "straight"
         ManeuverType.TURN_LEFT -> "left"
@@ -48,11 +65,26 @@ internal fun LaneStrip(lanes: List<Lane>, maneuver: ManeuverType?) {
     val fill = if (dark) Color(0xFF00CCFF) else Color(0xFF007AFF)
     val edge = if (dark) Color(0x8040DAF7) else Color.White.copy(alpha = 0.22f)
     val advice = LaneGuidance.advice(lanes)
-    val summary = NavText.useLaneAdvice(advice) ?: NavText.pick("Počet pruhů ${lanes.size}", "${lanes.size} lanes")
-    Row(
+    val summary = summaryText ?: NavText.useLaneAdvice(advice) ?: NavText.pick("Počet pruhů ${lanes.size}", "${lanes.size} lanes")
+    Column(
         Modifier.fillMaxWidth().semantics { contentDescription = summary }
             .shadow(8.dp, shape).background(if (dark) Color(0xFF10203C) else Color(0xFF25386F), shape)
             .border(1.1.dp, edge, shape).padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+    if (headerText != null) {
+        Text(
+            headerText,
+            color = Color.White,
+            fontSize = 14.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
+        )
+    }
+    Row(
+        Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         lanes.forEachIndexed { index, lane ->
@@ -62,8 +94,14 @@ internal fun LaneStrip(lanes: List<Lane>, maneuver: ManeuverType?) {
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())))
             }
             val preferred = lane.known && lane.active
-            val recommended = lane.known && (lane.recommendedDirections?.isNotEmpty()
-                ?: (lane.valid && advice != null))
+            // Split path (highlightIndices != null): exactly the advised lanes are recommended;
+            // empty set = neutral arrows, no invented highlight. Legacy path unchanged.
+            val recommended = if (highlightIndices != null) {
+                lane.known && index in highlightIndices && !preferred
+            } else {
+                lane.known && (lane.recommendedDirections?.isNotEmpty()
+                    ?: (lane.valid && advice != null))
+            }
             val tile = RoundedCornerShape(10.dp)
             val background = when {
                 preferred -> Modifier.shadow(8.dp, tile, ambientColor = fill, spotColor = fill).background(fill, tile)
@@ -74,6 +112,7 @@ internal fun LaneStrip(lanes: List<Lane>, maneuver: ManeuverType?) {
                 !lane.known || lane.indications.isEmpty() -> 0.38f
                 preferred -> 1f
                 recommended -> 0.96f
+                highlightIndices != null && index !in highlightIndices -> 0.50f
                 lane.valid -> 0.68f
                 else -> 0.50f
             }
@@ -125,5 +164,6 @@ internal fun LaneStrip(lanes: List<Lane>, maneuver: ManeuverType?) {
                 }
             }
         }
+    }
     }
 }

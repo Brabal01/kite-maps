@@ -1461,13 +1461,26 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
         if (lanes != null) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (laneAhead != null && p != null) {
-                    Text(NavText.pick("Pruhy před vámi", "Lanes ahead") + " · " +
-                        Fmt.distance(laneAhead.meters - p.alongMeters),
-                        modifier = Modifier.glass(CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
-                        fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText)
-                }
-                LaneStrip(lanes, if (laneAhead != null) ManeuverType.STRAIGHT else m?.type)
+                // Nearer-split cue: the instruction lives INSIDE the lane panel (no stacked
+                // pill), with the route's real movement there — never a hardcoded STRAIGHT.
+                // Same junction as the primary maneuver: one combined text, no second distance
+                // (the card already shows that junction's distance). No reliable advice:
+                // neutral arrows only, no header.
+                val split = laneAhead
+                val splitAdvice = split?.let { LaneGuidance.splitAdvice(it.lanes, it.movement) }
+                val splitHeader = if (split != null && splitAdvice != null) {
+                    NavText.splitAdvice(splitAdvice, split.movement)?.let { text ->
+                        if (split.sameJunctionAsNext || p == null) text
+                        else text + " · " + Fmt.distance(split.meters - p.alongMeters)
+                    }
+                } else null
+                LaneStrip(
+                    lanes,
+                    split?.movement ?: m?.type,
+                    highlightIndices = if (split != null) splitAdvice?.let { (it.first..it.last).toSet() } ?: emptySet() else null,
+                    headerText = splitHeader,
+                    summaryText = splitHeader,
+                )
             }
         }
 

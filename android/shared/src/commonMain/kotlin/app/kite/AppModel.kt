@@ -2348,6 +2348,7 @@ class AppModel {
         }
         if (next == live && previewIndex == null) return
         previewIndex = steps[next]
+        n.previewing = true
         previewRouteId = n.route.id
         previewRouteGeneration = n.routeGeneration
         previewManual = false
@@ -2376,6 +2377,7 @@ class AppModel {
         val live = liveStep(n, steps)
         val target = UpcomingSteps.previewTarget(steps, live, index) ?: return
         previewIndex = target
+        n.previewing = true
         previewRouteId = n.route.id
         previewRouteGeneration = n.routeGeneration
         previewManual = false
@@ -2401,6 +2403,7 @@ class AppModel {
 
     private fun clearPreview() {
         previewIndex = null
+        nav?.previewing = false
         previewRouteId = null
         previewRouteGeneration = 0L
         previewManual = false
