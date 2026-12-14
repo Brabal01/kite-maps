@@ -247,6 +247,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var navPuckAnnotation: AuroraAnnotation?
     /** H3: cached marker identity (style + dark + satellite) so a setting change refreshes both pucks. */
     private var currentMarkerKey = ""
+    /** Cached icon identities so GPS/glide ticks move markers without re-rendering images. */
+    private var navPuckMarkerKey = ""
+    private var userDotRenderKey = ""
     /** Overlays by stable id; only changed revisions are replaced, so a GPS tick never wipes the route. */
     private var renderedPolylines: [String: AuroraPolyline] = [:]
     /** Geometry revision + paint signature. A style-only change must rebuild the overlay too. */
@@ -551,22 +554,30 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 if isAnnotationAttached(existing) { mapView.removeAnnotation(existing) }
                 userAnnotation = nil
             }
+            userDotRenderKey = ""
             return
         }
         let coord = CLLocationCoordinate2D(latitude: snapshot.userLat, longitude: snapshot.userLng)
         let kind = snapshot.userStale ? "user-stale" : "user"
         let coneHeading = snapshot.hasUserCone ? snapshot.userConeHeading : -1.0
         let coneOpacity = snapshot.hasUserCone ? snapshot.userConeOpacity : 0.0
+        let hasCone = !snapshot.userStale && coneHeading >= 0.0 && coneOpacity > 0.0
+        let quantizedCone = Int((coneOpacity * 20.0).rounded())
+        let renderKey = "\(currentMarkerKey):\(snapshot.userStale):\(hasCone):\(quantizedCone)"
         if let existing = userAnnotation {
             existing.coordinate = coord
             existing.kind = kind
             existing.bearing = coneHeading
             existing.coneOpacity = coneOpacity
             if let v = mapView.view(for: existing) {
-                v.image = makeUserDotImage(style: snapshot.locationMarkerStyle,
-                                           dark: snapshot.dark, satellite: snapshot.satellite,
-                                           heading: -1.0, stale: snapshot.userStale,
-                                           coneHeading: coneHeading, coneOpacity: coneOpacity)
+                if v.image == nil || userDotRenderKey != renderKey {
+                    v.image = makeUserDotImage(style: snapshot.locationMarkerStyle,
+                                               dark: snapshot.dark, satellite: snapshot.satellite,
+                                               heading: -1.0, stale: snapshot.userStale,
+                                               coneHeading: coneHeading,
+                                               coneOpacity: hasCone ? Double(quantizedCone) / 20.0 : 0.0)
+                    userDotRenderKey = renderKey
+                }
                 v.centerOffset = .zero
                 v.transform = coneHeading >= 0.0
                     ? CGAffineTransform(rotationAngle: CGFloat((coneHeading - mapView.camera.heading) * .pi / 180.0))
@@ -588,6 +599,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             )
             ann.coneOpacity = coneOpacity
             userAnnotation = ann
+            userDotRenderKey = renderKey
             mapView.addAnnotation(ann)
         }
     }
@@ -1022,6 +1034,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         v.image = makeNavArrowImage(style: snapshot.locationMarkerStyle,
                                     dark: snapshot.dark, satellite: snapshot.satellite)
         v.centerOffset = .zero
+        navPuckMarkerKey = currentMarkerKey
     }
 
     func setNavPuck(lat: Double, lng: Double, bearing: Double, visible: Bool) {
@@ -1032,6 +1045,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                     if self.isAnnotationAttached(existing) { self.mapView.removeAnnotation(existing) }
                     self.navPuckAnnotation = nil
                 }
+                self.navPuckMarkerKey = ""
                 return
             }
             let coord = CLLocationCoordinate2D(latitude: lat, longitude: lng)
@@ -1039,13 +1053,19 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 existing.coordinate = coord
                 existing.bearing = bearing
                 if let v = self.mapView.view(for: existing) {
-                    v.image = makeNavArrowImage(style: self.lastSnapshot?.locationMarkerStyle ?? "classic",
-                                                dark: self.lastSnapshot?.dark ?? false,
-                                                satellite: self.lastSnapshot?.satellite ?? false)
+                    // Only rebuild the bitmap when the cached icon identity actually changed;
+                    // every other 60 Hz tick is a pure move/rotate.
+                    if v.image == nil || self.navPuckMarkerKey != self.currentMarkerKey {
+                        v.image = makeNavArrowImage(style: self.lastSnapshot?.locationMarkerStyle ?? "classic",
+                                                    dark: self.lastSnapshot?.dark ?? false,
+                                                    satellite: self.lastSnapshot?.satellite ?? false)
+                        self.navPuckMarkerKey = self.currentMarkerKey
+                    }
                     v.centerOffset = .zero
                     v.transform = CGAffineTransform(rotationAngle: CGFloat((bearing - self.mapView.camera.heading) * .pi / 180.0))
                 } else if !self.isAnnotationAttached(existing) {
                     // A style swap can detach the marker. Only scan for it when no view exists.
+                    self.navPuckMarkerKey = ""
                     self.mapView.addAnnotation(existing)
                 }
             } else {
@@ -1060,6 +1080,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                     bearing: bearing
                 )
                 self.navPuckAnnotation = ann
+                self.navPuckMarkerKey = ""
                 self.mapView.addAnnotation(ann)
             }
         }
@@ -1592,6 +1613,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                                        satellite: lastSnapshot?.satellite ?? false,
                                        heading: -1.0, stale: ann.kind == "user-stale",
                                        coneHeading: ann.bearing, coneOpacity: ann.coneOpacity)
+            let hasCone = ann.kind != "user-stale" && ann.bearing >= 0.0 && ann.coneOpacity > 0.0
+            userDotRenderKey = "\(currentMarkerKey):\(ann.kind == "user-stale"):\(hasCone):\(Int((ann.coneOpacity * 20.0).rounded()))"
             v.centerOffset = .zero
             v.transform = ann.bearing >= 0.0
                 ? CGAffineTransform(rotationAngle: CGFloat((ann.bearing - mapView.camera.heading) * .pi / 180.0))
@@ -1609,6 +1632,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             v.image = makeNavArrowImage(style: lastSnapshot?.locationMarkerStyle ?? "classic",
                                         dark: lastSnapshot?.dark ?? false,
                                         satellite: lastSnapshot?.satellite ?? false)
+            navPuckMarkerKey = currentMarkerKey
             v.centerOffset = .zero
             v.transform = CGAffineTransform(rotationAngle: CGFloat((ann.bearing - mapView.camera.heading) * .pi / 180.0))
             v.displayPriority = .required
@@ -1852,11 +1876,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
-    private func markerColors(style: String, dark: Bool, satellite: Bool) -> (fill: UIColor, rim: UIColor) {
+    private func markerColors(style: String, dark: Bool, satellite: Bool) -> (fill: UIColor, rim: UIColor, glyph: UIColor) {
         let light = !(dark || satellite)
         let rim = light
             ? UIColor(red: 0.043, green: 0.082, blue: 0.149, alpha: 1.0)
             : UIColor.white
+        let glyph = light
+            ? UIColor.white
+            : UIColor(red: 0.043, green: 0.082, blue: 0.149, alpha: 1.0)
         let fill: UIColor
         switch style {
         case "arrow_3d":
@@ -1872,7 +1899,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             fill = light ? UIColor(red: 0.043, green: 0.239, blue: 0.569, alpha: 1.0)
                          : UIColor(red: 0.541, green: 0.706, blue: 0.973, alpha: 1.0)
         }
-        return (fill, rim)
+        return (fill, rim, glyph)
     }
 
     private func makeUserDotImage(
@@ -1929,19 +1956,19 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 colors.fill.setFill()
                 cg.fillEllipse(in: CGRect(x: mid - 11, y: mid - 11, width: 22, height: 22))
                 let body = UIBezierPath(roundedRect: CGRect(x: mid - 6, y: mid - 8, width: 12, height: 16), cornerRadius: 4)
-                UIColor.white.setFill()
+                colors.glyph.setFill()
                 body.fill()
-                colors.rim.setFill()
+                colors.fill.setFill()
                 cg.fillRect(CGRect(x: mid - 4.5, y: mid - 5, width: 9, height: 4))
             case "walking_compass":
                 colors.rim.setFill()
                 cg.fillEllipse(in: CGRect(x: mid - 14, y: mid - 14, width: 28, height: 28))
                 colors.fill.setFill()
                 cg.fillEllipse(in: CGRect(x: mid - 11, y: mid - 11, width: 22, height: 22))
-                UIColor.white.setStroke()
+                colors.glyph.setStroke()
                 cg.setLineWidth(1.4)
                 cg.strokeEllipse(in: CGRect(x: mid - 8, y: mid - 8, width: 16, height: 16))
-                drawWalkingGlyph(cg: cg, center: CGPoint(x: mid, y: mid), scale: 1.0)
+                drawWalkingGlyph(cg: cg, center: CGPoint(x: mid, y: mid), scale: 1.0, color: colors.glyph)
             default:
                 UIColor(red: 0.0, green: 0.38, blue: 1.0, alpha: 0.20).setFill()
                 cg.fillEllipse(in: CGRect(x: mid - 15, y: mid - 15, width: 30, height: 30))
@@ -1954,9 +1981,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     /** Standard walking figure used by the compass marker. */
-    private func drawWalkingGlyph(cg: CGContext, center: CGPoint, scale: CGFloat) {
-        UIColor.white.setFill()
-        UIColor.white.setStroke()
+    private func drawWalkingGlyph(cg: CGContext, center: CGPoint, scale: CGFloat, color: UIColor = .white) {
+        color.setFill()
+        color.setStroke()
         cg.setLineWidth(1.8 * scale)
         cg.setLineCap(.round)
         cg.fillEllipse(in: CGRect(x: center.x - 2.0 * scale, y: center.y - 7.0 * scale,
@@ -2298,9 +2325,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 colors.fill.setFill()
                 cg.fillEllipse(in: CGRect(x: 8, y: 8, width: 28, height: 28))
                 let body = UIBezierPath(roundedRect: CGRect(x: 15, y: 11, width: 14, height: 22), cornerRadius: 5)
-                UIColor.white.setFill()
+                colors.glyph.setFill()
                 body.fill()
-                colors.rim.setFill()
+                colors.fill.setFill()
                 cg.fillRect(CGRect(x: 17, y: 15, width: 10, height: 5))
                 cg.fillRect(CGRect(x: 17, y: 25, width: 10, height: 4))
             case "walking_compass":
@@ -2308,10 +2335,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 cg.fillEllipse(in: CGRect(x: 3, y: 3, width: 38, height: 38))
                 colors.fill.setFill()
                 cg.fillEllipse(in: CGRect(x: 7, y: 7, width: 30, height: 30))
-                UIColor.white.setStroke()
+                colors.glyph.setStroke()
                 cg.setLineWidth(1.8)
                 cg.strokeEllipse(in: CGRect(x: 10, y: 10, width: 24, height: 24))
-                drawWalkingGlyph(cg: cg, center: CGPoint(x: 22, y: 22), scale: 1.35)
+                drawWalkingGlyph(cg: cg, center: CGPoint(x: 22, y: 22), scale: 1.35, color: colors.glyph)
             default:
                 let path = UIBezierPath()
                 path.move(to: CGPoint(x: 22, y: 4))
@@ -2326,7 +2353,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 colors.fill.setFill()
                 path.fill()
                 if style == "arrow_3d" {
-                    colors.rim.setFill()
+                    colors.glyph.withAlphaComponent(0.28).setFill()
                     let shade = UIBezierPath()
                     shade.move(to: CGPoint(x: 22, y: 4))
                     shade.addLine(to: CGPoint(x: 36, y: 36))

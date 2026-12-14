@@ -720,27 +720,31 @@ fun PlaceTile(model: AppModel, icon: ImageVector, color: Color, title: String, p
 @Composable
 fun Shortcuts(model: AppModel, done: () -> Unit) {
     val s = AppSettings
+    val lang = SettingsText.language
     var expanded by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     val config = s.quickShortcutOrder
     val order = config.order
     fun label(id: QuickShortcutId): String = when (id) {
-        QuickShortcutId.HOME -> "Home"
-        QuickShortcutId.WORK -> "Work"
-        QuickShortcutId.PARKING -> "Parking"
-        QuickShortcutId.FUEL -> "Fuel"
-        QuickShortcutId.FOOD -> "Food"
-        QuickShortcutId.MORE -> "More"
+        QuickShortcutId.HOME -> SettingsText.pick("Domov", "Home", lang)
+        QuickShortcutId.WORK -> SettingsText.pick("Práce", "Work", lang)
+        QuickShortcutId.PARKING -> SettingsText.pick("Parkování", "Parking", lang)
+        QuickShortcutId.FUEL -> SettingsText.pick("Palivo", "Fuel", lang)
+        QuickShortcutId.FOOD -> SettingsText.pick("Jídlo", "Food", lang)
+        QuickShortcutId.MORE -> SettingsText.pick("Další", "More", lang)
     }
     @Composable
     fun SimpleTile(id: QuickShortcutId, modifier: Modifier = Modifier) {
         val (icon, color, sub) = when (id) {
-            QuickShortcutId.FUEL -> Triple(Icons.Filled.LocalGasStation, Color(0xFFB45309), "Fuel nearby")
-            QuickShortcutId.FOOD -> Triple(Icons.Filled.Restaurant, Color(0xFFBE185D), "Food nearby")
+            QuickShortcutId.FUEL -> Triple(Icons.Filled.LocalGasStation, Color(0xFFB45309),
+                SettingsText.pick("Palivo v okolí", "Fuel nearby", lang))
+            QuickShortcutId.FOOD -> Triple(Icons.Filled.Restaurant, Color(0xFFBE185D),
+                SettingsText.pick("Jídlo v okolí", "Food nearby", lang))
             QuickShortcutId.MORE -> Triple(
                 if (expanded) Icons.Filled.UnfoldLess else Icons.Filled.MoreHoriz,
                 Color(0xFF475569),
-                if (expanded) "Show fewer" else "All shortcuts",
+                if (expanded) SettingsText.pick("Zobrazit méně", "Show fewer", lang)
+                else SettingsText.pick("Všechny zkratky", "All shortcuts", lang),
             )
             else -> Triple(Icons.Filled.Home, Color.Gray, "")
         }
@@ -769,11 +773,11 @@ fun Shortcuts(model: AppModel, done: () -> Unit) {
     @Composable
     fun Tile(id: QuickShortcutId, modifier: Modifier = Modifier) {
         when (id) {
-            QuickShortcutId.HOME -> PlaceTile(model, Icons.Filled.Home, Vela.routeBlue, "Home", s.home, modifier,
+            QuickShortcutId.HOME -> PlaceTile(model, Icons.Filled.Home, Vela.routeBlue, label(id), s.home, modifier,
                 unset = { done(); model.picking = PickKind.HOME }, go = done, pick = PickKind.HOME)
-            QuickShortcutId.WORK -> PlaceTile(model, Icons.Filled.Work, Color(0xFF8B5CF6), "Work", s.work, modifier,
+            QuickShortcutId.WORK -> PlaceTile(model, Icons.Filled.Work, Color(0xFF8B5CF6), label(id), s.work, modifier,
                 unset = { done(); model.picking = PickKind.WORK }, go = done, pick = PickKind.WORK)
-            QuickShortcutId.PARKING -> PlaceTile(model, Icons.Filled.LocalParking, Color(0xFF0F766E), "Parking", s.parking, modifier,
+            QuickShortcutId.PARKING -> PlaceTile(model, Icons.Filled.LocalParking, Color(0xFF0F766E), label(id), s.parking, modifier,
                 unset = { done(); model.saveParking() }, go = done)
             else -> SimpleTile(id, modifier)
         }
@@ -795,7 +799,8 @@ fun Shortcuts(model: AppModel, done: () -> Unit) {
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    if (editing) "Done" else "Edit shortcuts",
+                    if (editing) SettingsText.pick("Hotovo", "Done", lang)
+                    else SettingsText.pick("Upravit zkratky", "Edit shortcuts", lang),
                     fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
                 )
             }
@@ -805,7 +810,8 @@ fun Shortcuts(model: AppModel, done: () -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "Reset", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
+                        SettingsText.pick("Obnovit", "Reset", lang),
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
                     )
                 }
             }
@@ -816,17 +822,23 @@ fun Shortcuts(model: AppModel, done: () -> Unit) {
                     Text(label(id), color = primaryText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
                         s.quickShortcutOrder = QuickShortcuts.move(config, id, -1)
-                    }.semantics { contentDescription = "Move ${label(id)} earlier" }, contentAlignment = Alignment.Center) {
+                    }.semantics {
+                        contentDescription = SettingsText.pick("Posunout ${label(id)} dřív", "Move ${label(id)} earlier", lang)
+                    }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowUp, null, tint = primaryText, modifier = Modifier.size(22.dp))
                     }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
                         s.quickShortcutOrder = QuickShortcuts.move(config, id, 1)
-                    }.semantics { contentDescription = "Move ${label(id)} later" }, contentAlignment = Alignment.Center) {
+                    }.semantics {
+                        contentDescription = SettingsText.pick("Posunout ${label(id)} později", "Move ${label(id)} later", lang)
+                    }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowDown, null, tint = primaryText, modifier = Modifier.size(22.dp))
                     }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
                         s.quickShortcutOrder = QuickShortcuts.hide(config, id)
-                    }.semantics { contentDescription = "Hide ${label(id)}" }, contentAlignment = Alignment.Center) {
+                    }.semantics {
+                        contentDescription = SettingsText.pick("Skrýt ${label(id)}", "Hide ${label(id)}", lang)
+                    }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.VisibilityOff, null, tint = secondaryText, modifier = Modifier.size(20.dp))
                     }
                 }

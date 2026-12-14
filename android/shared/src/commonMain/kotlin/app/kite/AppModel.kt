@@ -3859,6 +3859,8 @@ class AppModel {
         clearAllOfflineRegions()
         RoadCache.shared.clear()
         mapTick++
+        // Cached file removal is a disk operation; the in-memory cache/counts already reset above.
+        scope.launch(Dispatchers.IO) { RoadCache.shared.deleteFile() }
     }
 
     /** The exact live counts/sizes shown in the privacy confirmations. */

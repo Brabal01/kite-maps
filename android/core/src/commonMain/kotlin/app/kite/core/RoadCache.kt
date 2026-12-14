@@ -27,6 +27,8 @@ class RoadCache(private val file: String? = defaultFile) {
     private val lock = KLock()
     private var store: Store? = null
     private var saving = false
+    /** H5: on-disk size, kept in memory so the privacy UI never reads the file on UI-thread recomposition. */
+    private var lastKnownBytes: Long = 0L
 
     companion object {
         /** Set by the app at launch to its cache folder. */
@@ -62,6 +64,7 @@ class RoadCache(private val file: String? = defaultFile) {
         try {
             val f = file
             val bytes = f?.let { Disk.read(it) }
+            lastKnownBytes = bytes?.size?.toLong() ?: 0L
             if (bytes != null) {
                 val root = Json.obj(bytes)
                 for (w in root?.get("ways").asMaps() ?: emptyList()) {
@@ -204,12 +207,17 @@ class RoadCache(private val file: String? = defaultFile) {
     /** Writes now, rather than a few seconds after the last answer. */
     fun flush() = save()
 
-    /** H5: drop every cached road/limit/camera/signal record, including the persisted file. */
+    /** H5: drop every cached record in memory immediately; the file deletion is a separate IO step. */
     fun clear() {
         lock.locked {
             store = Store()
-            file?.let { Disk.delete(it) }
+            lastKnownBytes = 0L
         }
+    }
+
+    /** H5: remove the persisted file (call off the UI thread). */
+    fun deleteFile() {
+        file?.let { Disk.delete(it) }
     }
 
     /** H5 privacy summary: number of stored road/camera/signal records. */
@@ -218,8 +226,8 @@ class RoadCache(private val file: String? = defaultFile) {
         s.ways.size + s.cameras.size + s.signals.size
     }
 
-    /** H5 privacy summary: on-disk size of the cache file when one is configured. */
-    fun cachedBytes(): Long = file?.let { Disk.read(it)?.size?.toLong() } ?: 0L
+    /** H5 privacy summary: cached on-disk size, a pure in-memory lookup. */
+    fun cachedBytes(): Long = lock.locked { lastKnownBytes }
 
     /**
      * A live viewport answer is the whole truth inside its box: a signal the map no longer holds
@@ -270,7 +278,10 @@ class RoadCache(private val file: String? = defaultFile) {
             ))
         }
         val f = file ?: return
-        Disk.write(f, text.encodeToByteArray())
+        val bytes = text.encodeToByteArray()
+        if (Disk.write(f, bytes)) {
+            lock.locked { lastKnownBytes = bytes.size.toLong() }
+        }
     }
 
     data class Known(

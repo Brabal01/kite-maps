@@ -356,21 +356,21 @@ object MapIcons {
                         moveTo(cx, cy - 28f); lineTo(cx + 22f, cy + 24f)
                         lineTo(cx, cy + 14f); close()
                     }
-                    cv.drawPath(shade, paint(c(spec.rim, 0.28f)))
+                    cv.drawPath(shade, paint(c(spec.glyph, 0.28f)))
                 }
             }
             LocationMarkerStyle.CAR -> {
                 cv.drawCircle(cx, cy, 25f, paint(c(spec.shadow, 0.35f)))
                 cv.drawCircle(cx, cy, 23f, paint(c(spec.rim)))
                 cv.drawCircle(cx, cy, 18.5f, paint(c(spec.fill)))
-                drawIcon(cv, Icons.Filled.DirectionsCar, RectF(cx - 12f, cy - 12f, cx + 12f, cy + 12f), Color.WHITE)
+                drawIcon(cv, Icons.Filled.DirectionsCar, RectF(cx - 12f, cy - 12f, cx + 12f, cy + 12f), c(spec.glyph))
             }
             LocationMarkerStyle.WALKING_COMPASS -> {
                 cv.drawCircle(cx, cy, 26f, paint(c(spec.shadow, 0.35f)))
                 cv.drawCircle(cx, cy, 24f, paint(c(spec.rim)))
                 cv.drawCircle(cx, cy, 19.5f, paint(c(spec.fill)))
-                cv.drawCircle(cx, cy, 15f, paint(Color.WHITE, Fill.STROKE, 1.8f))
-                drawIcon(cv, Icons.Filled.DirectionsWalk, RectF(cx - 11f, cy - 11f, cx + 11f, cy + 11f), Color.WHITE)
+                cv.drawCircle(cx, cy, 15f, paint(c(spec.glyph), Fill.STROKE, 1.8f))
+                drawIcon(cv, Icons.Filled.DirectionsWalk, RectF(cx - 11f, cy - 11f, cx + 11f, cy + 11f), c(spec.glyph))
             }
         }
     }
@@ -401,13 +401,13 @@ object MapIcons {
             LocationMarkerStyle.CAR -> {
                 cv.drawCircle(cx, cy, 14f, paint(c(spec.rim)))
                 cv.drawCircle(cx, cy, 11f, paint(c(spec.fill)))
-                drawIcon(cv, Icons.Filled.DirectionsCar, RectF(cx - 7.5f, cy - 7.5f, cx + 7.5f, cy + 7.5f), Color.WHITE)
+                drawIcon(cv, Icons.Filled.DirectionsCar, RectF(cx - 7.5f, cy - 7.5f, cx + 7.5f, cy + 7.5f), c(spec.glyph))
             }
             LocationMarkerStyle.WALKING_COMPASS -> {
                 cv.drawCircle(cx, cy, 14f, paint(c(spec.rim)))
                 cv.drawCircle(cx, cy, 11f, paint(c(spec.fill)))
-                cv.drawCircle(cx, cy, 8f, paint(Color.WHITE, Fill.STROKE, 1.4f))
-                drawIcon(cv, Icons.Filled.DirectionsWalk, RectF(cx - 7f, cy - 7f, cx + 7f, cy + 7f), Color.WHITE)
+                cv.drawCircle(cx, cy, 8f, paint(c(spec.glyph), Fill.STROKE, 1.4f))
+                drawIcon(cv, Icons.Filled.DirectionsWalk, RectF(cx - 7f, cy - 7f, cx + 7f, cy + 7f), c(spec.glyph))
             }
         }
     }

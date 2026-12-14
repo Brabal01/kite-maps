@@ -224,10 +224,15 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         val tripStacked = NavHudLayout.TripPanelLayout.stacked(fontScale)
         val tripRowHeight = NavHudLayout.TripPanelLayout.rowDp(fontScale).dp
         val tripArrivalHeight = NavHudLayout.TripPanelLayout.arrivalRowDp(fontScale).dp
-        val collapsed = NavHudLayout.TripPanelLayout.collapsedSheetDp(fontScale, arrivalRow = !nav.arrived).dp
         val sideInsets = WindowInsets.safeDrawing.asPaddingValues()
         val sheetWidth = w - 12.dp - sideInsets.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr) -
             sideInsets.calculateEndPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
+        val primaryLayout = NavMetricsPolicy.primaryLayout(AppSettings.navMetrics, tripStacked)
+        val metricBadgeValues = if (nav.arrived) emptyList() else navMetricBadgeValues(nav, model, sheetWidth.value)
+        val metricsStripDp = if (metricBadgeValues.isNotEmpty()) 36.dp else 0.dp
+        val collapsed = NavHudLayout.TripPanelLayout.collapsedSheetDp(
+            fontScale, arrivalRow = !nav.arrived && primaryLayout.showEtaStacked,
+        ).dp + metricsStripDp
         val quickControls = NavHudLayout.TripPanelLayout.quickControls(sheetWidth.value, fontScale)
         val expandedBase = minOf(h * 0.56f, 460.dp)
         val offer = nav.fasterOffer?.takeIf { !nav.arrived }
@@ -719,17 +724,12 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         } else {
                             val left = nav.progress?.remainingSeconds ?: nav.route.durationSeconds
                             val arrival = arrivalParts(left)
-                            val primary = NavMetricsPolicy.primaryMetrics(AppSettings.navMetrics)
-                            val showTime = NavMetric.REMAINING_TIME in primary
-                            val showDistance = NavMetric.REMAINING_DISTANCE in primary
-                            val showEta = NavMetric.ETA in primary
-                            val showEtaColumn = showEta && !tripStacked && (showTime || showDistance)
                             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
                                 when {
-                                    showTime -> Text(if (quickControls) Fmt.shortDuration(left) else Fmt.duration(left),
+                                    primaryLayout.showTime -> Text(if (quickControls) Fmt.shortDuration(left) else Fmt.duration(left),
                                         fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    showEta -> {
+                                    primaryLayout.showEtaInLeft -> {
                                         Text("ETA", fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                             color = Aurora.mint(dark), lineHeight = 14.sp)
                                         Text(arrival.first + arrival.second,
@@ -737,15 +737,15 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                                if (showDistance) Text(
+                                if (primaryLayout.showDistance) Text(
                                     Fmt.distance(nav.progress?.remainingMeters ?: nav.route.distanceMeters),
-                                    fontSize = if (showTime) 13.sp else 21.sp,
-                                    fontWeight = if (showTime) FontWeight.Medium else FontWeight.ExtraBold,
-                                    color = if (showTime) secondaryText else primaryText,
+                                    fontSize = if (primaryLayout.showTime) 13.sp else 21.sp,
+                                    fontWeight = if (primaryLayout.showTime) FontWeight.Medium else FontWeight.ExtraBold,
+                                    color = if (primaryLayout.showTime) secondaryText else primaryText,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (showEtaColumn) {
+                            if (primaryLayout.showEtaRight) {
                                 // Width-budgeted from the measured text width: the arrival column
                                 // must never squeeze the duration column out at compact widths.
                                 if (quickControls) Box(Modifier.width(1.dp).height(34.dp).background(Aurora.border(dark)))
@@ -774,10 +774,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 tint = primaryText, modifier = Modifier.size(26.dp))
                         }
                     }
-                    if (!nav.arrived && tripStacked &&
-                        NavMetric.ETA in NavMetricsPolicy.primaryMetrics(AppSettings.navMetrics) &&
-                        NavMetricsPolicy.primaryMetrics(AppSettings.navMetrics) != listOf(NavMetric.ETA)
-                    ) {
+                    if (!nav.arrived && tripStacked && primaryLayout.showEtaStacked) {
                         Row(
                             Modifier.fillMaxWidth().height(tripArrivalHeight)
                                 .padding(horizontal = NavHudLayout.TripPanelLayout.ROW_HORIZONTAL_PADDING_DP.dp),
@@ -792,6 +789,9 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                             }
                         }
                     }
+                    if (metricBadgeValues.isNotEmpty()) {
+                        NavMetricBadges(metricBadgeValues)
+                    }
                 }
                 if (showExpanded) {
                     Column(
@@ -803,7 +803,6 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                             .padding(horizontal = 14.dp).padding(top = 2.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        NavMetricBadges(nav, model, sheetWidth.value)
                         when {
                             confirmEnd && !nav.arrived -> EndTripCard(nav.destination.name,
                                 onKeep = { confirmEnd = false; expanded = false },
@@ -2517,12 +2516,11 @@ private fun TripItinerarySummary(nav: Navigator, onOpen: () -> Unit) {
  * touched by this row.
  */
 @Composable
-private fun NavMetricBadges(nav: Navigator, model: AppModel, widthDp: Float) {
+private fun navMetricBadgeValues(nav: Navigator, model: AppModel, widthDp: Float): List<String> {
     val metrics = NavMetricsPolicy.compactMetrics(AppSettings.navMetrics, widthDp)
-    if (metrics.isEmpty()) return
-    val dark = LocalDark.current
+    if (metrics.isEmpty()) return emptyList()
     val elevation = model.routeElevation?.takeIf { model.elevationRouteId == nav.route.id }
-    val values = metrics.mapNotNull { metric ->
+    return metrics.mapNotNull { metric ->
         when (metric) {
             NavMetric.CURRENT_SPEED ->
                 if (nav.speedKnownNow) "${Fmt.speed(nav.speedMps)} ${Fmt.speedUnit}" else null
@@ -2535,8 +2533,17 @@ private fun NavMetricBadges(nav: Navigator, model: AppModel, widthDp: Float) {
             else -> null
         }
     }
-    if (values.isEmpty()) return
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+}
+
+@Composable
+private fun NavMetricBadges(values: List<String>) {
+    val dark = LocalDark.current
+    Row(
+        Modifier.fillMaxWidth().height(36.dp)
+            .padding(horizontal = NavHudLayout.TripPanelLayout.ROW_HORIZONTAL_PADDING_DP.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         values.forEach { value ->
             Row(
                 Modifier.weight(1f).heightIn(min = 28.dp).clip(CircleShape)

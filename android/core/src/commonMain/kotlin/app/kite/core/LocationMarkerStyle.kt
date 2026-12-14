@@ -41,6 +41,8 @@ data class LocationMarkerSpec(
     val fill: Long,
     val rim: Long,
     val shadow: Long,
+    /** The glyph/body colour that sits on [fill] and meets 4.5:1. */
+    val glyph: Long,
     val anchorX: Float = 0.5f,
     val anchorY: Float = 0.5f,
 )
@@ -61,6 +63,9 @@ object LocationMarkerStyles {
             fill = fill,
             rim = rim,
             shadow = rim,
+            // White reads on the deep light-mode fills; the dark navy glyph reads on the bright
+            // pastel dark/satellite fills.
+            glyph = if (light) 0xFFFFFFL else 0x0B1526L,
             anchorX = 0.5f,
             anchorY = 0.5f,
         )

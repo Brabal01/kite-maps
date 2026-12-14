@@ -13,6 +13,7 @@ import platform.Foundation.*
 import platform.Speech.*
 import platform.UIKit.*
 import platform.darwin.dispatch_after
+import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_time
 import platform.darwin.DISPATCH_TIME_NOW
@@ -200,7 +201,13 @@ actual object NotificationPermission {
                 .requestAuthorizationWithOptions(
                     platform.UserNotifications.UNAuthorizationOptionAlert or
                         platform.UserNotifications.UNAuthorizationOptionSound,
-                ) { granted, _ -> onResult(granted) }
-        }.onFailure { onResult(false) }
+                ) { granted, _ ->
+                    // UserNotifications completes on an arbitrary queue; Compose state must change
+                    // on the main queue.
+                    dispatch_async(dispatch_get_main_queue()) { onResult(granted) }
+                }
+        }.onFailure {
+            dispatch_async(dispatch_get_main_queue()) { onResult(false) }
+        }
     }
 }

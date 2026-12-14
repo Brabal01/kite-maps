@@ -136,7 +136,6 @@ object SettingsSearchIndex {
                 t("Policejní riziko", "Police risk"),
                 t("Policejní letadla", "Police aircraft"),
                 t("Hlášení na mapě", "Reports on the map"),
-                t("Hlasová hlášení Waze", "Waze voice alerts"),
             ),
             listOf(t("waze", "waze"), t("hlášení", "reports"), t("provoz", "traffic"),
                 t("policie", "police"), t("nehody", "crashes"), t("uzávěrky", "closures")),

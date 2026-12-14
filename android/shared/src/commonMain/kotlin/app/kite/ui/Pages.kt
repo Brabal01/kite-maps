@@ -966,12 +966,16 @@ private fun QuickShortcutSettings() {
                 if (id != QuickShortcutId.MORE) {
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
                         s.quickShortcutOrder = QuickShortcuts.move(config, id, -1)
+                    }.semantics {
+                        contentDescription = SettingsText.pick("Posunout ${label(id)} výš", "Move ${label(id)} up", lang)
                     }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowUp, null, tint = if (index > 0) primaryText else secondaryText.copy(alpha = 0.35f),
                             modifier = Modifier.size(20.dp))
                     }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
                         s.quickShortcutOrder = QuickShortcuts.move(config, id, 1)
+                    }.semantics {
+                        contentDescription = SettingsText.pick("Posunout ${label(id)} níž", "Move ${label(id)} down", lang)
                     }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowDown, null,
                             tint = if (index < visible.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
@@ -979,6 +983,8 @@ private fun QuickShortcutSettings() {
                     }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
                         s.quickShortcutOrder = QuickShortcuts.hide(config, id)
+                    }.semantics {
+                        contentDescription = SettingsText.pick("Skrýt ${label(id)}", "Hide ${label(id)}", lang)
                     }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.VisibilityOff, null, tint = secondaryText, modifier = Modifier.size(20.dp))
                     }
@@ -1333,6 +1339,7 @@ private fun MapSettings(model: AppModel) {
             }
         }
     }
+    val apple = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE
     SettingsGroup(
         header = SettingsText.pick("Vrstvy a značky", "Layers & markers", lang),
         footer = SettingsText.pick(
@@ -1345,8 +1352,8 @@ private fun MapSettings(model: AppModel) {
             FeatureRole.SATELLITE, s.satellite) { s.satellite = it }
         RowDivider()
         ToggleRow(SettingsText.pick("Terén", "Terrain", lang), FeatureRole.TERRAIN,
-            if (appleMapsAvailable) s.appleTerrain else s.terrain) {
-            if (appleMapsAvailable) s.appleTerrain = it else s.terrain = it
+            if (apple) s.appleTerrain else s.terrain) {
+            if (apple) s.appleTerrain = it else s.terrain = it
         }
         RowDivider()
         PickRow(SettingsText.pick("3D a 2D mapa", "3D and 2D map", lang), FeatureRole.THREE_D,
@@ -1410,7 +1417,7 @@ private fun LocationMarkerPicker(onChanged: () -> Unit) {
                                     LocationMarkerStyle.CAR -> Icons.Filled.DirectionsCar
                                     LocationMarkerStyle.WALKING_COMPASS -> Icons.Filled.Explore
                                 },
-                                null, tint = Color.White, modifier = Modifier.size(17.dp),
+                                null, tint = hex(spec.glyph), modifier = Modifier.size(17.dp),
                             )
                         }
                         Text(style.label(lang == AppLanguage.CS), fontSize = 13.sp,

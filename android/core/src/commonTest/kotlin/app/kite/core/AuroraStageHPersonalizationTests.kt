@@ -144,6 +144,33 @@ class AuroraStageHPersonalizationTests {
             listOf(NavMetric.REMAINING_DISTANCE, NavMetric.ETA),
             NavMetricsPolicy.primaryMetrics(setOf(NavMetric.REMAINING_DISTANCE, NavMetric.ETA, NavMetric.CURRENT_SPEED)),
         )
+        // All 7 non-empty primary subsets never duplicate ETA and never exceed two primary lines.
+        val primaries = listOf(NavMetric.REMAINING_TIME, NavMetric.REMAINING_DISTANCE, NavMetric.ETA)
+        var masks = 0
+        for (bits in 1 until (1 shl primaries.size)) {
+            masks++
+            val enabled = primaries.filterIndexed { i, _ -> bits and (1 shl i) != 0 }.toSet()
+            for (stacked in listOf(false, true)) {
+                val layout = NavMetricsPolicy.primaryLayout(enabled, stacked)
+                assertEquals(
+                    if (NavMetric.ETA in enabled) 1 else 0,
+                    layout.etaSlots,
+                    "$enabled stacked=$stacked must show ETA once or not at all",
+                )
+                assertTrue(layout.primaryLines <= 2, "$enabled stacked=$stacked primary lines ${layout.primaryLines}")
+                assertTrue(layout.hasAnyPrimary, "$enabled stacked=$stacked must keep one primary summary")
+                if (stacked) assertFalse(layout.showEtaRight) else assertFalse(layout.showEtaStacked)
+            }
+        }
+        assertEquals(7, masks)
+        // ETA-only uses the left column; time+distance keeps ETA in the right/stacked slot.
+        val etaOnly = NavMetricsPolicy.primaryLayout(setOf(NavMetric.ETA), stacked = false)
+        assertTrue(etaOnly.showEtaInLeft && !etaOnly.showEtaRight && !etaOnly.showTime && !etaOnly.showDistance)
+        val timeDistanceEta = NavMetricsPolicy.primaryLayout(
+            setOf(NavMetric.REMAINING_TIME, NavMetric.REMAINING_DISTANCE, NavMetric.ETA), stacked = false,
+        )
+        assertTrue(timeDistanceEta.showTime && timeDistanceEta.showDistance && timeDistanceEta.showEtaRight)
+        assertFalse(timeDistanceEta.showEtaInLeft || timeDistanceEta.showEtaStacked)
         // Critical guidance is never governed/hidden by metric choices.
         assertFalse(NavMetricsPolicy.hidesCriticalGuidance())
     }
@@ -166,9 +193,11 @@ class AuroraStageHPersonalizationTests {
                 val fill = LocationMarkerStyles.contrastRatio(spec.fill, backdrop.color)
                 val rim = LocationMarkerStyles.contrastRatio(spec.rim, backdrop.color)
                 val shadow = LocationMarkerStyles.contrastRatio(spec.shadow, backdrop.color)
+                val glyph = LocationMarkerStyles.contrastRatio(spec.glyph, spec.fill)
                 assertTrue(fill >= 3.0, "$style fill contrast $fill against $backdrop")
                 assertTrue(rim >= 3.0, "$style rim contrast $rim against $backdrop")
                 assertTrue(shadow >= 3.0, "$style shadow contrast $shadow against $backdrop")
+                assertTrue(glyph >= 4.5, "$style glyph contrast $glyph on fill")
                 assertTrue(LocationMarkerStyles.contrastAgainst(style, backdrop) >= 3.0)
             }
         }

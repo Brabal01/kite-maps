@@ -89,7 +89,8 @@ fun WelcomeScreen() {
     var notificationResult by remember { mutableStateOf<Boolean?>(null) }
 
     fun finish(skipped: Boolean) {
-        s.noGoogle = if (skipped) false else openOnly
+        // Keep the Step-1 data-source choice even when Step 2 is skipped.
+        s.noGoogle = openOnly
         if (openOnly || skipped) s.wazeAsked = true
         s.welcomed = true
     }
