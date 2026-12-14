@@ -49,6 +49,10 @@ object NavText {
     fun splitAdvice(advice: LaneAdvice?, movement: ManeuverType): String? =
         LaneGuidance.splitText(advice, movement, czech)
 
+    /** Direction-only fork/keep cue when no lane subset is distinguished ("Keep right"). */
+    fun directionOnlySplit(movement: ManeuverType): String? =
+        LaneGuidance.directionOnlySplitText(movement, czech)
+
     val lastKnownTitle: String get() = pick("Poslední známá poloha", "Last known location")
     fun lastKnownDetail(waiting: Boolean): String {
         val base = pick("Používám poslední známou polohu, ne živý fix. Klepněte na Lokalizovat pro nový.",

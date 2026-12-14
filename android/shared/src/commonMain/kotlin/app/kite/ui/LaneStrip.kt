@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.kite.LocalDark
@@ -80,8 +81,11 @@ internal fun LaneStrip(
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
             maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
         )
+        // Hairline separating the instruction from the lane evidence below it.
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.14f)))
     }
     Row(
         Modifier.fillMaxWidth(),
@@ -93,7 +97,9 @@ internal fun LaneStrip(
                     Offset(center.x, 0f), Offset(center.x, size.height), 1.25.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())))
             }
-            val preferred = lane.known && lane.active
+            // Split path: a provider-active lane OUTSIDE the advised set (rejected/disjoint
+            // evidence) must not light up as preferred — truly neutral arrows only.
+            val preferred = lane.known && lane.active && (highlightIndices == null || index in highlightIndices)
             // Split path (highlightIndices != null): exactly the advised lanes are recommended;
             // empty set = neutral arrows, no invented highlight. Legacy path unchanged.
             val recommended = if (highlightIndices != null) {

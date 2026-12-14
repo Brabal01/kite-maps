@@ -2,6 +2,7 @@ package app.kite.core
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * A nearer provider lane point on a straight-through approach, before the next spoken turn.
@@ -51,6 +52,12 @@ data class LaneSplit(
     val key: String get() = "${(meters / 10.0).toInt()}:$movement:" +
         lanes.joinToString("|") { it.indications.joinToString("+") }
 }
+
+/** What may be cued at a split: a lane-subset [advice], or direction-only fork/keep guidance. */
+data class SplitCue(
+    val advice: LaneAdvice?,
+    val directionOnlyMovement: ManeuverType?,
+)
 
 /**
  * Chooses the provider lane point for a straight-ahead approach. It never invents lanes: the
@@ -178,20 +185,127 @@ object LaneGuidance {
         else -> setOf("straight", "through")
     }
 
+    /** Provider-ranked lane indices: explicit `active` first, else explicit `recommendedDirections`. */
+    private fun rankedIndices(lanes: List<Lane>): List<Int>? {
+        val active = lanes.indices.filter { lanes[it].active }
+        if (active.isNotEmpty()) return active
+        val recommended = lanes.indices.filter { lanes[it].recommendedDirections?.isNotEmpty() == true }
+        return recommended.ifEmpty { null }
+    }
+
+    private fun contiguous(indices: List<Int>): Boolean =
+        indices.zipWithNext().all { (a, b) -> b - a == 1 }
+
     /**
      * The lanes that genuinely serve the route's movement at a split, as a contiguous advice
      * range — or null when there is no reliable, meaningful recommendation (all lanes serve
-     * it = ordinary intersection, disjoint servers, unknown/synthetic evidence). Null keeps
-     * neutral arrows and omits both the cue text and any voice cue; it never invents a range.
+     * it = ordinary intersection, disjoint servers, conflicting or unknown/synthetic evidence).
+     * Null keeps neutral arrows and omits both the cue text and any voice cue; it never
+     * invents a range.
+     *
+     * Explicit provider flags are respected FIRST: `active`/`recommendedDirections` subsets
+     * win when they are contiguous and do not contradict the movement's direction tokens
+     * (a ranked lane that cannot serve the movement is a conflict → null, never a guess).
+     * Unranked lanes fall back to indication matching, refined by explicit `valid = false`
+     * (a lane the provider calls unusable is never advised, whatever its arrows say).
      */
     fun splitAdvice(lanes: List<Lane>, movement: ManeuverType): LaneAdvice? {
         if (lanes.size < 2) return null
         if (lanes.any { it.synthetic || !it.known || it.indications.isEmpty() }) return null
         val tokens = movementTokens(movement)
-        val serving = lanes.indices.filter { lanes[it].indications.any { ind -> ind in tokens } }
+        fun serves(i: Int) = lanes[i].indications.any { ind -> ind in tokens }
+
+        val ranked = rankedIndices(lanes)
+        if (ranked != null) {
+            if (ranked.any { i -> !serves(i) }) return null
+            if (ranked.size >= lanes.size || !contiguous(ranked)) return null
+            return LaneAdvice(first = ranked.first(), last = ranked.last(), total = lanes.size, count = ranked.size)
+        }
+
+        val serving = lanes.indices.filter { serves(it) && lanes[it].valid }
         if (serving.isEmpty() || serving.size >= lanes.size) return null
-        if (serving.zipWithNext().any { (a, b) -> b - a != 1 }) return null
+        if (!contiguous(serving)) return null
         return LaneAdvice(first = serving.first(), last = serving.last(), total = lanes.size, count = serving.size)
+    }
+
+    /** True when provider-ranked lanes contradict the movement (evidence conflict → silent). */
+    private fun hasProviderConflict(lanes: List<Lane>, movement: ManeuverType): Boolean {
+        val ranked = rankedIndices(lanes) ?: return false
+        val tokens = movementTokens(movement)
+        return ranked.any { i -> lanes[i].indications.none { ind -> ind in tokens } }
+    }
+
+    /** Direction-only guidance exists only for verified fork/keep movements. */
+    private fun isForkOrKeep(movement: ManeuverType): Boolean = movement == ManeuverType.FORK_LEFT ||
+        movement == ManeuverType.FORK_RIGHT || movement == ManeuverType.KEEP_LEFT ||
+        movement == ManeuverType.KEEP_RIGHT
+
+    /** "Keep right at the fork" without naming lanes — used when no lane subset is distinguished. */
+    fun directionOnlySplitText(movement: ManeuverType, czech: Boolean): String? = when (movement) {
+        ManeuverType.FORK_RIGHT -> if (czech) "Držte se vpravo na rozvětvení" else "Keep right at the fork"
+        ManeuverType.FORK_LEFT -> if (czech) "Držte se vlevo na rozvětvení" else "Keep left at the fork"
+        ManeuverType.KEEP_RIGHT -> if (czech) "Držte se vpravo" else "Keep right"
+        ManeuverType.KEEP_LEFT -> if (czech) "Držte se vlevo" else "Keep left"
+        else -> null
+    }
+
+    /**
+     * What, if anything, may be cued at a split: a lane-subset [advice], or direction-only
+     * guidance for a verified fork/keep with no distinguished subset. Conflicting provider
+     * evidence and absent/unknown data yield null (silent, neutral arrows).
+     */
+    fun splitCue(lanes: List<Lane>, movement: ManeuverType): SplitCue? {
+        if (lanes.size < 2) return null
+        if (lanes.any { it.synthetic || !it.known || it.indications.isEmpty() }) return null
+        splitAdvice(lanes, movement)?.let { return SplitCue(advice = it, directionOnlyMovement = null) }
+        if (hasProviderConflict(lanes, movement)) return null
+        if (isForkOrKeep(movement)) return SplitCue(advice = null, directionOnlyMovement = movement)
+        return null
+    }
+
+    /** Czech spoken metric distance: "250 metrů", "1 kilometr", "1,2 kilometru", "5 kilometrů". */
+    fun spokenDistanceCz(meters: Double): String {
+        val m = meters.coerceAtLeast(0.0)
+        if (m < 950) {
+            val rounded = (m / 50.0).roundToInt() * 50
+            return when {
+                rounded == 1 -> "1 metr"
+                rounded in 2..4 -> "$rounded metry"
+                else -> "$rounded metrů"
+            }
+        }
+        val km = m / 1000.0
+        if (km < 1.05) return "1 kilometr"
+        val formatted = fmt("%.1f", km).replace('.', ',').removeSuffix(",0")
+        val whole = formatted.toDoubleOrNull()
+        val word = when {
+            whole != null && whole % 1.0 == 0.0 && whole.toInt() in 2..4 -> "kilometry"
+            whole != null && whole % 1.0 == 0.0 -> "kilometrů"
+            else -> "kilometru"
+        }
+        return "$formatted $word"
+    }
+
+    /**
+     * Full localized spoken split phrase. English reuses the caller's units-aware formatted
+     * distance (`englishDistance`, e.g. Fmt.spokenDistance); Czech computes its metric form
+     * here so a cs-CZ voice never hears English units: "In 250 meters, use 2 left lanes" /
+     * "Za 250 metrů, použijte 2 levé pruhy". Null when there is no honest cue.
+     */
+    fun splitSpokenText(
+        lanes: List<Lane>,
+        movement: ManeuverType,
+        distanceMeters: Double,
+        czech: Boolean,
+        englishDistance: String,
+    ): String? {
+        val cue = splitCue(lanes, movement) ?: return null
+        val text = cue.advice?.let { splitText(it, movement, czech) }
+            ?: cue.directionOnlyMovement?.let { directionOnlySplitText(it, czech) }
+            ?: return null
+        fun lowercasedFirstText(s: String): String = s.replaceFirstChar { it.lowercase() }
+        return if (czech) "Za ${spokenDistanceCz(distanceMeters)}, ${lowercasedFirstText(text)}"
+        else "In $englishDistance, ${lowercasedFirstText(text)}"
     }
 
     /** Provider evidence beats mapped unless the mapped split is clearly nearer (15m slack). */
@@ -398,7 +512,7 @@ class LaneSplitTracker {
         val distance = shown.meters - traveledMeters
         val timely = distance >= LaneGuidance.MIN_DISTANCE_METERS && distance <= speakWindowMeters(speedMps)
         if (!timely) return LaneSplitUpdate(shown, speak = false)
-        if (LaneGuidance.splitAdvice(shown.lanes, shown.movement) == null) {
+        if (LaneGuidance.splitCue(shown.lanes, shown.movement) == null) {
             return LaneSplitUpdate(shown, speak = false)
         }
         spokenKeys.add(shown.key)

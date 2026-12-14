@@ -1294,7 +1294,9 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
     fun toggleSteps() { if (canExpand) stepsExpanded = !stepsExpanded }
 
     // Keep the actual next turn in view. An earlier junction only adds a lane strip.
-    val laneAhead = if (!preview && isDriving) nav.laneAhead else null
+    // Defense in depth: even if a stale stored split survived a retirement transition, the
+    // banner never shows it without reliable lane evidence right now.
+    val laneAhead = if (!preview && isDriving && nav.reliableForLanes) nav.laneAhead else null
 
     // Compact pill on very long highway stretches (> 3.2 km).
     if (laneAhead == null && !preview && isDriving && distance != null && distance > 3200 && m?.type != ManeuverType.ARRIVE) {
@@ -1467,17 +1469,22 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
                 // (the card already shows that junction's distance). No reliable advice:
                 // neutral arrows only, no header.
                 val split = laneAhead
-                val splitAdvice = split?.let { LaneGuidance.splitAdvice(it.lanes, it.movement) }
-                val splitHeader = if (split != null && splitAdvice != null) {
-                    NavText.splitAdvice(splitAdvice, split.movement)?.let { text ->
-                        if (split.sameJunctionAsNext || p == null) text
-                        else text + " · " + Fmt.distance(split.meters - p.alongMeters)
+                val splitCue = split?.let { LaneGuidance.splitCue(it.lanes, it.movement) }
+                val splitDistance = if (split != null && p != null) split.meters - p.alongMeters else null
+                val splitHeader = if (split != null && splitCue != null) {
+                    val cueText = splitCue.advice?.let { NavText.splitAdvice(it, split.movement) }
+                        ?: splitCue.directionOnlyMovement?.let { NavText.directionOnlySplit(it) }
+                    cueText?.let { text ->
+                        // Passing the split point (within its tolerance, or stopped jitter)
+                        // must never render a negative distance: clamp, and omit under 10m.
+                        if (split.sameJunctionAsNext || splitDistance == null || splitDistance < 10.0) text
+                        else text + " · " + Fmt.distance(maxOf(0.0, splitDistance))
                     }
                 } else null
                 LaneStrip(
                     lanes,
                     split?.movement ?: m?.type,
-                    highlightIndices = if (split != null) splitAdvice?.let { (it.first..it.last).toSet() } ?: emptySet() else null,
+                    highlightIndices = if (split != null) splitCue?.advice?.let { (it.first..it.last).toSet() } ?: emptySet() else null,
                     headerText = splitHeader,
                     summaryText = splitHeader,
                 )

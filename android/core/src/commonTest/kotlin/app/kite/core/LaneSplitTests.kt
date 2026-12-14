@@ -22,7 +22,11 @@ class LaneSplitTests {
         active: Boolean = false,
         synthetic: Boolean = false,
         known: Boolean = true,
-    ) = Lane(indications.toList(), valid, active, synthetic = synthetic, known = known)
+        recommended: List<String>? = null,
+    ) = Lane(
+        indications.toList(), valid, active, synthetic = synthetic, known = known,
+        recommendedDirections = recommended,
+    )
 
     private fun step(
         type: ManeuverType,
@@ -325,6 +329,150 @@ class LaneSplitTests {
         val r = tracker.tick(s, traveled = 900.0)
         assertEquals(s, r.shown)
         assertFalse(r.speak, "the turn instruction speaks for that junction")
+    }
+
+    // --- Provider-ranked evidence first (Carbon review fix 2) --------------------------------
+
+    @Test
+    fun providerActiveSubsetWinsOverIndicationMatching() {
+        // All three lanes say "straight", but Valhalla flags only the first two active:
+        // the provider distinction is the advice (indications alone would say "all serve").
+        val lanes = listOf(
+            lane("straight", active = true),
+            lane("straight", active = true),
+            lane("straight"),
+        )
+        val advice = LaneGuidance.splitAdvice(lanes, ManeuverType.STRAIGHT)
+        assertNotNull(advice)
+        assertEquals(0, advice.first); assertEquals(1, advice.last)
+        assertEquals("Use 2 left lanes", LaneGuidance.splitText(advice, ManeuverType.STRAIGHT, czech = false))
+    }
+
+    @Test
+    fun providerRecommendedDirectionsWin() {
+        val lanes = listOf(
+            lane("straight"),
+            lane("straight", recommended = listOf("straight")),
+            lane("straight"),
+        )
+        val advice = LaneGuidance.splitAdvice(lanes, ManeuverType.STRAIGHT)
+        assertNotNull(advice)
+        assertEquals(1, advice.first); assertEquals(1, advice.last)
+        assertEquals("Use middle lane", LaneGuidance.splitText(advice, ManeuverType.STRAIGHT, czech = false))
+    }
+
+    @Test
+    fun explicitlyInvalidLaneIsNeverAdvisedDespiteStraightArrows() {
+        // Lane 0 draws a straight arrow but the provider marks it unusable: the cue must be
+        // the two usable right lanes, never a range that includes lane 0.
+        val lanes = listOf(
+            lane("straight", valid = false),
+            lane("straight"),
+            lane("straight"),
+        )
+        val advice = LaneGuidance.splitAdvice(lanes, ManeuverType.STRAIGHT)
+        assertNotNull(advice)
+        assertEquals(1, advice.first); assertEquals(2, advice.last)
+        assertEquals("Use 2 right lanes", LaneGuidance.splitText(advice, ManeuverType.STRAIGHT, czech = false))
+    }
+
+    @Test
+    fun conflictingProviderEvidenceStaysSilent() {
+        // Provider ranks lane 2 (right-only arrows) active while the route goes straight:
+        // a contradiction — no advice, no cue, no voice. Never guess.
+        val conflict = listOf(
+            lane("straight"),
+            lane("straight"),
+            lane("right", active = true),
+        )
+        assertNull(LaneGuidance.splitAdvice(conflict, ManeuverType.STRAIGHT))
+        assertNull(LaneGuidance.splitCue(conflict, ManeuverType.STRAIGHT))
+        // Same conflict against a fork movement: still silent, NOT direction-only.
+        val forkConflict = listOf(
+            lane("straight", active = true),
+            lane("straight"),
+            lane("straight"),
+        )
+        assertNull(LaneGuidance.splitAdvice(forkConflict, ManeuverType.FORK_RIGHT))
+        assertNull(LaneGuidance.splitCue(forkConflict, ManeuverType.FORK_RIGHT),
+            "conflicting ranked evidence suppresses even the direction-only fork cue")
+        val tracker = LaneSplitTracker()
+        val r = tracker.tick(split(1000.0, lanes = conflict), traveled = 900.0)
+        assertEquals(split(1000.0, lanes = conflict), r.shown, "neutral arrows may show")
+        assertFalse(r.speak, "conflict never speaks")
+    }
+
+    @Test
+    fun directionOnlyForkCueWithoutInventedLanes() {
+        // Verified FORK_RIGHT movement, but every lane serves it (no subset distinction):
+        // direction-only cue, highlighted set stays empty, voice still fires exactly once.
+        val lanes = listOf(lane("straight", "slight right"), lane("straight", "slight right"))
+        assertNull(LaneGuidance.splitAdvice(lanes, ManeuverType.FORK_RIGHT))
+        val cue = LaneGuidance.splitCue(lanes, ManeuverType.FORK_RIGHT)
+        assertNotNull(cue)
+        assertNull(cue.advice, "no lane subset is invented")
+        assertEquals(ManeuverType.FORK_RIGHT, cue.directionOnlyMovement)
+        assertEquals("Keep right at the fork", LaneGuidance.directionOnlySplitText(ManeuverType.FORK_RIGHT, czech = false))
+        assertEquals("Držte se vpravo na rozvětvení", LaneGuidance.directionOnlySplitText(ManeuverType.FORK_RIGHT, czech = true))
+        assertNull(LaneGuidance.directionOnlySplitText(ManeuverType.STRAIGHT, czech = false),
+            "straight-through has no direction-only cue")
+
+        val tracker = LaneSplitTracker()
+        val s = split(1000.0, lanes = lanes, movement = ManeuverType.FORK_RIGHT)
+        var r = tracker.tick(s, traveled = 850.0)
+        assertEquals(s, r.shown); assertTrue(r.speak, "direction-only fork speaks once")
+        r = tracker.tick(s, traveled = 870.0)
+        assertFalse(r.speak)
+    }
+
+    // --- GPS-loss retirement (Carbon review fix 1) --------------------------------------------
+
+    @Test
+    fun gpsLossRetiresShownSplitImmediatelyEvenWhileStopped() {
+        val tracker = LaneSplitTracker()
+        val s = split(1000.0)
+        var r = tracker.tick(s, traveled = 900.0, voice = false)
+        assertEquals(s, r.shown)
+        // Stopped + unreliable: the stopped freeze must NOT keep a stale cue on screen.
+        r = tracker.tick(s, traveled = 900.0, speed = 0.0, reliable = false, voice = false)
+        assertNull(r.shown, "GPS loss retires even a stabilised stopped split")
+        assertFalse(r.speak)
+        // Reliable again: the split reappears (fresh evidence recomputes it in Navigator).
+        r = tracker.tick(s, traveled = 880.0, voice = false)
+        assertEquals(s, r.shown)
+    }
+
+    // --- Localized spoken phrases (Carbon review fix 3) ---------------------------------------
+
+    @Test
+    fun spokenPhrasesAreFullyLocalizedInEnglishAndCzech() {
+        assertEquals(
+            "In 250 meters, use 2 left lanes",
+            LaneGuidance.splitSpokenText(twoLeft, ManeuverType.STRAIGHT, 250.0, czech = false, englishDistance = "250 meters"),
+        )
+        assertEquals(
+            "Za 250 metrů, použijte 2 levé pruhy",
+            LaneGuidance.splitSpokenText(twoLeft, ManeuverType.STRAIGHT, 250.0, czech = true, englishDistance = "250 meters"),
+        )
+        // Direction-only fork in Czech grammar, lowercased after "Za …".
+        val forkLanes = listOf(lane("straight", "slight right"), lane("straight", "slight right"))
+        assertEquals(
+            "Za 250 metrů, držte se vpravo na rozvětvení",
+            LaneGuidance.splitSpokenText(forkLanes, ManeuverType.FORK_RIGHT, 250.0, czech = true, englishDistance = "250 meters"),
+        )
+        // No honest cue -> no phrase (conflicting evidence stays silent in both languages).
+        val conflict = listOf(lane("straight"), lane("straight"), lane("right", active = true))
+        assertNull(LaneGuidance.splitSpokenText(conflict, ManeuverType.STRAIGHT, 250.0, czech = true, englishDistance = "250 meters"))
+    }
+
+    @Test
+    fun czechSpokenDistanceForms() {
+        assertEquals("250 metrů", LaneGuidance.spokenDistanceCz(250.0))
+        assertEquals("50 metrů", LaneGuidance.spokenDistanceCz(50.0))
+        assertEquals("1 kilometr", LaneGuidance.spokenDistanceCz(1000.0))
+        assertEquals("1,2 kilometru", LaneGuidance.spokenDistanceCz(1200.0))
+        assertEquals("2,4 kilometru", LaneGuidance.spokenDistanceCz(2400.0))
+        assertEquals("5 kilometrů", LaneGuidance.spokenDistanceCz(5000.0))
     }
 
     @Test

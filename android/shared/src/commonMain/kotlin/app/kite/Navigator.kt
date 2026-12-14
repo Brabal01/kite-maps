@@ -280,6 +280,10 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             val lost = gap > 8
             estimate(gap)
             if (lost != gpsLost) gpsLost = lost
+            // GPS lost or estimating from dead reckoning: the split cue's evidence is gone.
+            // Retire it here — handle() may not run again for a while (tunnel), and a stale
+            // laneAhead must never stay on screen.
+            if (gpsLost || estimating) retireLaneSplit()
         }
     }
 
@@ -363,6 +367,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 
     fun stop() {
         RouteSignalPrefetch.invalidate()
+        retireLaneSplit()
         stopped = true
         clearAlternatives()
         itineraryRequest++
@@ -430,14 +435,29 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** Maneuver preview is active (AppModel-owned): split voice stays silent during preview. */
     var previewing = false
 
+    /**
+     * Retire the shown split immediately (GPS lost/estimating, outlier fix, arrival, route
+     * adoption, session stop): laneAhead is stored state, so every transition that removes
+     * its evidence must clear it explicitly — handle() alone cannot be trusted to re-run.
+     */
+    private fun retireLaneSplit() {
+        laneAhead = null
+        laneSplitTracker.update(
+            null, progress?.alongMeters ?: 0.0, speedMps, reliable = false,
+            routeGeneration, urgentTurnImminent = false, voiceEligible = false,
+        )
+    }
+
     /** Nearest split candidate before the spoken step. Prefer provider evidence at the same junction. */
     private fun laneSplitCandidate(p: RouteTracker.Progress): LaneSplit? {
         if (route.mode != TravelMode.DRIVE || !reliableForLanes) return null
         val next = p.nextIndex ?: return null
         val step = route.maneuvers.getOrNull(next) ?: return null
-        val native = LaneGuidance.resolve(route.maneuvers, p.alongMeters, next, route.mode, LaneGuidance.LIVE_LEAD)
+        // One speed-aware approach window for BOTH evidence paths: at highway speed the split
+        // cue must be able to appear 400-500m out, not stop at the old fixed 350m lead.
+        val lead = laneSplitTracker.approachWindowMeters(speedMps)
+        val native = LaneGuidance.resolve(route.maneuvers, p.alongMeters, next, route.mode, maxAheadMeters = lead)
             ?.takeIf { it.laneIndex != next && it.lanes.size >= 2 }
-        val lead = (speedMps * 8.0).coerceIn(150.0, 500.0)
         val mapped = crossings.firstOrNull {
             it.meters - p.alongMeters in LaneGuidance.MIN_DISTANCE_METERS..lead &&
                 it.meters < step.alongMeters - 30.0
@@ -477,12 +497,13 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         laneAhead = result.shown
         if (!result.speak) return
         val shown = result.shown ?: return
-        val advice = LaneGuidance.splitAdvice(shown.lanes, shown.movement) ?: return
+        // Fully localized phrasing in core: a cs-CZ voice hears Czech units and grammar
+        // ("Za 250 metrů, použijte 2 levé pruhy"), never a mixed-language sentence.
         val czech = AppLanguageChoice.language == AppLanguage.CS
-        val text = LaneGuidance.splitText(advice, shown.movement, czech) ?: return
         val distance = shown.meters - p.alongMeters
-        val phrase = if (czech) "Za ${Fmt.spokenDistance(distance)}, ${text.lowercasedFirst()}"
-        else "In ${Fmt.spokenDistance(distance)}, ${text.lowercasedFirst()}"
+        val phrase = LaneGuidance.splitSpokenText(
+            shown.lanes, shown.movement, distance, czech, Fmt.spokenDistance(distance),
+        ) ?: return
         speak(phrase)
     }
 
@@ -552,7 +573,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         // stopped-near-end timer, arrival, reroute state or any confirmed navigation transition.
         routeFixAccepted = NavFixPolicy.accepts(p.outlier)
         progress = p
-        if (!routeFixAccepted) return
+        if (!routeFixAccepted) {
+            // Single unconfirmed jump: no reliable evidence for the split cue either.
+            retireLaneSplit()
+            return
+        }
         if (!estimated) {
             realFixMs = elapsedRealtime()
             estimateFrom = null
@@ -591,6 +616,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         if (arrival != null) stoppedNearEnd = arrival.stoppedNearEndSince
         if (arrival?.arrived == true) {
             arrived = true
+            retireLaneSplit()
             fasterOffer = null
             fasterRoute = null
             clearAlternatives()
@@ -1924,6 +1950,9 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
 
     /** Drives [fresh] from here on: a reroute, or a faster way found on the way. */
     private fun adopt(fresh: Route) {
+        // The old route's split cue must not survive adoption — including the no-fresh-fix
+        // path below where handle() never re-runs to recompute it.
+        retireLaneSplit()
         // A reroute while the faster route card was up: that offer started from somewhere else.
         fasterOffer = null
         fasterRoute = null
