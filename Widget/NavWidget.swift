@@ -2,11 +2,80 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-/** Kite's only widget: the next turn on the lock screen and in the Dynamic Island while driving. */
+/** Kite's widgets: the driving Live Activity plus quick-launch Home Screen widgets. */
 @main
 struct KiteWidgets: WidgetBundle {
     var body: some Widget {
         NavLiveActivity()
+        KiteDestinationsWidget()
+        KiteDeparturesWidget()
+    }
+}
+
+// MARK: - G14 Home Screen widgets (quick-launch deep links; no App Group sync)
+
+struct KiteWidgetEntry: TimelineEntry {
+    let date: Date
+}
+
+/// 15-minute floor (mirrors WidgetRefreshPolicy.MIN_REFRESH_SECONDS in core).
+private let widgetRefreshInterval: TimeInterval = 900
+
+struct QuickLaunchProvider: TimelineProvider {
+    func placeholder(in context: Context) -> KiteWidgetEntry { KiteWidgetEntry(date: Date()) }
+    func getSnapshot(in context: Context, completion: @escaping (KiteWidgetEntry) -> Void) {
+        completion(KiteWidgetEntry(date: Date()))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<KiteWidgetEntry>) -> Void) {
+        let entry = KiteWidgetEntry(date: Date())
+        let timeline = Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(widgetRefreshInterval)))
+        completion(timeline)
+    }
+}
+
+private func quickLinkLabel(_ text: String, url: String) -> some View {
+    Link(destination: URL(string: url) ?? URL(string: "kite://widget/home")!) {
+        Text(text)
+            .font(.system(size: 15, weight: .semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+    }
+}
+
+struct KiteDestinationsWidget: Widget {
+    let kind = "KiteDestinationsWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: QuickLaunchProvider()) { _ in
+            VStack(spacing: 6) {
+                quickLinkLabel("Home", url: "kite://widget/home")
+                quickLinkLabel("Work", url: "kite://widget/work")
+                quickLinkLabel("Find my car", url: "kite://widget/car")
+                quickLinkLabel("Favorites", url: "kite://widget/favorites")
+            }
+            .padding(12)
+        }
+        .configurationDisplayName("Kite Destinations")
+        .description("Quick directions home, to work, and back to your car.")
+        .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+struct KiteDeparturesWidget: Widget {
+    let kind = "KiteDeparturesWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: QuickLaunchProvider()) { _ in
+            VStack(spacing: 6) {
+                quickLinkLabel("Nearby departures", url: "kite://widget/departures")
+                quickLinkLabel("Saved favorites", url: "kite://widget/favorites")
+                Text("Live times load in Kite.")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(12)
+        }
+        .configurationDisplayName("Kite Departures")
+        .description("Open Kite at nearby departures and saved favorites.")
+        .supportedFamilies([.systemMedium])
     }
 }
 

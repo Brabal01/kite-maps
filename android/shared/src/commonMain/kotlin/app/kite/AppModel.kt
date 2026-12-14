@@ -24,7 +24,7 @@ enum class SheetDetent { MINIMUM, PEEK, HALF, FULL }
 enum class SortMode(val label: String) { RELEVANCE("Relevance"), DISTANCE("Distance"), RATING("Rating") }
 
 /** What a home-screen shortcut asked the app to do once it's open. */
-enum class LaunchKind { HOME, WORK, CAR }
+enum class LaunchKind { HOME, WORK, CAR, FAVORITES, DEPARTURES }
 
 data class Category(val label: String, val icon: ImageVector, val query: String) {
     companion object {
@@ -899,8 +899,56 @@ class AppModel {
         mergedSuggestions = emptyList()
     }
 
+    /** G14: Home Screen widget deep links (kite://widget/...) route into the same actions. */
+    private fun handleWidgetTarget(target: WidgetDeepLinks.Target) {
+        when (target) {
+            WidgetDeepLinks.Target.Home -> perform(LaunchKind.HOME)
+            WidgetDeepLinks.Target.Work -> perform(LaunchKind.WORK)
+            WidgetDeepLinks.Target.Car -> perform(LaunchKind.CAR)
+            WidgetDeepLinks.Target.Favorites -> {
+                tab = AppTab.SAVED
+                mapTick++
+            }
+            WidgetDeepLinks.Target.Departures -> openNearbyDepartures()
+            is WidgetDeepLinks.Target.Saved -> {
+                val place = settings.saved.firstOrNull { it.id == target.id }
+                    ?: settings.recentPlaces.firstOrNull { it.id == target.id }
+                if (place != null) {
+                    select(place)
+                } else {
+                    notice = if (AppLanguageChoice.language == AppLanguage.CS) {
+                        "Uložené místo nebylo nalezeno."
+                    } else {
+                        "Saved place not found."
+                    }
+                    mapTick++
+                }
+            }
+            is WidgetDeepLinks.Target.Stop -> {
+                val provider = TransitProvider.entries.firstOrNull { it.key == target.provider }
+                val me = userLatLng
+                if (provider != null && me != null) {
+                    openTransitStopPlace(
+                        TransitStopPlace(provider, target.id, target.id, target.id, me),
+                    )
+                } else {
+                    notice = if (AppLanguageChoice.language == AppLanguage.CS) {
+                        "Zastávku teď nelze otevřít."
+                    } else {
+                        "That stop can't be opened right now."
+                    }
+                    mapTick++
+                }
+            }
+        }
+    }
+
     /** A pasted Google Maps, Waze or Apple Maps link (or coordinates): show the spot it points at. */
     fun openLink(text: String) {
+        WidgetDeepLinks.parse(text)?.let { target ->
+            handleWidgetTarget(target)
+            return
+        }
         searchTask?.cancel()
         suggestTask?.cancel()
         searchRequests.cancel()
@@ -1102,34 +1150,88 @@ class AppModel {
 
     // My places
 
+    /** G15 cold-start queue: shortcuts fired before the map is ready run exactly once. */
+    private val siriQueue = SiriLaunchQueue()
+
     /** A home-screen shortcut: directions home or to work, or back to the car. */
     fun perform(kind: LaunchKind) {
+        val command = SiriShortcutPolicy.fromKindName(kind.name) ?: return
+        if (map != null) siriQueue.markReady()?.let { executePerform(it) }
+        siriQueue.enqueue(command)?.let { executePerform(it) }
+    }
+
+    private fun executePerform(command: SiriCommand) {
+        if (command == SiriCommand.FAVORITES) {
+            tab = AppTab.SAVED
+            mapTick++
+            return
+        }
+        if (command == SiriCommand.DEPARTURES) {
+            openNearbyDepartures()
+            return
+        }
         scope.launch {
             repeat(20) { if (userLatLng == null) delay(250) }
-            val target = when (kind) {
-                LaunchKind.HOME -> settings.home
-                LaunchKind.WORK -> settings.work
-                LaunchKind.CAR -> settings.parking
+            val target = when (command) {
+                SiriCommand.HOME -> settings.home
+                SiriCommand.WORK -> settings.work
+                SiriCommand.CAR -> settings.parking
+                SiriCommand.FAVORITES, SiriCommand.DEPARTURES -> null
             }
             if (target == null) {
-                if (kind == LaunchKind.CAR) {
-                    // G10 audit: FindMyCarIntent with no saved car → clear localized notice.
-                    val message = if (AppLanguageChoice.language == AppLanguage.CS) {
-                        "Žádné uložené místo auta. Klepněte na P na mapě, když zaparkujete."
-                    } else {
-                        "No parking spot saved yet. Tap P on the map when you park."
-                    }
-                    nav?.say(message) ?: run { notice = message }
+                val czech = AppLanguageChoice.language == AppLanguage.CS
+                if (nav != null) {
+                    // Mid-drive: localized voice alert, guidance keeps running.
+                    SiriShortcutPolicy.missingMessage(command, czech, midDrive = true)?.let { nav?.say(it) }
+                } else if (command == SiriCommand.CAR) {
+                    notice = SiriShortcutPolicy.missingMessage(command, czech, midDrive = false)
+                } else {
+                    picking = if (command == SiriCommand.HOME) PickKind.HOME else PickKind.WORK
+                    notice = SiriShortcutPolicy.missingNotice(command, czech)
                 }
-                // Mid-drive, keep the trip going: a picker on top of it, cancelled, would lose it.
-                else if (nav != null) nav?.say("No ${if (kind == LaunchKind.HOME) "home" else "work"} address saved yet. Set it in Saved after this drive.")
-                else picking = if (kind == LaunchKind.HOME) PickKind.HOME else PickKind.WORK
                 return@launch
             }
             // Only now that there's somewhere to go does the current drive end.
             if (nav != null) endNavigation()
             openDirections(target)
-            if (kind == LaunchKind.CAR) edit { it.copy(mode = TravelMode.WALK) }
+            if (command == SiriCommand.CAR) edit { it.copy(mode = TravelMode.WALK) }
+        }
+    }
+
+    /** G15: nearest transit stop board near the rider (honest empty state, never invented). */
+    fun openNearbyDepartures() {
+        val cached = kiteMap?.transitStops?.firstOrNull() ?: kiteMap?.transitLineStops?.firstOrNull()
+        if (cached != null) {
+            openTransitStopPlace(cached)
+            return
+        }
+        val me = userLatLng
+        if (me == null) {
+            notice = if (AppLanguageChoice.language == AppLanguage.CS) {
+                "Nejprve otevřete mapu u zastávky."
+            } else {
+                "Open the map near a stop first."
+            }
+            mapTick++
+            return
+        }
+        scope.launch {
+            val dLat = 300.0 / 111_320.0
+            val dLng = 300.0 / (111_320.0 * kotlin.math.cos(me.lat * kotlin.math.PI / 180.0))
+            val stops = runCatching {
+                Transitous.stops(me.lat - dLat, me.lng - dLng, me.lat + dLat, me.lng + dLng, limit = 5)
+            }.getOrNull().orEmpty()
+            val nearest = stops.minByOrNull { it.location.distanceTo(me) }
+            if (nearest != null) {
+                openTransitStopPlace(nearest)
+            } else {
+                notice = if (AppLanguageChoice.language == AppLanguage.CS) {
+                    "V okolí 300 m není žádná zastávka."
+                } else {
+                    "No transit stop within 300 m."
+                }
+                mapTick++
+            }
         }
     }
 
@@ -2647,6 +2749,8 @@ class AppModel {
     fun frameRoute() {
         val d = directions ?: run { mapTick++; return }
         if (d.pickedTrip == null && d.route == null) { mapTick++; return }
+        // G12: ETA weather for the selected route (freshness-guarded inside).
+        d.route?.let { maybeFetchRouteWeather(it, d.transitTime ?: nowMillis()) }
         // A late mode answer, GPS tick or panel resize must not pull a map the user is inspecting.
         if (!plannerFitAllowed) { mapTick++; return }
         plannerFitAllowed = false
@@ -3703,6 +3807,61 @@ class AppModel {
         mapTick++
     }
 
+    /** G12: route weather at ETA checkpoints (Open-Meteo, CC BY 4.0). */
+    var routeWeather by mutableStateOf<RouteWeather?>(null); private set
+    private var weatherRouteKey: String? = null
+    private var weatherFetchedAt = 0L
+
+    fun maybeFetchRouteWeather(route: Route, departureMillis: Long) {
+        val key = "${route.id}@$departureMillis"
+        if (weatherRouteKey == key && routeWeather != null && nowMillis() - weatherFetchedAt < 15 * 60_000L) return
+        weatherRouteKey = key
+        val points = RouteWeatherPolicy.checkpoints(route.polyline, departureMillis, route.durationSeconds)
+        if (points.isEmpty()) return
+        scope.launch {
+            val fetched = RouteWeatherClient.fetch(
+                points, czech = AppSettings.appLanguage == AppLanguage.CS,
+            )
+            if (weatherRouteKey == key) {
+                routeWeather = fetched.copy(routeId = route.id)
+                weatherFetchedAt = nowMillis()
+                mapTick++
+            }
+        }
+    }
+
+    /** G13: compatible chargers near the selected route (real Overpass fetch). */
+    var evChargers by mutableStateOf<List<EvCharger>>(emptyList()); private set
+    private var evChargeRouteKey: String? = null
+
+    fun setEvProfile(profile: EvVehicleProfile?) {
+        settings.evProfile = profile
+        mapTick++
+    }
+
+    fun refreshEvChargers(route: Route) {
+        if (evChargeRouteKey == route.id && evChargers.isNotEmpty()) return
+        evChargeRouteKey = route.id
+        val bounds = SignalBounds(
+            north = route.polyline.maxOf { it.lat } + 0.05,
+            east = route.polyline.maxOf { it.lng } + 0.05,
+            south = route.polyline.minOf { it.lat } - 0.05,
+            west = route.polyline.minOf { it.lng } - 0.05,
+        )
+        scope.launch {
+            val box = fmt("(%.5f,%.5f,%.5f,%.5f)", bounds.south, bounds.west, bounds.north, bounds.east)
+            val query = "[out:json][timeout:40];" +
+                "(node[\"amenity\"=\"charging_station\"]$box;way[\"amenity\"=\"charging_station\"]$box;);" +
+                "out center tags 12000;"
+            val data = runCatching {
+                Overpass.firstAnswer(query) { EvCharging.parseOverpassChargers(it, route.polyline).isNotEmpty() }
+            }.getOrNull()
+            if (evChargeRouteKey != route.id) return@launch
+            evChargers = data?.let { EvCharging.parseOverpassChargers(it, route.polyline) }.orEmpty()
+            mapTick++
+        }
+    }
+
     /** G8: record the finished road trip locally (private/simulated/short rules in core). */
     private fun recordCompletedTrip(n: Navigator) {
         val endedAt = nowMillis()
@@ -4505,6 +4664,8 @@ class AppModel {
         onPlanningViewportChanged()
         tryApplyPendingRecenter()
         flushPendingRouteFit()
+        // G15: a shortcut queued before the map existed executes exactly once, now.
+        siriQueue.markReady()?.let { executePerform(it) }
     }
 
     /**

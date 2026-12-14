@@ -413,6 +413,8 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("tripHistory", "[]"),
         SettingsPreferenceSpec("parkingTimer", "null"),
         SettingsPreferenceSpec("parkingNote", ""),
+        // Stage G-5 optional addition (default null; historical keys/defaults unchanged).
+        SettingsPreferenceSpec("evProfile", "null"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

@@ -38,6 +38,30 @@ struct FindMyCarIntent: AppIntent {
     }
 }
 
+struct OpenFavoritesIntent: AppIntent {
+    static var title: LocalizedStringResource = "Open favorites"
+    static var description = IntentDescription("Opens Kite's saved places.")
+    static var openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        MainViewControllerKt.kitePerform(kind: "favorites")
+        return .result()
+    }
+}
+
+struct NearbyDeparturesIntent: AppIntent {
+    static var title: LocalizedStringResource = "Nearby departures"
+    static var description = IntentDescription("Opens Kite at the nearest transit stop's departures.")
+    static var openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        MainViewControllerKt.kitePerform(kind: "departures")
+        return .result()
+    }
+}
+
 struct KiteShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: DirectionsHomeIntent(), phrases: [
@@ -51,6 +75,14 @@ struct KiteShortcuts: AppShortcutsProvider {
         AppShortcut(intent: FindMyCarIntent(), phrases: [
             "Find my car with \(.applicationName)",
             "Where did I park in \(.applicationName)",
+        ])
+        AppShortcut(intent: OpenFavoritesIntent(), phrases: [
+            "Open favorites in \(.applicationName)",
+            "Show my saved places in \(.applicationName)",
+        ])
+        AppShortcut(intent: NearbyDeparturesIntent(), phrases: [
+            "Nearby departures in \(.applicationName)",
+            "Show departures near me in \(.applicationName)",
         ])
     }
 }

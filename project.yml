@@ -31,6 +31,13 @@ targets:
         CFBundleDisplayName: Nova Maps Aurora
         CFBundleShortVersionString: "0.8.2"
         CFBundleVersion: "1"
+        # G14 widget quick-launch deep links (kite://widget/...) — URL scheme only,
+        # no App Group entitlement (this device-only IPA has no App Group profile).
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Viewer
+            CFBundleURLName: cz.novamaps.aurora.kite
+            CFBundleURLSchemes:
+              - kite
         GOOGLE_PLACES_API_KEY: ""
         UILaunchScreen: {}
         # Compose draws at the screen's full 120 Hz on ProMotion iPhones.

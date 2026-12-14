@@ -163,7 +163,7 @@ class AuroraStageFSettingsTests {
             // Stage G-3 optional addition (default empty; historical keys/defaults unchanged).
             "offlineRegions",
             // Stage G-4 optional additions (defaults keep recording/timers off).
-            "privateMode", "tripHistory", "parkingTimer", "parkingNote",
+            "privateMode", "tripHistory", "parkingTimer", "parkingNote", "evProfile",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
@@ -187,6 +187,7 @@ class AuroraStageFSettingsTests {
         assertEquals("[]", SettingsPreferenceContract.spec("tripHistory")?.defaultValue)
         assertEquals("null", SettingsPreferenceContract.spec("parkingTimer")?.defaultValue)
         assertEquals("", SettingsPreferenceContract.spec("parkingNote")?.defaultValue)
+        assertEquals("null", SettingsPreferenceContract.spec("evProfile")?.defaultValue)
         // The historical speeding toggle stays the one canonical key (default off).
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
         assertNull(SettingsPreferenceContract.spec("speedLimitAlert"))

@@ -265,11 +265,12 @@ class AuroraStageF3LinesNetworkTests {
         // Historical keys untouched: the F-3 key sits after favoriteTransitLines
         // (Stage G-3 appended offlineRegions after it, append-only).
         val keys = SettingsPreferenceContract.specs.map { it.key }
-        assertEquals("parkingNote", keys.last())
-        assertEquals("parkingTimer", keys[keys.lastIndex - 1])
-        assertEquals("tripHistory", keys[keys.lastIndex - 2])
-        assertEquals("privateMode", keys[keys.lastIndex - 3])
-        assertEquals("offlineRegions", keys[keys.lastIndex - 4])
+        assertEquals("evProfile", keys.last())
+        assertEquals("parkingNote", keys[keys.lastIndex - 1])
+        assertEquals("parkingTimer", keys[keys.lastIndex - 2])
+        assertEquals("tripHistory", keys[keys.lastIndex - 3])
+        assertEquals("privateMode", keys[keys.lastIndex - 4])
+        assertEquals("offlineRegions", keys[keys.lastIndex - 5])
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
     }
 

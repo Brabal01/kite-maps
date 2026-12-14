@@ -1525,6 +1525,191 @@ private fun ScheduleNotice(model: AppModel, d: DirectionsState, route: Route) {
  * Clean-air/charge names render as one line each here; [RouteCharges] above carries the
  * longer notes/prices for the same zones.
  */
+/** G12 compact route-weather card: ETA checkpoints, freshness, honest gaps. */
+@Composable
+private fun RouteWeatherCard(model: AppModel, r: Route) {
+    val weather = model.routeWeather?.takeIf { it.routeId == r.id } ?: return
+    val czech = AppSettings.appLanguage == AppLanguage.CS
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.WbSunny, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+            Text(
+                RouteWeatherPolicy.statusText(weather.status, czech),
+                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                NavText.pick("před ${weather.ageMinutes(nowMillis())} min", "${weather.ageMinutes(nowMillis())} min ago"),
+                fontSize = 11.sp, color = secondaryText,
+            )
+        }
+        weather.checkpoints.forEach { checkpoint ->
+            val hazards = checkpoint.hazards.sortedBy { it.ordinal }
+                .joinToString(" · ") { RouteWeatherPolicy.hazardLabel(it, czech) }
+            val details = listOfNotNull(
+                checkpoint.temperatureC?.let { RouteWeatherPolicy.formatTemperature(it, Fmt.metric) },
+                checkpoint.label.takeIf { it.isNotBlank() },
+                checkpoint.precipitationProbability?.let { "$it %" },
+                hazards.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+            Text(
+                "${Fmt.time(checkpoint.etaMillis)} · $details",
+                fontSize = 13.sp, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        when (weather.status) {
+            RouteWeatherStatus.UNAVAILABLE -> Text(
+                if (!Connectivity.online) {
+                    NavText.pick("Bez připojení — počasí se teď nenačte.", "Offline — weather can't load right now.")
+                } else {
+                    NavText.pick("Předpověď teď není dostupná.", "Forecast unavailable right now.")
+                },
+                fontSize = 12.sp, color = secondaryText,
+            )
+            RouteWeatherStatus.OUT_OF_HORIZON -> Text(
+                NavText.pick(
+                    "Předpověď je dostupná nejvýše 7 dní dopředu.",
+                    "Forecasts reach at most 7 days ahead.",
+                ),
+                fontSize = 12.sp, color = secondaryText,
+            )
+            RouteWeatherStatus.PARTIAL -> Text(
+                NavText.pick("Některé body trasy se nepodařilo načíst.", "Some route points couldn't be loaded."),
+                fontSize = 12.sp, color = secondaryText,
+            )
+            RouteWeatherStatus.COMPLETE -> Unit
+        }
+        Text(RouteWeatherPolicy.ATTRIBUTION, fontSize = 11.sp, color = secondaryText)
+    }
+}
+
+/** G13 EV profile, compatible chargers and honest charge-stop plan. */
+@Composable
+private fun EvChargingCard(model: AppModel, r: Route) {
+    val czech = AppSettings.appLanguage == AppLanguage.CS
+    val profile = AppSettings.evProfile
+    var rangeText by remember(profile) { mutableStateOf(profile?.usableRangeKm?.toInt()?.toString() ?: "") }
+    var socText by remember(profile) { mutableStateOf(profile?.currentSocPercent?.toString() ?: "") }
+    var powerText by remember(profile) { mutableStateOf(profile?.minPowerKw?.toString() ?: "") }
+    var connectors by remember(profile) { mutableStateOf(profile?.connectors ?: EvConnectorType.entries.toSet()) }
+    LaunchedEffect(r.id) { model.refreshEvChargers(r) }
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.EvStation, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+            Text(
+                NavText.pick("Nabíjení elektromobilu", "EV charging"),
+                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f),
+            )
+        }
+        if (profile == null) {
+            Text(
+                NavText.pick(
+                    "Nastavte profil vozidla a Kite doporučí nabíjecí zastávky na trase.",
+                    "Set your vehicle profile and Kite will suggest charge stops along the route.",
+                ),
+                fontSize = 13.sp, color = secondaryText,
+            )
+            PillButton(NavText.pick("Přidat profil vozidla", "Add vehicle profile"), Icons.Filled.Add) {
+                model.setEvProfile(
+                    EvVehicleProfile(
+                        batteryKwh = 58.0, usableRangeKm = 250.0, currentSocPercent = 80,
+                        connectors = EvConnectorType.entries.toSet(), minPowerKw = 50,
+                    ),
+                )
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = rangeText, onValueChange = { rangeText = it.filter { ch -> ch.isDigit() }.take(4) },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                    label = { Text(NavText.pick("Dosah (km)", "Range (km)")) },
+                )
+                OutlinedTextField(
+                    value = socText, onValueChange = { socText = it.filter { ch -> ch.isDigit() }.take(3) },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                    label = { Text(NavText.pick("Nabití %", "Charge %")) },
+                )
+                OutlinedTextField(
+                    value = powerText, onValueChange = { powerText = it.filter { ch -> ch.isDigit() }.take(4) },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                    label = { Text(NavText.pick("Min. kW", "Min kW")) },
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                EvConnectorType.entries.forEach { connector ->
+                    val active = connector in connectors
+                    Text(
+                        connector.label(czech), fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) Color.White else primaryText,
+                        modifier = Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                            .background(if (active) Aurora.accent(LocalDark.current) else Vela.chip(LocalDark.current))
+                            .tap { connectors = if (active) connectors - connector else connectors + connector }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                    )
+                }
+            }
+            PillButton(NavText.pick("Uložit profil", "Save profile"), Icons.Filled.Check) {
+                model.setEvProfile(
+                    profile.copy(
+                        usableRangeKm = rangeText.toDoubleOrNull() ?: profile.usableRangeKm,
+                        currentSocPercent = socText.toIntOrNull() ?: profile.currentSocPercent,
+                        minPowerKw = powerText.toIntOrNull() ?: profile.minPowerKw,
+                        connectors = connectors,
+                    ),
+                )
+            }
+            val plan = remember(r.id, profile, model.evChargers) {
+                EvChargeStopPlanner.plan(r.polyline, r.distanceMeters / 1000.0, profile, model.evChargers)
+            }
+            if (!plan.needsCharging) {
+                Text(
+                    NavText.pick(
+                        "Dosah až ${plan.reachableKm.toInt()} km bez nabíjení.",
+                        "Reachable for about ${plan.reachableKm.toInt()} km without charging.",
+                    ),
+                    fontSize = 13.sp, color = primaryText,
+                )
+            }
+            plan.stops.forEach { stop ->
+                Text(
+                    NavText.pick(
+                        "Nabíjecí zastávka asi po ${stop.atKm.toInt()} km:",
+                        "Charge stop after about ${stop.atKm.toInt()} km:",
+                    ),
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                )
+                if (stop.candidates.isEmpty()) {
+                    Text(
+                        NavText.pick(
+                            "Na trase jsme nenašli kompatibilní nabíječku.",
+                            "No compatible charger found along the route.",
+                        ),
+                        fontSize = 12.sp, color = secondaryText,
+                    )
+                }
+                stop.candidates.forEach { charger ->
+                    Text(
+                        listOfNotNull(
+                            charger.name,
+                            charger.maxPowerKw?.let { "$it kW" },
+                            charger.operatorName,
+                        ).joinToString(" · "),
+                        fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Text(EvChargingPolicy.disclaimer(czech), fontSize = 11.sp, color = secondaryText)
+    }
+}
+
 @Composable
 private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) {
     val dark = LocalDark.current
@@ -1588,6 +1773,8 @@ private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) 
                 if (restrictions.unpavedEvidence) Text(NavText.unpavedOnRoute, fontSize = 13.sp, color = primaryText)
             }
         }
+        RouteWeatherCard(model, r)
+        if (r.mode == TravelMode.DRIVE) EvChargingCard(model, r)
         if (r.mode == TravelMode.WALK || r.mode == TravelMode.BIKE) {
             val elevation = model.routeElevation.takeIf { model.elevationRouteId == r.id }
             Row(

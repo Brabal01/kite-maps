@@ -244,6 +244,13 @@ object AppSettings {
             ParkingTimerState.decode(raw as Map<String, Any?>)
         } },
         { e, v -> if (v == null) e.remove("parkingTimer") else e.putString("parkingTimer", Json.write(v.encode())) })
+    /** G13: EV vehicle profile for charge-stop planning; null until the user sets one. */
+    var evProfile: EvVehicleProfile? by Pref("evProfile",
+        { p -> (Json.parse(p.getString("evProfile") ?: "null") as? Map<*, *>)?.let { raw ->
+            @Suppress("UNCHECKED_CAST")
+            EvVehicleProfile.decode(raw as Map<String, Any?>)
+        } },
+        { e, v -> if (v == null) e.remove("evProfile") else e.putString("evProfile", Json.write(v.encode())) })
     /** G10: user note (level/zone/bay) for the saved parking spot. */
     var parkingNote: String by Pref("parkingNote",
         { p -> p.getString("parkingNote") ?: "" },
