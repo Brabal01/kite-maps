@@ -13,6 +13,13 @@ object TransitExactTripRequests {
 /** Where an ordered stop sits relative to the verified boarding occurrence. */
 enum class ExactStopRole { BEFORE_BOARDING, BOARDING, ONWARD, TERMINAL }
 
+/** Outcome of matching a provider service to an exact departure's boarding identity. */
+enum class ExactRideResolution { MATCHED, DIRECTION_MISMATCH, UNIDENTIFIED }
+
+data class ExactRideMatch(val ride: TransitLeg?, val resolution: ExactRideResolution) {
+    val matched: Boolean get() = resolution == ExactRideResolution.MATCHED && ride != null
+}
+
 /**
  * The exact selected run split at the boarding stop: quiet context before boarding and the
  * emphasized onward path after it. When the provider sent no usable geometry,
@@ -101,6 +108,137 @@ object TransitExactTripPolicy {
     }
 
     /**
+     * Verify that [ride] really is the board's run/direction: matching direction ids when both
+     * sides know them, matching headsign/terminal names when both know them, and a boarding call
+     * in the ride's ordered stops that still has onward travel (and matches the boarding sequence
+     * when the provider gave distinct sequences). This is what stops Oběhy (where directionId is
+     * absent) from silently substituting the opposite-direction run via firstOrNull().
+     */
+    /** Headsign/terminus equality tolerant of shorthand ("D" vs "Stop D") but not opposites. */
+    fun destinationCompatible(a: String?, b: String?): Boolean {
+        val x = Place.fold(a?.trim().orEmpty())
+        val y = Place.fold(b?.trim().orEmpty())
+        if (x.isEmpty() || y.isEmpty()) return true
+        if (x == y) return true
+        return y.endsWith(" $x") || x.endsWith(" $y")
+    }
+
+    fun verifyRide(ride: TransitLeg, boarding: TransitBoarding): ExactRideResolution {
+        val legLine = Place.fold(ride.line.trim())
+        val boardLine = Place.fold(boarding.line.trim())
+        if (legLine.isNotEmpty() && boardLine.isNotEmpty() && legLine != boardLine) {
+            return ExactRideResolution.DIRECTION_MISMATCH
+        }
+        val legDirection = ride.directionId?.trim().orEmpty()
+        val boardDirection = boarding.directionId?.trim().orEmpty()
+        if (legDirection.isNotEmpty() && boardDirection.isNotEmpty() && legDirection != boardDirection) {
+            return ExactRideResolution.DIRECTION_MISMATCH
+        }
+        val legHead = Place.fold(ride.headsign?.trim().orEmpty())
+        val boardHead = Place.fold(boarding.headsign?.trim().orEmpty())
+        if (legHead.isNotEmpty() && boardHead.isNotEmpty() &&
+            !destinationCompatible(ride.headsign, boarding.headsign)
+        ) {
+            return ExactRideResolution.DIRECTION_MISMATCH
+        }
+        val stops = ride.stopTimes
+        if (stops.isEmpty()) {
+            // Without stop order, only an explicit compatible headsign can identify the run.
+            return if (legDirection.isNotEmpty() || boardDirection.isNotEmpty() ||
+                legHead.isNotEmpty() || boardHead.isNotEmpty()
+            ) ExactRideResolution.MATCHED else ExactRideResolution.UNIDENTIFIED
+        }
+        val boardIndex = resolveBoardIndex(stops, boarding) ?: return ExactRideResolution.DIRECTION_MISMATCH
+        if (boardIndex >= stops.lastIndex) return ExactRideResolution.DIRECTION_MISMATCH
+        // Headsign vs ride terminus when only one side names the destination.
+        val terminalName = stops.lastOrNull()?.name?.trim().orEmpty()
+        if (terminalName.isNotEmpty()) {
+            if (legHead.isEmpty() && boardHead.isNotEmpty() &&
+                !destinationCompatible(boarding.headsign, terminalName)
+            ) {
+                return ExactRideResolution.DIRECTION_MISMATCH
+            }
+            if (boardHead.isEmpty() && legHead.isNotEmpty() &&
+                !destinationCompatible(ride.headsign, terminalName)
+            ) {
+                return ExactRideResolution.DIRECTION_MISMATCH
+            }
+        }
+        // Stop sequence direction: a loop's wrong occurrence or opposite ordering has a different
+        // sequence. Only enforce when the provider actually supplied distinct sequences.
+        boarding.stopSequence?.let { wanted ->
+            val hasDistinctSequences = stops.any { it.sequence != stops.first().sequence }
+            if (hasDistinctSequences && stops[boardIndex].sequence != wanted) {
+                return ExactRideResolution.DIRECTION_MISMATCH
+            }
+        }
+        return ExactRideResolution.MATCHED
+    }
+
+    /** Positive direction/terminus/occurrence evidence for a fallback (no matching trip id). */
+    private fun hasPositiveDirectionEvidence(ride: TransitLeg, boarding: TransitBoarding): Boolean {
+        val legDirection = ride.directionId?.trim().orEmpty()
+        val boardDirection = boarding.directionId?.trim().orEmpty()
+        if (legDirection.isNotEmpty() && boardDirection.isNotEmpty() && legDirection == boardDirection) return true
+        if (!ride.headsign.isNullOrBlank() && !boarding.headsign.isNullOrBlank() &&
+            destinationCompatible(ride.headsign, boarding.headsign)
+        ) return true
+        if (!ride.headsign.isNullOrBlank() && !boarding.headsign.isNullOrBlank() &&
+            destinationCompatible(boarding.headsign, ride.stopTimes.lastOrNull()?.name)
+        ) return true
+        boarding.stopSequence?.let { wanted ->
+            val stops = ride.stopTimes
+            val resolved = resolveBoardIndex(stops, boarding)
+            val distinct = stops.any { it.sequence != stops.first().sequence }
+            if (resolved != null && distinct && stops[resolved].sequence == wanted) return true
+        }
+        if (boarding.stopId != null && ride.fromStopId == boarding.stopId) return true
+        return false
+    }
+
+    /**
+     * Resolve exactly which ride of [trip] belongs to [tripId]/[boarding]. A matching trip id
+     * must still pass [verifyRide]; when the provider has no matching id (or omitted directionId),
+     * only a unique verified candidate with positive direction/terminus/occurrence evidence is
+     * accepted. Ambiguous or absent matches are unidentified, never silently substituted with
+     * the first ride.
+     */
+    fun resolveRide(
+        trip: TransitTrip?,
+        boarding: TransitBoarding?,
+        tripId: String? = null,
+    ): ExactRideMatch {
+        if (trip == null || boarding == null) return ExactRideMatch(null, ExactRideResolution.UNIDENTIFIED)
+        val rides = trip.rides
+        if (rides.isEmpty()) return ExactRideMatch(null, ExactRideResolution.UNIDENTIFIED)
+        val wantedId = tripId?.trim().orEmpty().ifEmpty { boarding.tripId.trim() }
+        val byId = if (wantedId.isNotEmpty()) rides.filter { it.tripId == wantedId } else emptyList()
+        if (byId.isNotEmpty()) {
+            val verified = byId.map { it to verifyRide(it, boarding) }
+            val matched = verified.filter { it.second == ExactRideResolution.MATCHED }
+            if (matched.size == 1) return ExactRideMatch(matched.single().first, ExactRideResolution.MATCHED)
+            val mismatch = verified.firstOrNull { it.second == ExactRideResolution.DIRECTION_MISMATCH }
+            return if (mismatch != null) {
+                ExactRideMatch(null, ExactRideResolution.DIRECTION_MISMATCH)
+            } else {
+                ExactRideMatch(null, ExactRideResolution.UNIDENTIFIED)
+            }
+        }
+        val verified = rides.map { it to verifyRide(it, boarding) }
+        val matched = verified
+            .filter { it.second == ExactRideResolution.MATCHED && hasPositiveDirectionEvidence(it.first, boarding) }
+            .map { it.first }
+        return when (matched.size) {
+            1 -> ExactRideMatch(matched.single(), ExactRideResolution.MATCHED)
+            0 -> {
+                val mismatch = verified.any { it.second == ExactRideResolution.DIRECTION_MISMATCH }
+                ExactRideMatch(null, if (mismatch) ExactRideResolution.DIRECTION_MISMATCH else ExactRideResolution.UNIDENTIFIED)
+            }
+            else -> ExactRideMatch(null, ExactRideResolution.UNIDENTIFIED)
+        }
+    }
+
+    /**
      * Split [leg]'s geometry at the verified boarding occurrence. A direction mismatch
      * (when both sides know their direction) refuses the split entirely — another run is
      * never substituted. Without provider geometry the split still reports the stops and
@@ -112,6 +250,11 @@ object TransitExactTripPolicy {
         if (legDirection.isNotEmpty() && boardingDirection.isNotEmpty() && legDirection != boardingDirection) {
             return null
         }
+        val legHead = Place.fold(leg.headsign?.trim().orEmpty())
+        val boardHead = Place.fold(boarding.headsign?.trim().orEmpty())
+        if (legHead.isNotEmpty() && boardHead.isNotEmpty() &&
+            !destinationCompatible(leg.headsign, boarding.headsign)
+        ) return null
         val stops = leg.stopTimes
         if (stops.size < 2) return null
         val boardIndex = resolveBoardIndex(stops, boarding) ?: return null
@@ -261,6 +404,38 @@ object ExactTripFramePolicy {
 
     fun runBounds(split: ExactTripSplit, fromBoardingOnly: Boolean): ExactTripBounds? =
         bounds(fitPoints(split, fromBoardingOnly))
+
+    /**
+     * Viewport-aware fit zoom for an antimeridian-crossing run: uses the actual unobscured
+     * width and height (after sheet/top/side padding) and Web-Mercator latitude span, not
+     * longitude span alone, so both termini stay inside the visible frame. A small 0.92 fill
+     * margin keeps markers off the sheet/edge.
+     */
+    fun fitZoom(
+        bounds: ExactTripBounds,
+        viewportWidthDp: Float,
+        viewportHeightDp: Float,
+        leftDp: Float = 0f,
+        topDp: Float = 0f,
+        rightDp: Float = 0f,
+        bottomDp: Float = 0f,
+        tileSizeDp: Double = 256.0,
+        fillMargin: Double = 0.92,
+    ): Double {
+        val availW = (viewportWidthDp - leftDp - rightDp).toDouble().coerceAtLeast(1.0) * fillMargin
+        val availH = (viewportHeightDp - topDp - bottomDp).toDouble().coerceAtLeast(1.0) * fillMargin
+        val lngSpan = bounds.lngSpan.coerceAtLeast(1e-9)
+        val lngZoom = kotlin.math.log2(360.0 * availW / (tileSizeDp * lngSpan))
+        fun mercatorY(lat: Double): Double {
+            val clamped = lat.coerceIn(-85.05112878, 85.05112878)
+            val rad = clamped * kotlin.math.PI / 180.0
+            val y = kotlin.math.ln(kotlin.math.tan(rad) + 1.0 / kotlin.math.cos(rad))
+            return (1.0 - y / kotlin.math.PI) / 2.0
+        }
+        val ySpan = kotlin.math.abs(mercatorY(bounds.north) - mercatorY(bounds.south)).coerceAtLeast(1e-9)
+        val latZoom = kotlin.math.log2(availH / (tileSizeDp * ySpan))
+        return kotlin.math.min(lngZoom, latZoom).coerceIn(2.0, 16.0)
+    }
 
     /**
      * True when the run already fills the visible (unobscured) rectangle closely: fully

@@ -596,12 +596,55 @@ object TransitLayers {
         } else stop
     }
 
-    /** Stable identity of one call while inspecting a run; a revisit resolves the same pin. */
+    /**
+     * Provider identity of one stop/call while inspecting a run. A loop revisit keeps the same
+     * base key; see [TransitStopVisit] / [stopVisitKey] for the per-visit occurrence identity.
+     */
     fun tripStopKey(stop: TransitStop): String = stop.id ?: "${stop.name}:${stop.sequence}"
 
-    /** Exactly the inspected run's ordered calls, deduplicated by provider identity, never another trip. */
+    /** One ordered call plus how many times that same stop identity was visited before it. */
+    data class TransitStopVisit(val stop: TransitStop, val occurrenceIndex: Int) {
+        val key: String get() = stopVisitKey(stop, occurrenceIndex)
+    }
+
+    fun stopVisitKey(stop: TransitStop, occurrenceIndex: Int): String =
+        "${tripStopKey(stop)}#$occurrenceIndex"
+
+    /** Occurrence index per raw ordered call, counting repeats of the same provider identity. */
+    fun stopVisits(stops: List<TransitStop>): List<TransitStopVisit> {
+        val counts = mutableMapOf<String, Int>()
+        return stops.map { stop ->
+            val base = tripStopKey(stop)
+            val occurrence = counts[base] ?: 0
+            counts[base] = occurrence + 1
+            TransitStopVisit(stop, occurrence)
+        }
+    }
+
+    /**
+     * Ordered calls of the inspected run with duplicate provider rows (same identity AND same
+     * sequence) collapsed, while a loop's second visit to the same stop id is preserved with its
+     * own occurrence index. Never leaks another trip.
+     */
+    fun tripStopVisits(trip: TransitTrip?, limit: Int = 80): List<TransitStopVisit> {
+        if (trip == null || limit <= 0) return emptyList()
+        val counts = mutableMapOf<String, Int>()
+        val seenCalls = mutableSetOf<String>()
+        val out = mutableListOf<TransitStopVisit>()
+        for (stop in trip.rides.flatMap { it.stopTimes }) {
+            val base = tripStopKey(stop)
+            if (!seenCalls.add("$base#${stop.sequence}")) continue
+            val occurrence = counts[base] ?: 0
+            counts[base] = occurrence + 1
+            out += TransitStopVisit(stop, occurrence)
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    /** Exactly the inspected run's ordered calls, deduplicated only by call identity, never another trip. */
     fun tripStops(trip: TransitTrip?, limit: Int = 80): List<TransitStop> =
-        trip?.rides?.flatMap { it.stopTimes }?.distinctBy(::tripStopKey)?.take(limit).orEmpty()
+        tripStopVisits(trip, limit).map { it.stop }
 
     /** Cull to the viewport, keep a predictable density cap and local lines above long-distance ones. */
     fun visibleLines(

@@ -256,6 +256,18 @@ object TransitStyle {
         return if (contrast(BLACK, background) >= contrast(WHITE, background)) BLACK else WHITE
     }
 
+    /** Dark navy ink used on bright/pastel active chips (TRAIN/COACH/FERRY in dark mode). */
+    const val DARK_INK = 0x0B1526L
+    const val WHITE_INK = 0xFFFFFFL
+
+    /**
+     * WCAG-safe foreground for an active transit legend chip: picks dark navy ink or white by
+     * measured contrast against the chip background, never a hardcoded white that fails on pale
+     * dark-mode TRAIN/COACH/FERRY swatches.
+     */
+    fun legendChipForeground(background: Long): Long =
+        if (contrast(DARK_INK, background) >= contrast(WHITE_INK, background)) DARK_INK else WHITE_INK
+
     fun isFallback(leg: TransitLeg): Boolean = leg.color == null
 
     /** Apple line width in points: selected ride 3–5 pt, full-line context 2–3 pt. */

@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.runtime.*
@@ -55,10 +56,23 @@ fun ResultsHeader(model: AppModel) {
                     fontWeight = FontWeight.Bold, color = Aurora.accent(dark),
                     modifier = Modifier.clip(CircleShape).background(Vela.tonal(dark)).padding(horizontal = 10.dp, vertical = 4.dp))
             }
-            CircleIconButton(if (model.detent == SheetDetent.FULL) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp) {
+            val lang = SettingsText.language
+            CircleIconButton(
+                if (model.detent == SheetDetent.FULL) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                Modifier.semantics {
+                    contentDescription = if (model.detent == SheetDetent.FULL) {
+                        SettingsText.pick("Sbalit panel výsledků", "Collapse results panel", lang)
+                    } else {
+                        SettingsText.pick("Rozbalit panel výsledků", "Expand results panel", lang)
+                    }
+                },
+            ) {
                 model.detent = if (model.detent == SheetDetent.FULL) SheetDetent.HALF else SheetDetent.FULL
             }
-            CircleIconButton(Icons.Filled.Close) { model.clearSearch() }
+            CircleIconButton(
+                Icons.Filled.Close,
+                Modifier.semantics { contentDescription = SettingsText.pick("Zavřít hledání", "Close search", lang) },
+            ) { model.clearSearch() }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (model.openNowOnly || model.rating4Only || model.sort != SortMode.RELEVANCE) {

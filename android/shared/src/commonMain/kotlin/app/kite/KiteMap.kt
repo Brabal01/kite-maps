@@ -269,6 +269,9 @@ class KiteMap(private val model: AppModel) {
         render()
         loadCameras(m); loadWazeCameras(m); loadWaze(m); loadLiveCams(m)
         loadRail(m); loadTransitStops(m); loadTransitVehicles(m)
+        // Style is now live on MapLibre too: flush cold-start Siri/widget commands here,
+        // not only from Apple Maps' camera-idle callback.
+        model.onMapReady()
     }
 
     /** The camera stopped moving: fetch what the new view needs and redraw. */
@@ -1145,12 +1148,23 @@ class KiteMap(private val model: AppModel) {
         // F3: palette/theme/satellite/zoom-band/focus/suppression invalidate immediately;
         // GPS ticks and same-band pans over the same settled lines keep the identical key.
         val zoom = model.map?.cameraPosition?.zoom ?: 14.0
+        val cameraLat = model.map?.cameraPosition?.target?.lat ?: 50.0
         val plannerKey = TransitCorridorPlanner.cacheKey(
             lines, s.transitLineColorMode, dark, s.satellite, zoom,
             focusedLineKey = model.transitFocusedLineKey,
             suppressed = model.transitLine != null,
         )
-        val key = "${s.transitLines}:$filter:${transitLinesVersion}:$shown:$dark:$plannerKey"
+        // MapLibre line-offset is screen-space; clamp it proportionally to zoom/latitude to the
+        // same <=4.5 m carriageway bound as Apple. Quantized offset bucket invalidates the
+        // cached geometry when that bound changes materially, not on every GPS tick.
+        val offsetZoomBucket = kotlin.math.round(zoom * 4.0) / 4.0
+        val offsetBucket = fmt(
+            "%.2f",
+            TransitCorridorPlanner.mapLibreOffsetPoints(
+                TransitCorridorPlanner.MAX_BAND_OFFSET_PT, offsetZoomBucket, cameraLat,
+            ),
+        )
+        val key = "${s.transitLines}:$filter:${transitLinesVersion}:$shown:$dark:$plannerKey:$offsetBucket"
         if (key == lastTransitLineKey) return
         lastTransitLineKey = key
         // One label plan (at street zoom, where every tier is known) drives the tier property;
@@ -1193,7 +1207,9 @@ class KiteMap(private val model: AppModel) {
                     "color" to hex(overview.color),
                     "wb" to coreWidth,
                     "wb2" to coreWidth + 2.2,
-                    "off" to band.offsetPt,
+                    "off" to TransitCorridorPlanner.mapLibreOffsetPoints(
+                        band.offsetPt, zoom, part.firstOrNull()?.lat ?: cameraLat,
+                    ),
                     "alpha" to alpha,
                     "cased" to if (overview.casing || overview.waterRoute || compositeCasing || focused) 1 else 0,
                     "caseColor" to hex(overview.casingColor),
@@ -2320,20 +2336,24 @@ class KiteMap(private val model: AppModel) {
         // F2 review: orderedStops from the split (tripStops dedupes loop revisits), matched
         // by (sequence, id, name); pre-boarding pins are filtered in From-this-stop mode.
         val tripPins = exactSplit?.orderedStops?.takeIf { it.isNotEmpty() }
-            ?: TransitLayers.tripStops(model.transitLine?.shownTrip)
+            ?.let(TransitLayers::stopVisits)
+            ?: TransitLayers.tripStopVisits(model.transitLine?.shownTrip, limit = 80)
         fun sameCall(a: TransitStop, b: TransitStop): Boolean =
             a.sequence == b.sequence && (a.id == b.id || a.name == b.name)
-        tripPins.forEachIndexed { stopIndex, s ->
-            if (exactSplit != null && model.transitLine?.fromThisStop == true && stopIndex < exactSplit.boardIndex) {
+        val lineState = model.transitLine
+        tripPins.forEachIndexed { stopIndex, visit ->
+            val s = visit.stop
+            if (exactSplit != null && lineState?.fromThisStop == true && stopIndex < exactSplit.boardIndex) {
                 return@forEachIndexed
             }
             val lat = s.lat ?: return@forEachIndexed
             val lng = s.lng ?: return@forEachIndexed
-            val selected = s.id != null && s.id == model.transitLine?.selectedStopId
+            val selected = s.id != null && s.id == lineState?.selectedStopId &&
+                (lineState?.selectedStopOccurrence == null || visit.occurrenceIndex == lineState.selectedStopOccurrence)
             val boarding = exactSplit != null && sameCall(s, exactSplit.boardingStop)
             val terminus = exactSplit != null && sameCall(s, exactSplit.terminalStop)
             sel.add(point(LatLng(lat, lng), mapOf(
-                "id" to "transit-stop:${TransitLayers.tripStopKey(s)}",
+                "id" to "transit-stop:${visit.key}",
                 "icon" to when {
                     boarding -> "transit-boarding-ring"
                     selected -> "pin-selected"
@@ -2510,8 +2530,8 @@ class KiteMap(private val model: AppModel) {
         // direction chevrons) instead of the whole leg; other legs keep the ordinary paint.
         val exactSplit = exactState?.exactSplit?.takeIf { it.geometryAvailable }
         val exactRide = exactSplit?.let { split ->
-            lineTrip?.rides?.firstOrNull { it.tripId == exactState.boarding?.tripId }
-                ?: lineTrip?.rides?.firstOrNull()
+            val boarding = exactState.boarding
+            TransitExactTripPolicy.resolveRide(lineTrip, boarding, boarding?.tripId).ride
         }
         val exactFeatures = if (exactSplit != null && exactRide != null) {
             val exactColor = hex(TransitStyle.mapColor(exactRide, dark))
@@ -2870,9 +2890,16 @@ class KiteMap(private val model: AppModel) {
             val hit = m.at(box, "vela-selected").firstOrNull { str(it, "id")?.startsWith("transit-stop:") == true }
             val id = hit?.let { str(it, "id") }?.removePrefix("transit-stop:")
             if (id != null) {
-                val stop = TransitLayers.tripStops(model.transitLine?.shownTrip, limit = 500)
-                    .firstOrNull { TransitLayers.tripStopKey(it) == id }
-                if (stop != null) { haptic(); model.selectTransitStop(stop); return true }
+                val state = model.transitLine
+                val splitVisits = state?.exactSplit?.orderedStops?.takeIf { it.isNotEmpty() }?.let(TransitLayers::stopVisits)
+                val visits = splitVisits ?: TransitLayers.tripStopVisits(state?.shownTrip, limit = 500)
+                val visit = visits.firstOrNull { it.key == id }
+                    ?: visits.firstOrNull { TransitLayers.tripStopKey(it.stop) == id }
+                if (visit != null) {
+                    haptic()
+                    model.selectTransitStop(visit.stop, visit.occurrenceIndex)
+                    return true
+                }
             }
         }
         val nav = model.nav

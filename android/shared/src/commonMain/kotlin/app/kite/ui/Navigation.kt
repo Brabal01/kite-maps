@@ -189,6 +189,16 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         return "$snapshot\n${nav.destination.shareUrl}"
     }
 
+    fun shareEtaSnapshot() {
+        if (!PrivateModePolicy.allowsOneTimeShare(AppSettings.privateMode)) {
+            val blocked = OneTimeEtaShare.blockedInPrivateMode(AppSettings.appLanguage == AppLanguage.CS)
+            model.notice = blocked
+            buttonNote = NavText.shareEta to blocked
+            return
+        }
+        ctx.share(etaText())
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val h = maxHeight
         val w = maxWidth
@@ -352,7 +362,10 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         AuroraTopVeil(height = 132.dp)
         // Standard Aurora navigation arrow while camera follows (used for driving & walking per spec).
         if (model.glide.carOnScreen) {
-            val puck = remember(dark) { MapIcons.puck(dark) }
+            val backdrop = MapIcons.markerBackdrop(dark, AppSettings.satellite)
+            val puck = remember(dark, AppSettings.locationMarkerStyle, AppSettings.satellite) {
+                MapIcons.puck(dark, AppSettings.locationMarkerStyle, backdrop)
+            }
             val density = LocalDensity.current
             Box(Modifier.fillMaxWidth().offset {
                 IntOffset(0, with(density) {
@@ -864,7 +877,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                             NavTripActionId.ALL_STEPS -> TripShortcut(NavText.allSteps, Icons.Filled.FormatListNumbered, Color(0xFF4566C3)) {
                                                 expanded = false; showSteps = true
                                             }
-                                            NavTripActionId.SHARE_ETA -> TripShortcut(NavText.shareEta, Icons.Filled.Share, Color(0xFF8A41BB)) { ctx.share(etaText()) }
+                                            NavTripActionId.SHARE_ETA -> TripShortcut(NavText.shareEta, Icons.Filled.Share, Color(0xFF8A41BB)) { shareEtaSnapshot() }
                                             NavTripActionId.PREVIEW_TURN -> TripShortcut(
                                                 if (previewing) NavText.followRoute else NavText.previewTurn,
                                                 Icons.Filled.Visibility, Color(0xFF116C9E),
@@ -1018,7 +1031,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 // The things that used to be buttons on the map, out of the way until wanted.
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TripAction(Icons.Filled.Search, "Find on route") { showSteps = false; showAlong = true }
-                    TripAction(Icons.Filled.Share, NavText.shareEta) { ctx.share(etaText()) }
+                    TripAction(Icons.Filled.Share, NavText.shareEta) { shareEtaSnapshot() }
                     TripAction(Icons.Filled.ZoomOutMap, NavText.routeOverviewAction) { showSteps = false; model.overviewNav() }
                 }
                 // G7: live trip sharing is opt-in and local-only in this build — the one-time
@@ -3273,7 +3286,10 @@ fun RouteWazeSummary(route: Route, onShow: ((WazeAlert) -> Unit)? = null, onFoun
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(wazeLabel(kind, 2).replaceFirstChar { it.uppercase() } + " on this route", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
                     color = primaryText, modifier = Modifier.weight(1f))
-                CircleIconButton(Icons.Filled.Close) { picked = null }
+                CircleIconButton(
+                    Icons.Filled.Close,
+                    Modifier.semantics { contentDescription = NavText.close },
+                ) { picked = null }
             }
             LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items((found ?: emptyList()).filter { it.first.kind == kind }, key = { it.first.id }) { (a, along) ->

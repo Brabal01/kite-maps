@@ -13,8 +13,10 @@ import WatchConnectivity
  */
 final class WatchRelay: NSObject, WCSessionDelegate, WatchRelayBridge {
     // Optional: WCSession.default must NEVER be touched on unsupported devices
-    // (e.g. iPad asserts/crashes) — only created when actually supported.
+    // (e.g. iPad asserts/crashes) - only created when actually supported.
     private var session: WCSession?
+    /// Cold-start orphan cleanup requested before WCSession finished activating.
+    private var pendingOrphanCleanup = false
 
     override init() {
         super.init()
@@ -35,6 +37,8 @@ final class WatchRelay: NSObject, WCSessionDelegate, WatchRelayBridge {
     }
 
     func send(payload: WatchGuidancePayload) {
+        // A fresh live guidance payload supersedes any queued cold-launch orphan cleanup.
+        pendingOrphanCleanup = false
         guard let session, canSend(session) else { return }
         let context: [String: Any] = [
             "active": payload.active,
@@ -79,13 +83,25 @@ final class WatchRelay: NSObject, WCSessionDelegate, WatchRelayBridge {
     }
 
     func cleanupOrphans() {
-        // Cold launch: no guidance is running, so any prior context must not linger.
-        end()
+        // Cold launch: no guidance is running, so any prior context must not linger. Before
+        // activation updateApplicationContext is ignored by WatchConnectivity, so defer the
+        // cleanup until activationDidComplete instead of silently losing it.
+        guard let session else { return }
+        if session.activationState == .activated {
+            pendingOrphanCleanup = false
+            end()
+        } else {
+            pendingOrphanCleanup = true
+        }
     }
 
     // MARK: - WCSessionDelegate (all required methods)
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        if pendingOrphanCleanup && activationState == .activated {
+            pendingOrphanCleanup = false
+            end()
+        }
         report(currentStateKey())
     }
 

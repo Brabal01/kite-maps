@@ -386,6 +386,7 @@ fun BottomSheet(
 @Composable
 fun KiteDock(model: AppModel, modifier: Modifier = Modifier) {
     val dark = LocalDark.current
+    val lang = SettingsText.language
     val activeTint = if (dark) Aurora.mintDark else Aurora.lightAccent
     val dockShape = RoundedCornerShape(28.dp)
     Box(
@@ -428,22 +429,22 @@ fun KiteDock(model: AppModel, modifier: Modifier = Modifier) {
                     )
                 }
             }
-            item(model.tab == AppTab.MAP && !model.searchFocused, Icons.Filled.Map, "Map") {
+            item(model.tab == AppTab.MAP && !model.searchFocused, Icons.Filled.Map, SettingsText.pick("Mapa", "Map", lang)) {
                 if (model.tab == AppTab.SETTINGS) model.reloadRoutes()
                 model.searchFocused = false
                 model.tab = AppTab.MAP
             }
-            item(model.tab == AppTab.MAP && model.searchFocused, Icons.Filled.Search, "Search") {
+            item(model.tab == AppTab.MAP && model.searchFocused, Icons.Filled.Search, SettingsText.pick("Hledat", "Search", lang)) {
                 if (model.tab == AppTab.SETTINGS) model.reloadRoutes()
                 model.tab = AppTab.MAP
                 model.searchFocused = true
             }
-            item(model.tab == AppTab.SAVED, Icons.Filled.Bookmark, "Saved") {
+            item(model.tab == AppTab.SAVED, Icons.Filled.Bookmark, SettingsText.pick("Uložené", "Saved", lang)) {
                 if (model.tab == AppTab.SETTINGS) model.reloadRoutes()
                 model.searchFocused = false
                 model.tab = AppTab.SAVED
             }
-            item(model.tab == AppTab.SETTINGS, Icons.Filled.Settings, "Settings") {
+            item(model.tab == AppTab.SETTINGS, Icons.Filled.Settings, SettingsText.pick("Nastavení", "Settings", lang)) {
                 if (model.tab == AppTab.SETTINGS) model.settingsHome++
                 model.searchFocused = false
                 model.tab = AppTab.SETTINGS

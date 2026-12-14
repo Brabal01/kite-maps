@@ -30,6 +30,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -86,8 +88,17 @@ fun PlaceHeader(model: AppModel, place: Place) {
                     )
                 }
             }
-            CircleIconButton(Icons.Filled.Share) { ctx.share(place.shareUrl) }
-            CircleIconButton(Icons.Filled.Close) { model.closePlace() }
+            val lang = SettingsText.language
+            CircleIconButton(
+                Icons.Filled.Share,
+                Modifier.semantics {
+                    contentDescription = SettingsText.pick("Sdílet ${place.name}", "Share ${place.name}", lang)
+                },
+            ) { ctx.share(place.shareUrl) }
+            CircleIconButton(
+                Icons.Filled.Close,
+                Modifier.semantics { contentDescription = SettingsText.pick("Zavřít detail místa", "Close place details", lang) },
+            ) { model.closePlace() }
         }
         // Tapping the stars opens the reviews (GitHub #70).
         Box(Modifier.clickable(enabled = place.rating != null) { model.showReviews = place.id; model.detent = SheetDetent.FULL }) {
@@ -715,7 +726,7 @@ fun DepartureBoard(model: AppModel, place: Place) {
                                     tripId = tripId, line = d.line, directionId = d.directionId,
                                     headsign = d.headsign, routeId = d.routeId, stopId = d.stopId, stopName = place.name,
                                     depart = d.time, serviceAt = d.time, provider = d.provider, serviceDate = d.serviceDate,
-                                    platform = d.platform,
+                                    platform = d.platform, stopSequence = d.stopSequence,
                                     mode = d.mode, routeType = d.routeType, color = d.color, textColor = d.textColor,
                                 ))
                             }

@@ -72,6 +72,19 @@ object TransitCorridorPlanner {
         return (offsetPt * metersPerPoint).coerceIn(-MAX_GEO_OFFSET_METERS, MAX_GEO_OFFSET_METERS)
     }
 
+    /**
+     * MapLibre line-offset in screen points, clamped proportionally to zoom/latitude so the
+     * rendered band stays within the same <= [MAX_GEO_OFFSET_METERS] carriageway bound as the
+     * Apple geo-shifted stroke instead of displacing lines onto a parallel street.
+     */
+    fun mapLibreOffsetPoints(offsetPt: Double, zoom: Double, lat: Double): Double {
+        if (offsetPt == 0.0) return 0.0
+        val metersPerPoint = 156543.03392 * cos(lat * PI / 180.0) / 2.0.pow(zoom)
+        if (metersPerPoint <= 0.0 || !metersPerPoint.isFinite()) return 0.0
+        val maxPoints = MAX_GEO_OFFSET_METERS / metersPerPoint
+        return offsetPt.coerceIn(-maxPoints, maxPoints)
+    }
+
     /** One drawable band: a line (or one active mode of a merged multi-mode line) at an offset. */
     data class CorridorBand(
         val line: Transitous.Line,

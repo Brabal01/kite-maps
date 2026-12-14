@@ -22,13 +22,17 @@ if [ "$MODE" = "sim" ]; then
     -output "$ROOT/Frameworks/KiteShared.xcframework"
   PLATFORM=iphonesimulator
 elif [ "$MODE" = "device" ]; then
-  ./gradlew --no-daemon -PnoAndroid :shared:linkReleaseFrameworkIosArm64
+  ./gradlew --no-daemon -PnoAndroid \
+    -Dorg.gradle.jvmargs=-Xmx8g -Dkotlin.daemon.jvmargs=-Xmx8g -Pkotlin.native.jvmArgs=-Xmx8g \
+    :shared:linkReleaseFrameworkIosArm64
   xcodebuild -create-xcframework \
     -framework shared/build/bin/iosArm64/releaseFramework/KiteShared.framework \
     -output "$ROOT/Frameworks/KiteShared.xcframework"
   PLATFORM=iphoneos
 else
-  ./gradlew --no-daemon -PnoAndroid :shared:assembleKiteSharedReleaseXCFramework
+  ./gradlew --no-daemon -PnoAndroid \
+    -Dorg.gradle.jvmargs=-Xmx8g -Dkotlin.daemon.jvmargs=-Xmx8g -Pkotlin.native.jvmArgs=-Xmx8g \
+    :shared:assembleKiteSharedReleaseXCFramework
   cp -R shared/build/XCFrameworks/release/KiteShared.xcframework "$ROOT/Frameworks/"
   PLATFORM=iphoneos
 fi

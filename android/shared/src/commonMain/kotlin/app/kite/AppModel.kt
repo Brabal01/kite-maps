@@ -9,9 +9,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import app.kite.core.*
 import app.kite.ui.NavText
+import app.kite.ui.SettingsText
 import kotlinx.coroutines.*
 import app.kite.map.*
 import kotlin.math.*
+
+/** Bilingual copy for app-level notices/alerts using the one effective app language. */
+private fun uiText(cs: String, en: String): String = SettingsText.pick(cs, en, AppLanguageChoice.language)
 
 /** The dock's pages. */
 enum class AppTab { MAP, SAVED, SETTINGS }
@@ -728,9 +732,12 @@ class AppModel {
         // genuinely current one through the same path as a live fix; an old cache must not start
         // the drive view or a stale camera. The map itself still reads LocationService.last.
         location.last?.let { if (it.usableForRoute && it.ageMs <= 10_000L) locationChanged(it) }
-        // I6: a drive cut short may be offered again only when its persisted state is valid and
-        // fresh; invalid/expired/ended/simulated state is discarded atomically.
-        settings.trip?.let { t ->
+        // I6/H5: a drive cut short may be offered again only when its persisted state is valid and
+        // fresh, never in private mode; invalid/expired/ended/simulated state is discarded atomically.
+        if (settings.privateMode) {
+            settings.trip = null
+            resumeOffer = null
+        } else settings.trip?.let { t ->
             val candidate = TripRecoveryCandidate(
                 destinationName = t.destination.name,
                 destinationLat = t.destination.location.lat,
@@ -776,8 +783,9 @@ class AppModel {
     }
 
     private fun rememberTrip(n: Navigator) {
-        // G20/I6: simulated drives are never persisted as resumable real trips.
+        // G20/I6/H5: simulated drives and private mode never persist resumable real trips.
         if (!TripRecoveryPolicy.shouldSave(simulation.active)) return
+        if (!PrivateModePolicy.allowsTripPersistence(settings.privateMode, simulation.active)) return
         tripSavedAt = nowMillis()
         settings.trip = SavedTrip(n.destination, n.stops, n.route.mode.raw, tripSavedAt)
     }
@@ -866,9 +874,15 @@ class AppModel {
             results = places
             resultsCategoryKey = resultCategory
             if (places.isEmpty()) {
-                notice = Connectivity.explain("No results for \"$q\" here. Try another word, or move the map.")
+                notice = Connectivity.explain(uiText(
+                    "V tomto okolí nic nenalezeno pro „$q“. Zkuste jiné slovo nebo posuňte mapu.",
+                    "No results for \"$q\" here. Try another word, or move the map.",
+                ))
             } else if (r.googleError != null && useGoogle) {
-                notice = "Google didn't answer, so these results are from OpenStreetMap."
+                notice = uiText(
+                    "Google neodpověděl, takže tyto výsledky jsou z OpenStreetMap.",
+                    "Google didn't answer, so these results are from OpenStreetMap.",
+                )
             }
             if (places.size == 1) select(places[0]) else {
                 detent = SheetDetent.HALF
@@ -1048,7 +1062,10 @@ class AppModel {
                 }
                 null -> {
                     query = ""
-                    notice = Connectivity.explain("Couldn't find a location in that link.")
+                    notice = Connectivity.explain(uiText(
+                        "V tomto odkazu se nepodařilo najít místo.",
+                        "Couldn't find a location in that link.",
+                    ))
                 }
             }
         }
@@ -1228,6 +1245,15 @@ class AppModel {
         siriQueue.enqueue(command)?.let { executePerform(it) }
     }
 
+    private fun flushPendingMapCommands() {
+        siriQueue.markReady()?.let { executePerform(it) }
+    }
+
+    /** Both map engines report their style/map ready; flush the cold-start Siri/widget queue once. */
+    fun onMapReady() {
+        flushPendingMapCommands()
+    }
+
     private fun executePerform(command: SiriCommand) {
         if (command == SiriCommand.FAVORITES) {
             tab = AppTab.SAVED
@@ -1309,12 +1335,12 @@ class AppModel {
 
     fun setHome(p: Place?) {
         settings.home = p?.copy(distanceMeters = null)
-        if (p != null) notice = "Saved as your home."
+        if (p != null) notice = uiText("Uloženo jako domov.", "Saved as your home.")
     }
 
     fun setWork(p: Place?) {
         settings.work = p?.copy(distanceMeters = null)
-        if (p != null) notice = "Saved as your work."
+        if (p != null) notice = uiText("Uloženo jako práce.", "Saved as your work.")
     }
 
     /** Remember where the car is: here, now, with the street name when one is found. */
@@ -1329,8 +1355,13 @@ class AppModel {
             return
         }
         val me = userLatLngForRoute ?: run {
-            notice = if (location.denied) "Location is off for Kite. Turn it on in Settings to save where you parked."
-            else "Still finding your location. Try again in a moment."
+            notice = if (location.denied) uiText(
+                "Poloha je pro Kite vypnutá. Zapněte ji v Nastavení, aby se uložilo místo parkování.",
+                "Location is off for Kite. Turn it on in Settings to save where you parked.",
+            ) else uiText(
+                "Ještě hledám vaši polohu. Zkuste to za chvíli znovu.",
+                "Still finding your location. Try again in a moment.",
+            )
             return
         }
         // D9: a brief intermediate stop must never overwrite a saved car parked elsewhere.
@@ -1353,7 +1384,10 @@ class AppModel {
         val p = Place(id = "parking:${nowMillis() / 1000}", name = "Parked car", location = me, source = "osm",
             category = "Parked at ${Fmt.time(nowMillis())}")
         settings.parking = p
-        notice = "Parking spot saved. Tap the P button to find your car."
+        notice = uiText(
+            "Parkování uloženo. Klepněte na tlačítko P a najděte své auto.",
+            "Parking spot saved. Tap the P button to find your car.",
+        )
         scope.launch {
             val found = Photon.reverse(me) ?: return@launch
             if (settings.parking?.id != p.id) return@launch
@@ -1363,7 +1397,7 @@ class AppModel {
 
     fun clearParking() {
         if (selected?.id == settings.parking?.id) selected = null
-        if (notice?.startsWith("Parking spot saved") == true) notice = null
+        if (notice?.startsWith("Parking spot saved") == true || notice?.startsWith("Parkování") == true) notice = null
         // G10/G11: clearing the spot also cancels the timer + pending notification.
         cancelParkingTimer()
         settings.parking = null
@@ -1912,7 +1946,10 @@ class AppModel {
         if (kind == settings.mapEngine) return
         val appleRoute = nav?.route?.source == "apple" || directions?.route?.source == "apple"
         if (kind == MapEngineKind.MAPLIBRE && appleRoute) {
-            notice = "Apple Maps geometry stays on the Apple map. Finish this route or change the route provider before switching to MapLibre."
+            notice = uiText(
+                "Geometrie Apple Maps zůstává na mapě Apple. Dokončete tuto trasu, nebo před přepnutím na MapLibre změňte poskytovatele trasy.",
+                "Apple Maps geometry stays on the Apple map. Finish this route or change the route provider before switching to MapLibre.",
+            )
             return
         }
         settings.mapEngine = kind
@@ -2094,7 +2131,7 @@ class AppModel {
             avoidBusy = false
             if (directions?.destination?.id != destId) return@launch
             if (found == null) {
-                notice = "Couldn't find a way round $name."
+                notice = uiText("Nepodařilo se najít objížďku kolem $name.", "Couldn't find a way round $name.")
                 return@launch
             }
             if (directions?.mode != TravelMode.DRIVE) return@launch
@@ -2136,10 +2173,13 @@ class AppModel {
         if (me == null) {
             val why = when {
                 location.denied -> LOCATION_OFF_TEXT
-                location.systemOff -> "Location is off on this phone. Turn it on in Settings to get directions from where you are."
+                location.systemOff -> uiText(
+                    "Poloha je na tomto telefonu vypnutá. Zapněte ji v Nastavení, abyste mohli naplánovat trasu odsud.",
+                    "Location is off on this phone. Turn it on in Settings to get directions from where you are.",
+                )
                 location.hardwareError != null -> location.hardwareError!!
-                location.last != null -> "Still finding your current location…"
-                else -> "Waiting for your location…"
+                location.last != null -> uiText("Ještě hledám vaši aktuální polohu…", "Still finding your current location…")
+                else -> uiText("Čekám na vaši polohu…", "Waiting for your location…")
             }
             edit { it.copy(errors = TravelMode.entries.associateWith { why }, tripsError = why, trips = emptyList()) }
             if (!location.denied && !location.systemOff) {
@@ -2168,8 +2208,14 @@ class AppModel {
                     } else {
                         val next = when {
                             location.denied -> LOCATION_OFF_TEXT
-                            location.systemOff -> "Location is off on this phone. Turn it on in Settings, or set a start manually."
-                            else -> "Still waiting for a GPS fix. Set a start manually to plan now."
+                            location.systemOff -> uiText(
+                                "Poloha je na tomto telefonu vypnutá. Zapněte ji v Nastavení, nebo zadejte začátek ručně.",
+                                "Location is off on this phone. Turn it on in Settings, or set a start manually.",
+                            )
+                            else -> uiText(
+                                "Stále čekám na signál GPS. Zadejte začátek ručně, nebo naplánujte později.",
+                                "Still waiting for a GPS fix. Set a start manually to plan now.",
+                            )
                         }
                         edit { it.copy(errors = TravelMode.entries.associateWith { next }, tripsError = next) }
                     }
@@ -2217,7 +2263,8 @@ class AppModel {
                     var e = it.errors
                     // Why, when Kite can tell (too far, no road all the way, offline); otherwise the plain words.
                     if (r.routes.isEmpty()) e = e + (m to Connectivity.explain(r.reason
-                        ?: if (r.error == "No route found.") "No route found." else "Couldn't get a route just now. Try again in a moment."))
+                        ?: if (r.error == "No route found.") uiText("Trasa nenalezena.", "No route found.")
+                        else uiText("Trasu se teď nepodařilo získat. Zkuste to za chvíli znovu.", "Couldn't get a route just now. Try again in a moment.")))
                     // The fastest first, so it's the one picked (a bike route marked "Slower route" was picked
                     // while one 5 min faster sat below it).
                     it.copy(loading = it.loading - m, routes = it.routes + (m to sorted), errors = e)
@@ -2260,7 +2307,7 @@ class AppModel {
         if (!workBudget().allows(PollKind.TRANSIT)) return
         val me = d.origin?.location ?: userLatLngForRoute ?: run {
             location.requestFresh()
-            edit { it.copy(trips = null, tripsError = "Still finding your current location…", trip = 0) }
+            edit { it.copy(trips = null, tripsError = uiText("Ještě hledám vaši aktuální polohu…", "Still finding your current location…"), trip = 0) }
             return
         }
         val plan = RoutePlanning.endpoints(
@@ -2279,7 +2326,7 @@ class AppModel {
             transitRequest++
             walkGeometryJob?.cancel()
             walkGeometryJob = null
-            edit { it.copy(trips = emptyList(), tripsError = "Public transport can't go via stops. Remove the stops to see trains and buses.") }
+            edit { it.copy(trips = emptyList(), tripsError = uiText("MHD nemůže jet přes mezizastávky. Odeberte zastávky, abyste viděli vlaky a autobusy.", "Public transport can't go via stops. Remove the stops to see trains and buses.")) }
             return
         }
         // I2 review: check/acquire dedupe before invalidating the in-flight request or clearing trips.
@@ -2313,12 +2360,12 @@ class AppModel {
                     listOf(withWalkGeometry(first)) + trips.drop(1)
                 } ?: trips
                 if (directions?.destination?.id != destId || transitRequest != req) return@launch
-                edit { it.copy(trips = complete, tripsError = if (complete.isEmpty()) "No transit trips found here." else null) }
+                edit { it.copy(trips = complete, tripsError = if (complete.isEmpty()) uiText("Zde nebyly nalezeny žádné spoje MHD.", "No transit trips found here.") else null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (directions?.destination?.id != destId || transitRequest != req) return@launch
-                edit { it.copy(trips = emptyList(), tripsError = Connectivity.explain("Couldn't reach the transit planner.")) }
+                edit { it.copy(trips = emptyList(), tripsError = Connectivity.explain(uiText("Nepodařilo se spojit s plánovačem MHD.", "Couldn't reach the transit planner."))) }
             } finally {
                 networkDedupe.finish(dedupeKey)
             }
@@ -2398,16 +2445,21 @@ class AppModel {
         val id = tripId?.trim().orEmpty()
         if (id.isEmpty() || nav != null || transitJourney != null) return
         dismissCorridorChoices()
-        val safeFallback = fallback?.takeIf { t -> t.serviceKey == id || t.rides.any { it.tripId == id } }
+        val exactBoarding = (boarding ?: boardingOf(fallback, id))?.copy(requestId = transitLineRequest + 1L)
+        val rawFallback = fallback?.takeIf { t -> t.serviceKey == id || t.rides.any { it.tripId == id } }
+        // Never keep a fallback section that contradicts the board's direction/terminus/sequence.
+        val safeFallback = rawFallback?.takeIf { t ->
+            exactBoarding == null || TransitExactTripPolicy.resolveRide(t, exactBoarding, id).matched
+        }
         val requestId = TransitExactTripRequests.next(transitLineRequest)
         transitLineRequest = requestId
-        val exactBoarding = (boarding ?: boardingOf(safeFallback, id))?.copy(requestId = requestId)
-        val provider = exactBoarding?.provider ?: safeFallback?.provider ?: TransitProvider.TRANSITOUS
-        val serviceDate = exactBoarding?.serviceDate ?: safeFallback?.serviceDate
+        val exactBoard = exactBoarding?.copy(requestId = requestId)
+        val provider = exactBoard?.provider ?: safeFallback?.provider ?: TransitProvider.TRANSITOUS
+        val serviceDate = exactBoard?.serviceDate ?: safeFallback?.serviceDate
         transitLineJob?.cancel()
         transitLineManualCamera = false
         transitLine = TransitLineState(
-            id, safeFallback, mine = safeFallback, boarding = exactBoarding, loading = true,
+            id, safeFallback, mine = safeFallback, boarding = exactBoard, loading = true,
             previousCamera = map?.cameraPosition, provider = provider, serviceDate = serviceDate,
             requestId = requestId,
         )
@@ -2423,15 +2475,34 @@ class AppModel {
             // F2: guard by the monotonic request id (not the bare trip id), so rapid taps,
             // dismissal, or a reused trip id can never apply a stale late reply.
             if (!TransitExactTripRequests.accepts(requestId, transitLine?.requestId ?: 0L)) return@launch
+            val match = full?.let { f ->
+                exactBoard?.let { b -> TransitExactTripPolicy.resolveRide(f, b, id) }
+            }
+            val verifiedFull = full?.takeIf { exactBoard == null || match?.matched == true }
+            val resolutionError = when {
+                full == null || exactBoard == null -> null
+                match?.resolution == ExactRideResolution.DIRECTION_MISMATCH ->
+                    uiText(
+                        "Dopravce vrátil pro tento spoj opačný směr. Vyberte jiný odjezd.",
+                        "The provider returned the opposite direction for this service. Choose another departure.",
+                    )
+                match?.resolution == ExactRideResolution.UNIDENTIFIED ->
+                    uiText(
+                        "Tento spoj se nepodařilo spolehlivě ověřit. Vyberte jiný odjezd.",
+                        "This service could not be verified. Choose another departure.",
+                    )
+                else -> null
+            }
+            val chosenTrip = verifiedFull ?: safeFallback
             transitLine = transitLine?.copy(
-                trip = full ?: safeFallback,
+                trip = chosenTrip,
                 loading = false,
-                provider = full?.provider ?: provider,
-                serviceDate = full?.serviceDate ?: serviceDate,
-                error = when {
+                provider = chosenTrip?.provider ?: provider,
+                serviceDate = chosenTrip?.serviceDate ?: serviceDate,
+                error = resolutionError ?: when {
                     full != null -> null
-                    safeFallback != null -> "Full line unavailable. Showing your section."
-                    else -> Connectivity.explain("Full line unavailable.")
+                    safeFallback != null -> uiText("Celý spoj není dostupný. Zobrazuji váš úsek.", "Full line unavailable. Showing your section.")
+                    else -> Connectivity.explain(uiText("Celý spoj není dostupný.", "Full line unavailable."))
                 },
             )
             fitTransitLineTrip()
@@ -2439,7 +2510,9 @@ class AppModel {
     }
 
     private fun boardingOf(trip: TransitTrip?, tripId: String): TransitBoarding? {
-        val ride = trip?.rides?.firstOrNull { it.tripId == tripId } ?: trip?.rides?.firstOrNull() ?: return null
+        // No blind firstOrNull() fallback: an unmatched trip id must surface honestly instead
+        // of showing another run (often the opposite direction) under this service's id.
+        val ride = trip?.rides?.firstOrNull { it.tripId == tripId } ?: return null
         return TransitBoarding(
             tripId = ride.tripId ?: tripId,
             line = ride.line,
@@ -2461,15 +2534,19 @@ class AppModel {
         )
     }
 
-    fun selectTransitStop(stop: TransitStop) {
+    fun selectTransitStop(stop: TransitStop, occurrenceIndex: Int? = null) {
         val state = transitLine ?: return
+        val all = state.exactSplit?.orderedStops?.takeIf { it.isNotEmpty() }
+            ?: state.shownTrip?.rides?.flatMap { it.stopTimes }.orEmpty()
+        val stopIndex = all.indices.firstOrNull {
+            all[it].sequence == stop.sequence && (stop.id == null || all[it].id == stop.id || all[it].name == stop.name)
+        } ?: all.indexOf(stop)
+        val visits = TransitLayers.stopVisits(all)
+        val resolvedOccurrence = if (stopIndex in all.indices) visits[stopIndex].occurrenceIndex
+            else occurrenceIndex ?: 0
         // Opened from a departure board: stops before the verified boarding occurrence are
-        // context, never a valid alighting choice (loop visits resolve by sequence/time).
+        // context, never a valid alighting choice (loop visits resolve by occurrence/time).
         if (state.mine == null && state.boarding != null) {
-            val all = state.shownTrip?.rides?.flatMap { it.stopTimes }.orEmpty()
-            val stopIndex = all.indexOfFirst {
-                it.sequence == stop.sequence && (stop.id == null || it.id == stop.id || it.name == stop.name)
-            }.takeIf { it >= 0 } ?: all.indexOf(stop)
             val split = state.exactSplit
             if (split != null && stopIndex >= 0 && !split.isSelectableAlighting(stopIndex)) return
             if (split == null && state.fullService) {
@@ -2477,7 +2554,7 @@ class AppModel {
                 if (boardIndex != null && stopIndex in 0 until boardIndex) return
             }
         }
-        transitLine = state.copy(selectedStopId = stop.id)
+        transitLine = state.copy(selectedStopId = stop.id, selectedStopOccurrence = resolvedOccurrence)
         val lat = stop.lat ?: return
         val lng = stop.lng ?: return
         val m = map ?: return
@@ -2488,7 +2565,7 @@ class AppModel {
     fun setTransitLineFull(full: Boolean) {
         val state = transitLine ?: return
         if (state.mine == null || state.trip == null) return
-        transitLine = state.copy(showFull = full, selectedStopId = null)
+        transitLine = state.copy(showFull = full, selectedStopId = null, selectedStopOccurrence = null)
         fitTransitLineTrip()
         mapTick++
     }
@@ -2497,7 +2574,7 @@ class AppModel {
     fun setTransitLineFromThisStop(fromThisStop: Boolean) {
         val state = transitLine ?: return
         if (state.boarding == null || state.mine != null) return
-        transitLine = state.copy(fromThisStop = fromThisStop, selectedStopId = null)
+        transitLine = state.copy(fromThisStop = fromThisStop, selectedStopId = null, selectedStopOccurrence = null)
         fitTransitLineTrip()
         mapTick++
     }
@@ -2522,8 +2599,15 @@ class AppModel {
             else maxOf(64f, statusTopInsetDp + 16f)
         val top = rawTop.toInt()
             .coerceIn(64, (mapHeightDp * 0.45f).toInt().coerceAtLeast(64))
-        val bottom = (transitLineSheetHeightDp + 36f).toInt()
-            .coerceIn(140, (mapHeightDp * 0.62f).toInt().coerceAtLeast(140))
+        // Respect the measured expanded sheet cover up to the 0.85 safe bound while keeping a
+        // minimum positive map strip for the run and its markers.
+        val minMapStripDp = 72f
+        val maxBottomDp = minOf(
+            mapHeightDp * 0.85f,
+            (mapHeightDp - top - minMapStripDp).coerceAtLeast(minMapStripDp),
+        )
+        val minBottomDp = minOf(140f, maxBottomDp)
+        val bottom = (transitLineSheetHeightDp + 36f).coerceIn(minBottomDp, maxBottomDp).toInt()
         val side = 36
         val split = state.exactSplit
         val points = if (split != null) {
@@ -2556,15 +2640,24 @@ class AppModel {
         }
         plannerFitAllowed = true
         if (runBounds.crossesDateLine) {
-            // Antimeridian-safe: centre on the wrapped bounds and zoom to their span —
-            // never a world-spanning fit to the city.
+            // Antimeridian-safe: centre on the wrapped bounds and fit both spans inside the
+            // actual unobscured viewport width/height after sheet/top/side padding - never a
+            // longitude-span-only guess or a world-spanning fit to the city.
             val m = map ?: return
             val center = runBounds.centerLatLng()
-            val spanDeg = maxOf(runBounds.latSpan, runBounds.lngSpan).coerceAtLeast(0.01)
-            val zoom = (kotlin.math.log2(360.0 / spanDeg) + 1.0).coerceIn(2.0, 16.0)
+            val zoom = ExactTripFramePolicy.fitZoom(
+                runBounds,
+                viewportWidthDp = mapWidthDp,
+                viewportHeightDp = mapHeightDp,
+                leftDp = side.toFloat(),
+                topDp = top.toFloat(),
+                rightDp = side.toFloat(),
+                bottomDp = bottom.toFloat(),
+            )
             MapCam.animate(
                 m,
                 CameraPosition.Builder(m.cameraPosition).target(center).zoom(zoom).tilt(0.0).bearing(0.0).build(),
+                padding = intArrayOf(side, top, side, bottom),
                 ms = 600,
             )
             return
@@ -2936,21 +3029,41 @@ class AppModel {
         trip: TransitTrip? = directions?.pickedTrip ?: transitLine?.shownTrip,
         boarding: TransitBoarding? = transitLine?.boarding,
         alightStopId: String? = transitLine?.selectedStopId,
+        alightStopOccurrence: Int? = transitLine?.selectedStopOccurrence,
     ) {
         val t = trip ?: return
         transitStartError = null
         val d = directions
         if (d?.previewOnly == true) {
-            transitStartError = "This is a preview. Plan the trip from your location to start guidance."
+            transitStartError = uiText(
+                "Toto je náhled. Pro spuštění navigace naplánujte cestu ze své polohy.",
+                "This is a preview. Plan the trip from your location to start guidance.",
+            )
             return
         }
         val exactDeparture = boarding != null && transitLine?.mine == null
+        val exactMatch = if (boarding != null) {
+            TransitExactTripPolicy.resolveRide(t, boarding, boarding.tripId)
+        } else null
+        if (boarding != null && exactMatch?.matched != true) {
+            transitStartError = when (exactMatch?.resolution) {
+                ExactRideResolution.DIRECTION_MISMATCH -> uiText(
+                    "Dopravce vrátil pro tento spoj opačný směr. Vyberte jiný odjezd.",
+                    "The provider returned the opposite direction for this service. Choose another departure.",
+                )
+                else -> uiText(
+                    "Tento spoj se nepodařilo spolehlivě ověřit. Vyberte jiný odjezd.",
+                    "This service could not be verified. Choose another departure.",
+                )
+            }
+            return
+        }
         val mineRide = transitLine?.mine?.rides?.firstOrNull { it.tripId == boarding?.tripId }
             ?: transitLine?.mine?.rides?.firstOrNull()
-        val ride = mineRide ?: t.rides.firstOrNull { it.tripId == boarding?.tripId } ?: t.rides.firstOrNull()
+        val ride = exactMatch?.ride ?: mineRide ?: t.rides.firstOrNull()
         val alight = alightStopId ?: if (exactDeparture) null else ride?.toStopId
         if (boarding != null && alight == null) {
-            transitStartError = "Choose where you get off first."
+            transitStartError = uiText("Nejprve zvolte, kde vystoupíte.", "Choose where you get off first.")
             return
         }
         // A reversed plan travels from the selected place to the rider, so its final walk belongs
@@ -2958,9 +3071,12 @@ class AppModel {
         val finalDestination = if (d?.reversed == true) {
             d.origin ?: userLatLng?.let { Place("transit-final", "Your location", it, source = "transit") }
         } else d?.destination
-        val plan = TransitPhases.build(t, boarding, alight, finalDestination)
+        val plan = TransitPhases.build(t, boarding, alight, finalDestination, alightStopOccurrence)
         if (plan == null) {
-            transitStartError = "This service has no usable route for guidance. Choose another trip."
+            transitStartError = uiText(
+                "Tento spoj nemá použitelnou trasu pro navigaci. Vyberte jiný spoj.",
+                "This service has no usable route for guidance. Choose another trip.",
+            )
             return
         }
         val problem = TransitPhases.startProblem(plan, nowMillis())
@@ -3055,20 +3171,23 @@ class AppModel {
     private fun earlyAlight(s: TransitJourneyState) {
         val here = location.last?.takeIf { it.freshForRoute }?.coord
         if (here == null) {
-            transitStartError = "Waiting for your location before an early exit."
+            transitStartError = uiText("Před dřívějším výstupem čekám na vaši polohu.", "Waiting for your location before an early exit.")
             mapTick++
             return
         }
         val plan = TransitPhases.earlyExit(s.plan, s.phaseIndex, here, nowMillis())
         if (plan == null) {
-            transitStartError = "No walking target is available for an early exit."
+            transitStartError = uiText("Pro dřívější výstup není dostupný žádný pěší cíl.", "No walking target is available for an early exit.")
             mapTick++
             return
         }
         val next = s.copy(plan = plan, phaseIndex = s.phaseIndex + 1)
         transitStartError = null
         transitRideAtStop = false
-        notice = "Left early · walking to ${next.phase?.toName ?: "the next stop"}"
+        notice = uiText(
+            "Vystoupili jste dříve · pěšky na ${next.phase?.toName ?: "další zastávku"}",
+            "Left early · walking to ${next.phase?.toName ?: "the next stop"}",
+        )
         transitJourney = next
         if (next.done) endTransitJourney() else startTransitPhase(next)
     }
@@ -3264,7 +3383,10 @@ class AppModel {
                 transitRoute(fallbackPath, TravelMode.WALK, phase.durationSeconds, null, phase)
             } else null
             if (route == null) {
-                transitStartError = "Couldn't plan the walk to ${phase.toName.ifBlank { "the stop" }}. Try again or choose another trip."
+                transitStartError = uiText(
+                    "Nepodařilo se naplánovat pěší přesun na ${phase.toName.ifBlank { "zastávku" }}. Zkuste to znovu, nebo vyberte jiný spoj.",
+                    "Couldn't plan the walk to ${phase.toName.ifBlank { "the stop" }}. Try again or choose another trip.",
+                )
                 mapTick++
                 return@launch
             }
@@ -3276,7 +3398,10 @@ class AppModel {
     private fun startTransitRide(state: TransitJourneyState, phase: TransitPhase) {
         val path = phase.path
         if (path.size < 2) {
-            transitStartError = "This service has no usable shape for guidance. Choose another trip."
+            transitStartError = uiText(
+                "Tento spoj nemá použitelnou trasu pro navigaci. Vyberte jiný spoj.",
+                "This service has no usable shape for guidance. Choose another trip.",
+            )
             mapTick++
             return
         }
@@ -3396,7 +3521,10 @@ class AppModel {
         flowUpdate?.cancel(); flowUpdate = null
         networkDedupe.clear()
         if (route.source == "apple" && !appleBasemap()) {
-            notice = "Apple Maps guidance needs the Apple basemap. Switch the renderer back to Apple Maps."
+            notice = uiText(
+                "Navigace Apple Maps potřebuje mapový podklad Apple. Přepněte vykreslování zpět na Apple Maps.",
+                "Apple Maps guidance needs the Apple basemap. Switch the renderer back to Apple Maps.",
+            )
             return
         }
         if (transitJourney != null) endTransitJourney()
@@ -3421,6 +3549,7 @@ class AppModel {
         alternativesOverview = false
         n.onStopAdded = {
             if (nav === n) {
+                rememberTrip(n)
                 navPlace = null
                 navPlaceToken++
             }
@@ -3430,6 +3559,8 @@ class AppModel {
         // end a preview that can no longer be matched to the new geometry.
         n.onRouteChanged = {
             if (nav === n) {
+                // I6/H5: immediately persist the adopted route/stops/destination for recovery.
+                rememberTrip(n)
                 // G1 review: an adopted reroute/alternative pushes to the Live Activity now
                 // (the policy bypasses its 2s throttle on the route-revision change).
                 driveNote(n)
@@ -3462,6 +3593,7 @@ class AppModel {
         }
         n.onItineraryChanged = {
             if (nav === n) {
+                rememberTrip(n)
                 if (n.itinerary != null) {
                     if (itineraryFitAllowed) {
                         itineraryFitAllowed = false
@@ -3902,11 +4034,15 @@ class AppModel {
         mapTick++
     }
 
-    /** G4: private mode toggle — recording stops immediately and live share revokes. */
+    /** G4: private mode toggle - recording stops immediately and live share revokes. */
     fun setPrivateMode(on: Boolean) {
         settings.privateMode = on
         if (on) {
             liveTripShare = LiveTripShareCoordinator.applyPrivateMode(liveTripShare, true)
+            if (PrivateModePolicy.clearsResumableTrip(true)) {
+                settings.trip = null
+                resumeOffer = null
+            }
         }
         mapTick++
     }
@@ -4257,7 +4393,7 @@ class AppModel {
         val d = directions ?: return
         val route = d.route ?: return
         if (nav != null || simulation.active || d.transit) return
-        val n = Navigator(route, d.destination, d.stops, scope, quiet = true)
+        val n = Navigator(route, d.destination, d.stops, scope, quiet = true, simulated = true)
         wazeInfo = null
         simulation = RouteSimulationEngine.started(d.destination.name, route.id)
         nav = n
@@ -5111,7 +5247,7 @@ class AppModel {
         tryApplyPendingRecenter()
         flushPendingRouteFit()
         // G15: a shortcut queued before the map existed executes exactly once, now.
-        siriQueue.markReady()?.let { executePerform(it) }
+        flushPendingMapCommands()
     }
 
     /**
@@ -5229,7 +5365,11 @@ class AppModel {
     }
 
     companion object {
-        const val LOCATION_OFF_TEXT = "Location is off for Kite. Turn it on in Settings to get directions from where you are."
+        val LOCATION_OFF_TEXT: String
+            get() = uiText(
+                "Poloha je pro Kite vypnutá. Zapněte ji v Nastavení, abyste mohli naplánovat trasu odsud.",
+                "Location is off for Kite. Turn it on in Settings to get directions from where you are.",
+            )
         /** C8 preview card max height; framing reserves this much (plus the sheet) below. */
         const val PLANNER_PREVIEW_CARD_MAX_DP = 200f
     }
@@ -5267,6 +5407,8 @@ data class TransitLineState(
     val loading: Boolean = true,
     val error: String? = null,
     val selectedStopId: String? = null,
+    /** Visit occurrence index paired with selectedStopId so loop revisits stay distinct. */
+    val selectedStopOccurrence: Int? = null,
     /** Exact service/boarding context when opened from a departure board. */
     val boarding: TransitBoarding? = null,
     /** Camera to return to when the non-modal detail panel closes. */
@@ -5280,12 +5422,16 @@ data class TransitLineState(
 ) {
     val shownTrip: TransitTrip? get() = if (showFull) trip ?: mine else mine ?: trip
     val fullService: Boolean get() = trip?.fullService == true
+    /** Verified ride for the boarding's exact trip id, never a blind firstOrNull fallback. */
+    val exactRide: TransitLeg?
+        get() = boarding?.let { b -> TransitExactTripPolicy.resolveRide(shownTrip, b, b.tripId).ride }
+            ?: shownTrip?.rides?.firstOrNull()
     /** Exact run split at the verified boarding occurrence (board-opened trips only). */
     val exactSplit: ExactTripSplit?
         get() {
             val b = boarding ?: return null
             val trip = shownTrip ?: return null
-            val ride = trip.rides.firstOrNull { it.tripId == b.tripId } ?: trip.rides.firstOrNull() ?: return null
+            val ride = TransitExactTripPolicy.resolveRide(trip, b, b.tripId).ride ?: return null
             return TransitExactTripPolicy.split(ride, b)
         }
     /** True when geometry is missing and only verified stops can be shown honestly. */

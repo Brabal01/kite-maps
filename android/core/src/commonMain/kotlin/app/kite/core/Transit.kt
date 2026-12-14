@@ -214,6 +214,8 @@ object Transitous {
         /** Agency UTC offset (minutes) when the provider sends one; null falls back to local time. */
         val agencyOffsetMinutes: Int? = null,
         val agencyTimeZone: String? = null,
+        /** Provider call sequence at the board stop when supplied; part of exact loop identity. */
+        val stopSequence: Int? = null,
     ) {
         val vehicle get() = TransitLeg.Vehicle.of(mode, routeType)
     }

@@ -279,9 +279,16 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                     }
                     pinId.startsWith("transit-stop:") -> {
                         val id = pinId.removePrefix("transit-stop:")
-                        val stop = TransitLayers.tripStops(model.transitLine?.shownTrip, limit = 500)
-                            .firstOrNull { TransitLayers.tripStopKey(it) == id }
-                        if (stop != null) { haptic(); model.selectTransitStop(stop) }
+                        val state = model.transitLine
+                        val splitVisits = state?.exactSplit?.orderedStops?.takeIf { it.isNotEmpty() }
+                            ?.let(TransitLayers::stopVisits)
+                        val visits = splitVisits ?: TransitLayers.tripStopVisits(state?.shownTrip, limit = 500)
+                        val visit = visits.firstOrNull { it.key == id }
+                            ?: visits.firstOrNull { TransitLayers.tripStopKey(it.stop) == id }
+                        if (visit != null) {
+                            haptic()
+                            model.selectTransitStop(visit.stop, visit.occurrenceIndex)
+                        }
                     }
                     pinId.startsWith("transit-place:") -> {
                         model.kiteMap?.transitStopByPin(pinId)?.let { stop ->

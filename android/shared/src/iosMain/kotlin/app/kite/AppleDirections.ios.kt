@@ -1,8 +1,12 @@
 package app.kite
 
 import app.kite.core.*
+import app.kite.ui.SettingsText
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
+
+private fun appleText(cs: String, en: String): String =
+    SettingsText.pick(cs, en, AppLanguageChoice.language)
 
 /** One MKRoute step's instruction, distance and its own provider polyline. */
 data class AppleDirectionsStep(
@@ -108,8 +112,11 @@ private object AppleNativeRoutes : NativeRouteProvider {
             return if (routes.isEmpty()) {
                 Directions.Result(
                     emptyList(),
-                    "Apple Maps couldn't plan this route.",
-                    response.error ?: "Apple Maps returned no usable route for this trip.",
+                    appleText("Apple Maps tuto trasu nedokázaly naplánovat.", "Apple Maps couldn't plan this route."),
+                    response.error ?: appleText(
+                        "Apple Maps pro tuto cestu nevrátily žádnou použitelnou trasu.",
+                        "Apple Maps returned no usable route for this trip.",
+                    ),
                 )
             } else Directions.Result(routes)
         }
@@ -132,8 +139,11 @@ private object AppleNativeRoutes : NativeRouteProvider {
             if (routes.isEmpty()) {
                 return Directions.Result(
                     emptyList(),
-                    "Apple Maps couldn't plan one leg of this trip.",
-                    response.error ?: "Apple Maps returned no usable route for a waypoint leg.",
+                    appleText("Apple Maps nedokázaly naplánovat jednu část této cesty.", "Apple Maps couldn't plan one leg of this trip."),
+                    response.error ?: appleText(
+                        "Apple Maps nevrátily žádnou použitelnou trasu pro část přes mezizastávku.",
+                        "Apple Maps returned no usable route for a waypoint leg.",
+                    ),
                 )
             }
             candidatesByLeg += routes
@@ -142,8 +152,11 @@ private object AppleNativeRoutes : NativeRouteProvider {
         if (joined.isEmpty()) {
             return Directions.Result(
                 emptyList(),
-                "Apple Maps legs don't join cleanly.",
-                "Apple Maps returned disconnected waypoint legs. Choose Automatic, Valhalla or OSRM, or remove a stop.",
+                appleText("Části trasy Apple Maps na sebe nenavazují.", "Apple Maps legs don't join cleanly."),
+                appleText(
+                    "Apple Maps vrátily nespojené části přes mezizastávky. Zvolte Automaticky, Valhalla nebo OSRM, nebo odeberte zastávku.",
+                    "Apple Maps returned disconnected waypoint legs. Choose Automatic, Valhalla or OSRM, or remove a stop.",
+                ),
             )
         }
         return Directions.Result(joined)
@@ -160,7 +173,10 @@ private object AppleNativeRoutes : NativeRouteProvider {
         arrivalEpochMillis: Long,
     ): AppleDirectionsResponse {
         val bridge = AppleDirections.bridge
-            ?: return AppleDirectionsResponse(emptyList(), "Apple Maps routing isn't available on this device.")
+            ?: return AppleDirectionsResponse(
+                emptyList(),
+                appleText("Směrování Apple Maps není na tomto zařízení dostupné.", "Apple Maps routing isn't available on this device."),
+            )
         return suspendCancellableCoroutine { cont ->
             bridge.route(
                 fromLat = a.lat, fromLng = a.lng,
@@ -190,7 +206,7 @@ private object AppleNativeRoutes : NativeRouteProvider {
         var along = 0.0
         var previousAt = 0.0
         raw.steps.forEach { step ->
-            val instruction = step.instruction.trim().ifEmpty { "Continue" }
+            val instruction = step.instruction.trim().ifEmpty { appleText("Pokračujte", "Continue") }
             // Use the real MKDirections step geometry for the anchor. A malformed/missing step
             // polyline falls back to the previous step's own distance, never another provider's.
             // The window starts after the previous step so a loop or parallel segment cannot pull
@@ -230,7 +246,7 @@ private object AppleNativeRoutes : NativeRouteProvider {
         if (maneuvers.isEmpty() || maneuvers.first().alongMeters > 2.0) {
             maneuvers.add(0, Maneuver(
                 type = ManeuverType.DEPART,
-                instruction = "Start",
+                instruction = appleText("Vyjeďte", "Start"),
                 location = line.first(),
                 alongMeters = 0.0,
                 distanceMeters = 0.0,
@@ -239,7 +255,7 @@ private object AppleNativeRoutes : NativeRouteProvider {
         if (maneuvers.none { it.type == ManeuverType.ARRIVE }) {
             maneuvers += Maneuver(
                 type = ManeuverType.ARRIVE,
-                instruction = "You have arrived",
+                instruction = appleText("Dorazili jste do cíle", "You have arrived"),
                 location = line.last(),
                 alongMeters = total,
                 distanceMeters = 0.0,

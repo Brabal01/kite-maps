@@ -93,6 +93,13 @@ object SimulationIsolationPolicy {
     fun blocksIncidentReporting(simulationActive: Boolean): Boolean = simulationActive
     fun blocksLiveProbes(simulationActive: Boolean): Boolean = simulationActive
 
+    /**
+     * G20 convergence: the isolated Navigator flag for synthetic drives. True means every
+     * Waze/police-aircraft/crossing/live-probe network call and WazeHistory write inside
+     * Navigator is blocked so synthetic coordinates never reach live providers.
+     */
+    fun blocksNavigatorLiveProbes(simulated: Boolean): Boolean = simulated
+
     fun bannerLabel(state: RouteSimulationState, czech: Boolean): String =
         if (czech) "SIMULACE · ${state.speedLabel}" else "SIMULATION · ${state.speedLabel}"
 }

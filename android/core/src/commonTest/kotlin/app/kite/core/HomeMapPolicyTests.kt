@@ -177,12 +177,12 @@ class HomeMapPolicyTests {
         assertTrue(844f - normal.top - normal.bottom >= 844f * 0.25f)
 
         // Keyboard + sheet taller than the viewport: obstructions shrink proportionally so at
-        // least 25% of the height stays visible instead of an inverted/empty rect.
+        // least 15% of the height stays visible (expanded sheets are respected up to 85%).
         val squeezed = VisibleRectFit.padding(390f, 400f, topObstructionDp = 300f, bottomObstructionDp = 500f, sideInsetDp = 40f, manualCameraOwned = false)
         assertNotNull(squeezed)
-        assertTrue(squeezed.top + squeezed.bottom <= 400f * 0.75f + 0.001f,
-            "obstructions clamped to 75%: ${squeezed.top}+${squeezed.bottom}")
-        assertTrue(400f - squeezed.top - squeezed.bottom >= 100f)
+        assertTrue(squeezed.top + squeezed.bottom <= 400f * 0.85f + 0.001f,
+            "obstructions clamped to 85%: ${squeezed.top}+${squeezed.bottom}")
+        assertTrue(400f - squeezed.top - squeezed.bottom >= 60f)
 
         // Negative insets never invert the rect.
         val negative = VisibleRectFit.padding(390f, 844f, -50f, -50f, -10f, manualCameraOwned = false)

@@ -237,12 +237,16 @@ class MeasurePath(initial: List<LatLng> = emptyList()) {
 }
 
 /**
- * B9 — visible-rect bounds fit. Given measured obstructions (top chrome/card, bottom sheet or
+ * B9 - visible-rect bounds fit. Given measured obstructions (top chrome/card, bottom sheet or
  * keyboard, side insets), returns the padding that keeps the fitted bounds inside the actually
- * visible rectangle — or null when the camera is manually owned (pan/follow), so a fit never
- * steals the camera. Obstructions are shrunk proportionally if they would leave <25% visible.
+ * visible rectangle - or null when the camera is manually owned (pan/follow), so a fit never
+ * steals the camera. Obstructions are shrunk proportionally only if they would leave less than
+ * 15% of the height visible, so an expanded sheet is respected up to the 0.85 safe bound while
+ * a positive map strip always remains.
  */
 object VisibleRectFit {
+    const val MAX_OBSTRUCTION_FRACTION = 0.85f
+
     data class Padding(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
     fun padding(
@@ -260,8 +264,9 @@ object VisibleRectFit {
         var bottom = bottomObstructionDp.coerceAtLeast(0f)
         val side = sideInsetDp.coerceAtLeast(0f).coerceAtMost(max(0f, w * 0.375f))
         val usedH = top + bottom
-        if (usedH > h * 0.75f && usedH > 0f) {
-            val scale = (h * 0.75f) / usedH
+        val maxUsed = h * MAX_OBSTRUCTION_FRACTION
+        if (usedH > maxUsed && usedH > 0f) {
+            val scale = maxUsed / usedH
             top *= scale
             bottom *= scale
         }

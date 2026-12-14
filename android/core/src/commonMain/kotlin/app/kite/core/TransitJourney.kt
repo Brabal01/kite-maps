@@ -447,8 +447,11 @@ object TransitPhases {
         boarding: TransitBoarding? = null,
         alightStopId: String? = null,
         destination: Place? = null,
+        alightStopOccurrence: Int? = null,
     ): TransitJourneyPlan? {
-        val phases = if (boarding != null) buildRide(trip, boarding, alightStopId) else buildItinerary(trip, destination)
+        val phases = if (boarding != null) {
+            buildRide(trip, boarding, alightStopId, alightStopOccurrence)
+        } else buildItinerary(trip, destination)
         if (phases.isNullOrEmpty() || phases.none { it.kind == TransitPhaseKind.RIDE }) return null
         val total = if (boarding != null) {
             phases.filter { it.kind == TransitPhaseKind.RIDE }.sumOf { it.durationSeconds }.takeIf { it > 0 }
@@ -581,17 +584,25 @@ object TransitPhases {
         return phases.ifEmpty { null }
     }
 
-    private fun buildRide(trip: TransitTrip, boarding: TransitBoarding, alightStopId: String?): List<TransitPhase>? {
+    private fun buildRide(
+        trip: TransitTrip,
+        boarding: TransitBoarding,
+        alightStopId: String?,
+        alightStopOccurrence: Int?,
+    ): List<TransitPhase>? {
         if (alightStopId == null) return null
-        val ride = trip.rides.firstOrNull { it.tripId == boarding.tripId }
-            ?: trip.rides.firstOrNull { it.routeId == boarding.routeId && it.directionId == boarding.directionId }
-            ?: return null
+        val match = TransitExactTripPolicy.resolveRide(trip, boarding, boarding.tripId)
+        if (!match.matched) return null
+        val ride = match.ride ?: return null
         val stops = ride.stopTimes
         if (stops.size < 2) return null
-        val boardIndex = stops.indexOfFirst {
-            (boarding.stopId != null && it.id == boarding.stopId) || it.name == boarding.stopName
-        }.takeIf { it >= 0 } ?: return null
-        val alightIndex = stops.indexOfFirst { it.id == alightStopId || it.name == alightStopId }
+        val boardIndex = TransitExactTripPolicy.resolveBoardIndex(stops, boarding) ?: return null
+        val visits = TransitLayers.stopVisits(stops)
+        val alightIndex = stops.indices.firstOrNull { index ->
+            index > boardIndex &&
+                (stops[index].id == alightStopId || stops[index].name == alightStopId) &&
+                (alightStopOccurrence == null || visits[index].occurrenceIndex == alightStopOccurrence)
+        } ?: return null
         if (alightIndex <= boardIndex) return null
         val boardStop = stops[boardIndex]
         val alightStop = stops[alightIndex]

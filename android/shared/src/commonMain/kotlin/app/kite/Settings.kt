@@ -320,12 +320,14 @@ object AppSettings {
     }
 
     fun addRecentPlace(p: Place) {
+        if (!PrivateModePolicy.allowsRecentPersistence(privateMode)) return
         if (listOf("pin:", "link:", "parking", "tap:", "demo").any { p.id.startsWith(it) }) return
         val slim = p.copy(distanceMeters = null, photoUrls = p.photoUrls.take(1), about = emptyList(), featuredReview = null)
         recentPlaces = (listOf(slim) + recentPlaces.filter { it.id != p.id && it.name != p.name }).take(15)
     }
 
     fun addRecent(q: String) {
+        if (!PrivateModePolicy.allowsRecentPersistence(privateMode)) return
         recents = (listOf(q) + recents.filterNot { it.equals(q, ignoreCase = true) }).take(12)
     }
 }

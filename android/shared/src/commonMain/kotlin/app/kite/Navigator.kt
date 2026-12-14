@@ -66,7 +66,9 @@ private fun String.lowercasedFirst(): String {
  * One drive, walk or ride: follows the user along the route, speaks the turns, and reroutes
  * when they leave it. The same rules as the iPhone app, line for line.
  */
-class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private val scope: CoroutineScope, private val quiet: Boolean = false, stopDwells0: Map<String, Int> = emptyMap()) {
+class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private val scope: CoroutineScope, private val quiet: Boolean = false, stopDwells0: Map<String, Int> = emptyMap(), val simulated: Boolean = false) {
+    /** G20: simulated drives never call live providers or write WazeHistory. */
+    private val simulationIsolated: Boolean get() = SimulationIsolationPolicy.blocksNavigatorLiveProbes(simulated)
     /**
      * D9: the live destination. It only ever changes in [setDestination] after a confirmed
      * entrance/parking reroute succeeds — never silently, never mid-flight without a token.
@@ -95,6 +97,18 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             AppSettings.voiceAlertsOnly = v == VoiceMode.ALERTS
         }
     val muted: Boolean get() = voiceMode == VoiceMode.OFF
+
+    /** D10/H-settings: honor a mid-drive Voice & Sound settings change immediately. */
+    fun syncVoiceFromSettings() {
+        val next = when {
+            !AppSettings.voice -> VoiceMode.OFF
+            AppSettings.voiceAlertsOnly -> VoiceMode.ALERTS
+            else -> VoiceMode.ALL
+        }
+        if (voiceMode == next) return
+        voiceState.value = next
+        if (next == VoiceMode.OFF || (next == VoiceMode.ALERTS && !speakingAlert)) Voice.stop()
+    }
     /** D10: exact-prompt deduplication across preview/interruption/reroute/resume. */
     private val promptDedup = PromptDeduplicator()
     /** D11: posted-limit state with explicit unknown (never a stale road's number). */
@@ -897,7 +911,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
      * A newer request, an ended drive or any route change invalidates this answer.
      */
     fun addStop(p: Place) {
-        if (stopped) return
+        if (stopped || simulationIsolated) return
         // A stop must be routed from the real current position, not a two-minute-old cache.
         val originFix = lastFix?.takeIf { it.ageMs <= 15_000 }
         val from = originFix?.coord ?: progress?.snapped ?: route.polyline.firstOrNull() ?: return
@@ -1033,7 +1047,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
      * [destinationError]. Explicit user confirmation is the only caller — never automatic.
      */
     fun setDestination(p: Place, walkMode: Boolean = false) {
-        if (stopped || arrived) return
+        if (stopped || arrived || simulationIsolated) return
         val from = lastFix?.takeIf { it.ageMs <= 15_000 }?.coord ?: progress?.snapped ?: return
         val mode = if (walkMode) TravelMode.WALK else route.mode
         val course = if (mode == TravelMode.DRIVE) lastFix?.let { heading(it) } else null
@@ -1108,7 +1122,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
 
     /** The real shape of each roundabout ahead, for the picture in the banner. */
     private fun loadRoundabouts() {
-        if (route.mode == TravelMode.WALK) return
+        if (route.mode == TravelMode.WALK || simulationIsolated) return
         val start = route
         quietMerges = emptySet()
         // "Merge onto…" only where a lane really ends: a slip road that becomes a lane of its own is said nothing.
@@ -1157,7 +1171,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             coveredFrom = -2000.0
             crossings = emptyList()
         }
-        if (stopped || arrived || route.mode != TravelMode.DRIVE) return
+        if (stopped || arrived || route.mode != TravelMode.DRIVE || simulationIsolated) return
         val from = progress?.alongMeters ?: 0.0
         if (!reset && (crossingJob?.isActive == true || since(crossingAt) < 20 ||
                 from - coveredFrom in 0.0..950.0)) return
@@ -1175,6 +1189,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
 
     /** A swipe can jump beyond the initial batch of turns. Resolve that approach on demand. */
     suspend fun loadPreviewLanes(index: Int) {
+        if (simulationIsolated) return
         val generation = routeGeneration
         val start = route
         val step = start.maneuvers.getOrNull(index) ?: return
@@ -1197,7 +1212,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
 
     /** A later batch may not have covered this approach yet; refresh only when it matters. */
     private fun maybeLoadTurnLanes() {
-        if (route.mode != TravelMode.DRIVE) return
+        if (route.mode != TravelMode.DRIVE || simulationIsolated) return
         val next = progress?.nextIndex?.let { route.maneuvers.getOrNull(it) } ?: return
         if (!TurnLaneGuide.needsMapping(next) || turnLaneJob?.isActive == true) return
         if (since(turnLaneAt) < 20) return
@@ -1205,7 +1220,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     }
 
     private fun loadTurnLanes() {
-        if (route.mode != TravelMode.DRIVE) return
+        if (route.mode != TravelMode.DRIVE || simulationIsolated) return
         if (route.maneuvers.none(TurnLaneGuide::needsMapping)) return
         turnLaneJob?.cancel()
         turnLaneAt = now()
@@ -1271,7 +1286,8 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         val line = route.polyline
         val id = route.id
         // A quiet transit ride is not road guidance: no lights, STOP signs, crossings or cameras.
-        if (quiet) return
+        // A simulated drive is likewise isolated from all live road probes.
+        if (quiet || simulationIsolated) return
         if (route.mode != TravelMode.DRIVE) {
             subscribeToSignals(id)
             return
@@ -1357,7 +1373,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     }
 
     private fun publishSignals(id: String) {
-        if (route.id != id || stopped) return
+        if (route.id != id || stopped || simulationIsolated) return
         val batch = RouteSignalPrefetch.peek(id) ?: return
         if (batch === lastSignalBatch) return
         lastSignalBatch = batch
@@ -1365,14 +1381,14 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     }
 
     private fun subscribeToSignals(id: String) {
-        if (route.id != id || stopped) return
+        if (route.id != id || stopped || simulationIsolated) return
         lastSignalBatch = null
         publishSignals(id)
         RouteSignalPrefetch.warm(scope, route) { publishSignals(id) }
     }
 
     private fun rollSignalCoverage(p: RouteTracker.Progress) {
-        if (quiet || demoAlerts) return
+        if (quiet || demoAlerts || simulationIsolated) return
         val id = route.id
         RouteSignalPrefetch.extend(scope, route, p.alongMeters) { publishSignals(id) }
     }
@@ -1417,6 +1433,13 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     /** Live Waze reports along the route; asked again at the existing safe guided window. */
     private fun loadWaze() {
         if (demoAlerts) return
+        if (simulationIsolated) {
+            routeWaze = emptyList()
+            closureAlerts = emptyList()
+            liveAlerts = emptyList()
+            wazeAhead = null
+            return
+        }
         if (route.mode != TravelMode.DRIVE || !AppSettings.wazeOn || wazeLoading) return
         wazeLoading = true
         wazeAt = now()
@@ -1480,6 +1503,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     /** The police risk for the next 3 km, worked out again every 20 seconds. */
     private fun checkRisk(p: RouteTracker.Progress) {
         if (demoAlerts) return
+        if (simulationIsolated) { policeRisk = null; return }
         val s = AppSettings
         if (route.mode != TravelMode.DRIVE || !s.wazeOn || !s.policeRisk || !s.wazePolice) { policeRisk = null; return }
         if (since(riskAt) <= 20) return
@@ -1502,6 +1526,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     /** Police aircraft near the user, asked every 30 seconds while driving. */
     private fun checkAircraft(loc: Fix) {
         if (demoAlerts) return
+        if (simulationIsolated) { aircraftNear = null; return }
         if (route.mode != TravelMode.DRIVE || !AppSettings.policeAircraft) { aircraftNear = null; return }
         val here = loc.coord
         aircraftNear?.let {
@@ -1743,7 +1768,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
      * the last confirmed spans; after five minutes they expire instead of becoming stale colour.
      */
     fun refreshMeasuredFlow(force: Boolean = false) {
-        if (quiet || stopped || arrived || route.mode != TravelMode.DRIVE || !AppSettings.traffic) return
+        if (quiet || stopped || arrived || route.mode != TravelMode.DRIVE || !AppSettings.traffic || simulationIsolated) return
         if (!force && !TrafficRefreshPolicy.due(flowAt, now(), flowLoading)) return
         val routeId = route.id
         val generation = routeGeneration
@@ -1792,7 +1817,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
 
     /** Every few minutes, asks the already-authorised provider for another way from here. */
     private fun checkTraffic(p: RouteTracker.Progress, loc: Fix) {
-        if (quiet) return
+        if (quiet || simulationIsolated) return
         val mode = route.mode
         val cooldown = when (mode) {
             TravelMode.DRIVE -> 240.0
@@ -1934,7 +1959,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
      * present route keeps running, and no candidate is adopted until [selectAlternative].
      */
     fun requestAlternatives() {
-        if (quiet || !PreviewLayout.supportsAlternatives(route.mode) || arrived || stopped) return
+        if (quiet || simulationIsolated || !PreviewLayout.supportsAlternatives(route.mode) || arrived || stopped) return
         // The automatic card, the itinerary editor and the explicit panel must never compete.
         if (itinerary != null) {
             itineraryRequest++
@@ -2196,7 +2221,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
      */
     fun applyItinerary() {
         val draft = itinerary ?: return
-        if (itineraryApplying) return
+        if (itineraryApplying || simulationIsolated) return
         if (!draft.changed) {
             cancelItinerary()
             return
@@ -2381,6 +2406,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
      * resetting progress or duplicating voice prompts.
      */
     fun onConnectivityChanged(online: Boolean) {
+        if (simulationIsolated) return
         val action = offlineTracker.onConnectivity(online)
         offlineGuidance = offlineTracker.state
         toldNoSignal = offlineTracker.state.toldNoSignal
@@ -2411,7 +2437,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     }
 
     private fun reroute(loc: Fix, quiet: Boolean = false) {
-        if (this.quiet || pauseGate.paused) return
+        if (this.quiet || simulationIsolated || pauseGate.paused) return
         // G5: offline — never spin an HTTP reroute. The downloaded route, maneuvers,
         // progress and cached road context keep running; we wait for reconnect (or a
         // clean rejoin) and speak the localized notice exactly once per outage.

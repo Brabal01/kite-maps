@@ -561,8 +561,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         val lineState = model.transitLine
         val split = lineState?.exactSplit?.takeIf { it.geometryAvailable }
         if (lineState?.boarding != null && split != null) {
-            val boardingRide = lineTrip.rides.firstOrNull { it.tripId == lineState.boarding.tripId }
-                ?: lineTrip.rides.firstOrNull()
+            val boardingRide = TransitExactTripPolicy.resolveRide(lineTrip, lineState.boarding, lineState.boarding.tripId).ride
             lineTrip.legs.forEachIndexed { idx, leg ->
                 val approximate = TransitGeometry.isApproximate(leg)
                 if (boardingRide != null && leg === boardingRide) {
@@ -859,25 +858,30 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
 
     // 1b. Every ordered stop of the full service: stable ids, platform and times stay in the model.
     if (lineTrip != null) {
-        val selectedStop = model.transitLine?.selectedStopId
+        val lineState = model.transitLine
+        val selectedStop = lineState?.selectedStopId
+        val selectedOccurrence = lineState?.selectedStopOccurrence
         val glyph = TransitLayers.stopGlyphForLegs(lineTrip.rides)
-        val split = model.transitLine?.exactSplit
-        // F2 review: match against the split's ordered stops by (sequence, id, name) —
-        // tripStops() deduplicates loop revisits, which could shift the boarding marker.
-        val stops = split?.orderedStops?.takeIf { it.isNotEmpty() } ?: TransitLayers.tripStops(lineTrip)
+        val split = lineState?.exactSplit
+        // F2: ordered visits preserve loop occurrences; each visit gets its own key so selecting
+        // the second visit never aliases the first pin.
+        val visits = split?.orderedStops?.takeIf { it.isNotEmpty() }?.let(TransitLayers::stopVisits)
+            ?: TransitLayers.tripStopVisits(lineTrip)
         fun sameCall(a: TransitStop, b: TransitStop): Boolean =
             a.sequence == b.sequence && (a.id == b.id || a.name == b.name)
-        stops.forEachIndexed { stopIndex, stop ->
-            if (split != null && model.transitLine?.fromThisStop == true && stopIndex < split.boardIndex) {
+        visits.forEachIndexed { stopIndex, visit ->
+            val stop = visit.stop
+            if (split != null && lineState?.fromThisStop == true && stopIndex < split.boardIndex) {
                 return@forEachIndexed
             }
             val lat = stop.lat ?: return@forEachIndexed
             val lng = stop.lng ?: return@forEachIndexed
             val boarding = split != null && sameCall(stop, split.boardingStop)
             val terminus = split != null && sameCall(stop, split.terminalStop)
-            val selected = boarding || terminus || (selectedStop != null && stop.id == selectedStop)
+            val selected = boarding || terminus || (selectedStop != null && stop.id == selectedStop &&
+                (selectedOccurrence == null || visit.occurrenceIndex == selectedOccurrence))
             pins += MapPinItem(
-                id = "transit-stop:${TransitLayers.tripStopKey(stop)}",
+                id = "transit-stop:${visit.key}",
                 lat = lat,
                 lng = lng,
                 title = stop.name,
@@ -897,8 +901,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             val cum = Geo.cumulative(path)
             val total = cum.lastOrNull() ?: 0.0
             if (total > 0.0) {
-                val ride = lineTrip.rides.firstOrNull { it.tripId == model.transitLine?.boarding?.tripId }
-                    ?: lineTrip.rides.firstOrNull()
+                val ride = TransitExactTripPolicy.resolveRide(lineTrip, lineState?.boarding, lineState?.boarding?.tripId).ride
                 val color = ride?.let { TransitStyle.mapColor(it, dark) } ?: glyph.color
                 val count = 5
                 for (i in 1..count) {

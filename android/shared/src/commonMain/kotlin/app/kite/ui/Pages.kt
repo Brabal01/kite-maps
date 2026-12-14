@@ -478,7 +478,7 @@ fun SettingsPage(model: AppModel) {
                     SettingsSection.MENU -> SettingsMenu(summary) { screen = it }
                     SettingsSection.APPEARANCE -> AppearanceSettings()
                     SettingsSection.DRIVING -> DrivingSettings()
-                    SettingsSection.VOICE_SOUND -> VoiceSoundSettings()
+                    SettingsSection.VOICE_SOUND -> VoiceSoundSettings(model)
                     SettingsSection.TRANSIT -> PublicTransportSettings()
                     SettingsSection.CAMERAS -> CameraSettings()
                     SettingsSection.WAZE -> WazeSettings()
@@ -1032,7 +1032,7 @@ private fun QuickShortcutSettings() {
 
 /** H1: Voice & Sound owns every speech control, including the Waze voice toggle. */
 @Composable
-private fun VoiceSoundSettings() {
+private fun VoiceSoundSettings(model: AppModel) {
     val s = AppSettings
     val lang = SettingsText.language
     SettingsGroup(
@@ -1049,6 +1049,7 @@ private fun VoiceSoundSettings() {
         ) { on ->
             s.voice = on
             if (!on) s.voiceAlertsOnly = false
+            model.nav?.syncVoiceFromSettings()
         }
         RowDivider()
         ToggleRow(
@@ -1060,7 +1061,12 @@ private fun VoiceSoundSettings() {
                 "Only warnings speak, not turn instructions.",
                 lang,
             ) else SettingsText.pick("Zapněte hlasovou navigaci.", "Turn voice guidance on first.", lang),
-        ) { if (s.voice) s.voiceAlertsOnly = it }
+        ) {
+            if (s.voice) {
+                s.voiceAlertsOnly = it
+                model.nav?.syncVoiceFromSettings()
+            }
+        }
         RowDivider()
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingLabel(SettingsText.pick("Četnost hlasu", "Voice frequency", lang), FeatureRole.VOICE)
@@ -2412,9 +2418,9 @@ fun LayersSheet(
         dragHandle = { Box(Modifier.padding(vertical = 10.dp)) { AuroraSheetGrabber() } }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = KSpace.md).padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("Map layers", fontSize = 23.sp, fontWeight = FontWeight.Bold,
+            Text(SettingsText.pick("Vrstvy mapy", "Map layers", lang), fontSize = 23.sp, fontWeight = FontWeight.Bold,
                 color = primaryText, modifier = Modifier.weight(1f))
-            SheetDoneButton("Close", close)
+            SheetDoneButton(SettingsText.pick("Zavřít", "Close", lang), close)
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = KSpace.md)
             .navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -2422,105 +2428,124 @@ fun LayersSheet(
                 Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { model.selectMapEngine(it) }
             }
             // B5 capability/status summary: what THIS renderer can actually show right now.
+            val off = SettingsText.onOff(false, lang)
+            val on = SettingsText.onOff(true, lang)
+            val zoomIn = SettingsText.pick("Přibližte", "Zoom in", lang)
+            fun layerText(cs: String, en: String): String = SettingsText.pick(cs, en, lang)
+            val appleStandard = layerText("Apple Maps · Standardní", "Apple Maps · Standard")
+            val appleSatellite = layerText("Apple Maps · Satelit", "Apple Maps · Satellite")
+            val mapLibreStandard = layerText("MapLibre · Standardní", "MapLibre · Standard")
+            val mapLibreSatellite = layerText("MapLibre · Satelitní dlaždice", "MapLibre · Satellite tiles")
+            val terrainOn = layerText("terén zapnut", "Terrain on")
+            val terrainAvailable = layerText("terén dostupný", "Terrain available")
+            val labelsOn = layerText("+ popisky", "+ labels")
+            val zoomLabel = layerText("Přiblížení", "Zoom")
             Text(
                 when {
-                    apple && s.satellite -> "Apple Maps · Satellite" + if (s.satelliteLabels) " + labels" else "" +
-                        (if (s.appleTerrain) " · Terrain on" else " · Terrain available")
-                    apple -> "Apple Maps · Standard" + if (s.appleTerrain) " · Terrain available" else ""
-                    s.satellite -> "MapLibre · Satellite tiles" + if (s.terrain) " · Terrain on" else ""
-                    else -> "MapLibre · Standard" + if (s.terrain) " · Terrain on" else ""
-                } + " · Zoom ${zoom?.let { fmt("%.0f", it) } ?: "—"}",
+                    apple && s.satellite -> appleSatellite + if (s.satelliteLabels) " $labelsOn" else "" +
+                        (if (s.appleTerrain) " · $terrainOn" else " · $terrainAvailable")
+                    apple -> appleStandard + if (s.appleTerrain) " · $terrainAvailable" else ""
+                    s.satellite -> mapLibreSatellite + if (s.terrain) " · $terrainOn" else ""
+                    else -> mapLibreStandard + if (s.terrain) " · $terrainOn" else ""
+                } + " · $zoomLabel ${zoom?.let { fmt("%.0f", it) } ?: "—"}",
                 fontSize = KType.caption2, color = secondaryText,
             )
-            LayerHeading("Map style")
+            LayerHeading(layerText("Styl mapy", "Map style"))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                LayerPreview("Standard", !s.satellite, imagery = false, roads = true) { s.satellite = false }
-                LayerPreview("Satellite", s.satellite && (!apple || !s.satelliteLabels), imagery = true, roads = false) {
+                LayerPreview(layerText("Standardní", "Standard"), !s.satellite, imagery = false, roads = true) { s.satellite = false }
+                LayerPreview(layerText("Satelit", "Satellite"), s.satellite && (!apple || !s.satelliteLabels), imagery = true, roads = false) {
                     if (apple) s.satelliteLabels = false
                     s.satellite = true
                 }
-                if (apple) LayerPreview("Hybrid", s.satellite && s.satelliteLabels, imagery = true, roads = true) {
+                if (apple) LayerPreview(layerText("Hybridní", "Hybrid"), s.satellite && s.satelliteLabels, imagery = true, roads = true) {
                     s.satelliteLabels = true
                     s.satellite = true
                 }
             }
-            LayerHeading("Display")
+            LayerHeading(layerText("Zobrazení", "Display"))
             val driving = model.nav != null
             val tilted = (if (driving) s.driveLook else model.browseLook) == MapLook.TILTED
-            DataLayerRow("3D view", "", LayerFeatureRoles.threeD, tilted) {
+            DataLayerRow(layerText("3D zobrazení", "3D view"), "", LayerFeatureRoles.threeD, tilted) {
                 val look = if (it) MapLook.TILTED else MapLook.FLAT
                 if (driving) { s.driveLook = look; model.glide.look = look } else model.setBrowseLook(look)
             }
-            if (apple || !s.satellite) DataLayerRow("Terrain", if (apple && driving) "Flat during navigation" else "",
+            if (apple || !s.satellite) DataLayerRow(
+                layerText("Terén", "Terrain"),
+                if (apple && driving) layerText("Během navigace ploché", "Flat during navigation") else "",
                 LayerFeatureRoles.terrain, if (apple) s.appleTerrain else s.terrain) {
                 if (apple) s.appleTerrain = it else s.terrain = it
             }
             if (apple && !pureImagery && !(s.mapPlaces == MapPlaces.GOOGLE && googlePlacesMapLayerAvailable)) {
-                DataLayerRow("Points of interest", "", FeatureRole.TRANSIT_STOPS, s.applePointsOfInterest) { s.applePointsOfInterest = it }
+                DataLayerRow(layerText("Zajímavá místa", "Points of interest"), "", FeatureRole.TRANSIT_STOPS, s.applePointsOfInterest) { s.applePointsOfInterest = it }
             }
             if (apple && !s.satellite) {
-                DataLayerRow("Muted map", "", FeatureRole.THEME, s.mutedBasemap) { s.mutedBasemap = it }
+                DataLayerRow(layerText("Tlumená mapa", "Muted map"), "", FeatureRole.THEME, s.mutedBasemap) { s.mutedBasemap = it }
             }
-            LayerHeading("Live data")
-            DataLayerRow("Traffic", when {
-                !s.traffic -> "Off"
-                pureImagery -> "Route traffic only"
-                s.noGoogle -> "Open data only"
-                else -> "On"
+            LayerHeading(layerText("Živá data", "Live data"))
+            DataLayerRow(layerText("Provoz", "Traffic"), when {
+                !s.traffic -> off
+                pureImagery -> layerText("Jen provoz na trase", "Route traffic only")
+                s.noGoogle -> layerText("Jen otevřená data", "Open data only")
+                else -> on
             }, LayerFeatureRoles.traffic, s.traffic) { s.traffic = it }
             if (s.traffic) {
                 Text(
-                    "Amber means slow traffic, red means heavy traffic and dark red means a standstill. " +
-                        if (apple && !pureImagery) {
-                            "Apple Maps also shows traffic on surrounding roads. "
-                        } else "",
+                    layerText(
+                        "Jantarová znamená zpomalený provoz, červená hustý a tmavě červená kolonu. ",
+                        "Amber means slow traffic, red means heavy traffic and dark red means a standstill. ",
+                    ) + if (apple && !pureImagery) {
+                        layerText("Apple Maps také ukazuje provoz na okolních silnicích. ", "Apple Maps also shows traffic on surrounding roads. ")
+                    } else "",
                     fontSize = KType.caption2, color = secondaryText,
                 )
                 Text(
-                    "A plain blue route means no measured traffic data, not confirmed free flow.",
+                    layerText(
+                        "Modrá trasa bez barev znamená, že nejsou měřená data o provozu – ne potvrzený volný průjezd.",
+                        "A plain blue route means no measured traffic data, not confirmed free flow.",
+                    ),
                     fontSize = KType.caption2, color = secondaryText,
                 )
                 Text(
-                    (if (s.noGoogle) "" else "Traffic along your route · Google Maps. ") +
-                        "Brno · Waze + City of Brno · CC BY.",
+                    (if (s.noGoogle) "" else layerText("Provoz na trase podle Google Maps. ", "Traffic along your route – Google Maps. ")) +
+                        layerText("Brno – Waze + město Brno – CC BY.", "Brno – Waze + City of Brno – CC BY."),
                     fontSize = KType.caption2, color = secondaryText,
                 )
             }
-            DataLayerRow("Speed cameras", when {
-                !s.speedCameras -> "Off"
-                zoom != null && zoom < 12 -> "Zoom in"
-                else -> "On"
+            DataLayerRow(layerText("Rychlostní radary", "Speed cameras"), when {
+                !s.speedCameras -> off
+                zoom != null && zoom < 12 -> zoomIn
+                else -> on
             }, LayerFeatureRoles.speedCameras, s.speedCameras) { s.speedCameras = it }
-            DataLayerRow("Plate cameras", when {
-                !s.plateCameras -> "Off"
-                zoom != null && zoom < 12 -> "Zoom in"
-                else -> "On"
+            DataLayerRow(layerText("Kamery na značky", "Plate cameras"), when {
+                !s.plateCameras -> off
+                zoom != null && zoom < 12 -> zoomIn
+                else -> on
             }, LayerFeatureRoles.plateCameras, s.plateCameras) { s.plateCameras = it }
-            DataLayerRow("Surveillance", when {
-                !s.surveillanceCameras -> "Off"
-                zoom != null && zoom < 12 -> "Zoom in"
-                else -> "On"
+            DataLayerRow(layerText("Kamerový dohled", "Surveillance"), when {
+                !s.surveillanceCameras -> off
+                zoom != null && zoom < 12 -> zoomIn
+                else -> on
             }, LayerFeatureRoles.surveillance, s.surveillanceCameras) { s.surveillanceCameras = it }
-            DataLayerRow("Live cameras", when {
-                !s.liveCams -> "Off"
-                zoom != null && zoom < 13 -> "Zoom in"
-                else -> "On"
+            DataLayerRow(layerText("Živé kamery", "Live cameras"), when {
+                !s.liveCams -> off
+                zoom != null && zoom < 13 -> zoomIn
+                else -> on
             }, LayerFeatureRoles.liveCameras, s.liveCams && (s.liveRoadCams || s.showsWebcams)) {
                 if (it) { s.liveCams = true; s.liveRoadCams = true; s.liveWebcams = true }
                 else s.liveCams = false
             }
-            DataLayerRow("Road alerts", if (s.wazeOn && s.wazeOnMap) "On" else "Off",
+            DataLayerRow(layerText("Silniční hlášení", "Road alerts"), if (s.wazeOn && s.wazeOnMap) on else off,
                 LayerFeatureRoles.roadAlerts, s.wazeOn && s.wazeOnMap) {
                 if (it) { s.waze = true; s.wazeOnMap = true } else s.wazeOnMap = false
             }
             if (WazeAlert.Kind.POLICE in Waze.shares) {
-                DataLayerRow("Police heat map", if (s.wazeOn && s.wazeHeatmap) "On" else "Off",
+                DataLayerRow(layerText("Mapa rizika policie", "Police heat map"), if (s.wazeOn && s.wazeHeatmap) on else off,
                     LayerFeatureRoles.policeHeatmap, s.wazeOn && s.wazeHeatmap) {
                     if (it) { s.waze = true; s.wazeHeatmap = true } else s.wazeHeatmap = false
                 }
             }
 
-            LayerHeading("Transit")
+            LayerHeading(layerText("Veřejná doprava", "Transit"))
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Vela.chip(dark))
                     .tap {
@@ -2528,7 +2553,11 @@ fun LayersSheet(
                         if (transitExpanded && (s.transitLines || s.transitVehicles)) model.transitFilterOpen = true
                     }
                     .semantics {
-                        contentDescription = if (transitExpanded) "Collapse MHD / Transit layers" else "Expand MHD / Transit layers"
+                        contentDescription = if (transitExpanded) {
+                            SettingsText.pick("Sbalit vrstvy MHD", "Collapse MHD / Transit layers", lang)
+                        } else {
+                            SettingsText.pick("Rozbalit vrstvy MHD", "Expand MHD / Transit layers", lang)
+                        }
                     }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2548,7 +2577,8 @@ fun LayersSheet(
                 }
                 Icon(
                     if (transitExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    if (transitExpanded) "Collapse transit layers" else "Expand transit layers",
+                    if (transitExpanded) SettingsText.pick("Sbalit vrstvy MHD", "Collapse transit layers", lang)
+                    else SettingsText.pick("Rozbalit vrstvy MHD", "Expand transit layers", lang),
                     tint = secondaryText, modifier = Modifier.size(24.dp),
                 )
             }
@@ -2566,6 +2596,7 @@ fun LayersSheet(
                             onIsolate = { mode -> model.isolateTransitMode(mode) },
                             isolatedMode = model.transitIsolatedMode,
                             onRestoreSelection = { model.restoreTransitModes() },
+                            colorMode = s.transitLineColorMode,
                         )
                         TransitLineColorModeSwitch(model)
                     }
@@ -2597,8 +2628,10 @@ fun LayersSheet(
                 if (s.transitLines && !s.transitStops && selectedModes.isNotEmpty() && zoom != null &&
                     zoom < TransitLayers.LINE_OWNED_STOP_MIN_ZOOM
                 ) {
-                    Text("Zoom to ${TransitLayers.LINE_OWNED_STOP_MIN_ZOOM.toInt()} for stops belonging to the selected lines.",
-                        fontSize = KType.caption2, color = secondaryText)
+                    Text(layerText(
+                        "Přibližte na ${TransitLayers.LINE_OWNED_STOP_MIN_ZOOM.toInt()} pro zastávky vybraných linek.",
+                        "Zoom to ${TransitLayers.LINE_OWNED_STOP_MIN_ZOOM.toInt()} for stops belonging to the selected lines.",
+                    ), fontSize = KType.caption2, color = secondaryText)
                 }
                 if (appleMapsAvailable && s.transitStops) {
                     Text(
@@ -2612,12 +2645,12 @@ fun LayersSheet(
             }
 
             if (zoom != null && zoom < 10 && (s.transitLines || s.transitVehicles)) {
-                Text("Zoom in to see transit lines and live vehicles", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+                Text(layerText("Přibližte pro zobrazení linek MHD a živých vozidel", "Zoom in to see transit lines and live vehicles"), fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
             } else if (zoom != null && zoom < TransitLayers.STOP_MIN_ZOOM && s.transitStops) {
-                Text("Zoom in to see transit stops", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+                Text(layerText("Přibližte pro zobrazení zastávek MHD", "Zoom in to see transit stops"), fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
             }
             // B5 Reset: restore the default layer switches (engine/theme/places untouched).
-            PillButton("Reset layers", Icons.Filled.Refresh) {
+            PillButton(layerText("Obnovit vrstvy", "Reset layers"), Icons.Filled.Refresh) {
                 LayerReset.defaults.forEach { (key, value) ->
                     when (key) {
                         "satellite" -> s.satellite = value
@@ -2705,7 +2738,8 @@ private fun DataLayerRow(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
-            if (status.isNotBlank() && status != "On" && status != "Off") {
+            val lang = SettingsText.language
+            if (status.isNotBlank() && status != SettingsText.onOff(true, lang) && status != SettingsText.onOff(false, lang)) {
                 Text(status, fontSize = 13.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }

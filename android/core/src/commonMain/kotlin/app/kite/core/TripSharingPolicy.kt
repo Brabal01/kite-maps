@@ -7,9 +7,17 @@ package app.kite.core
  * snapshots work immediately through the system share sheet on explicit user tap.
  */
 object OneTimeEtaShare {
+    /** H5: private mode blocks every new one-time ETA share with an explicit localized notice. */
+    fun blockedInPrivateMode(czech: Boolean): String =
+        if (czech) {
+            "Soukromý režim je zapnutý. Nové sdílení je blokováno."
+        } else {
+            "Private mode is on. New shares are blocked."
+        }
+
     /**
      * One-time ETA snapshot message (destination, remaining distance, ETA clock,
-     * optional recipient note). Labeled as a snapshot — it does not update live.
+     * optional recipient note). Labeled as a snapshot - it does not update live.
      */
     fun format(
         destination: String,

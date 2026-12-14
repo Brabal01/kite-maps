@@ -166,7 +166,7 @@ object Obehy {
                 routeType = routeType((line["mode"] as? String).orEmpty()),
                 tripId = tripId,
                 routeId = line["route_id"] as? String,
-                directionId = null,
+                directionId = (d["direction_id"] as? String) ?: (d["directionId"]?.toString()),
                 stopId = (d["location_id"] as? String) ?: stopId,
                 scheduled = scheduled,
                 realtime = estimated != null || status in setOf("predicted", "actual", "inferred"),
@@ -174,6 +174,7 @@ object Obehy {
                 platform = d["platform"] as? String,
                 provider = TransitProvider.OBEHY,
                 serviceDate = d["service_date"] as? String,
+                stopSequence = d["sequence"].int(),
             )
         }
         return Transitous.Board(stopName, rows.sortedBy { it.time }, stopId, TransitProvider.OBEHY)
@@ -238,6 +239,11 @@ object Obehy {
         val mode = (line["mode"] as? String).orEmpty()
         val cancelled = stops.any { it.cancelled } || (root["realtime"].asMap()?.get("lifecycle") as? String) == "cancelled"
         val realtime = root["realtime"].asMap()
+        // Oběhy usually has no directionId; preserve one if ever present and always derive a
+        // verified terminus headsign (provider field, else the observed last call) so exact-trip
+        // resolution can refuse an opposite run instead of guessing via firstOrNull().
+        val headsign = listOfNotNull(root["headsign"] as? String, root["trip_headsign"] as? String)
+            .map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: last.name
         val leg = TransitLeg(
             isWalk = false,
             mode = mode,
@@ -245,7 +251,8 @@ object Obehy {
             line = (line["short_name"] as? String) ?: (line["long_name"] as? String).orEmpty(),
             color = Transitous.hex(line["color"]),
             textColor = Transitous.hex(line["text_color"]),
-            headsign = root["headsign"] as? String,
+            directionId = (root["direction_id"] as? String) ?: (root["directionId"]?.toString()),
+            headsign = headsign,
             fromName = first.name,
             toName = last.name,
             depart = depart,

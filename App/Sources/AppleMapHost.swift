@@ -224,6 +224,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     /** Fast path for unchanged dense MHD snapshots: skip re-scanning the whole .aboveLabels level. */
     private var lastVerifiedOverlayOrderKey: String?
     private var overlayOrderDirty = true
+    /**
+     * Set when a basemap/theme/satellite/navigation configuration change could make MapKit drop
+     * static overlays. Checked by updatePolylines' fast path and cleared ONLY by the scheduled
+     * reassert pass (never by updatePolylines' own overlayOrderDirty reset).
+     */
+    private var forceReassertOverlays = false
     /** A destroyed host must ignore every queued snapshot/camera mutation. */
     private var isDestroyed = false
     /** Native glyphs are pure functions of kind/colour/label/appearance, never per-frame images. */
@@ -451,6 +457,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             lastApplePoi == applePoi && lastHideAppleTransit == hideAppleTransit &&
             lastSatelliteLabels == satelliteLabels && lastRealisticTerrain == realisticTerrain &&
             lastMutedBasemap == mutedBasemap && lastNavigating == navigating { return }
+        let styleChanged = lastDark != dark || lastSatellite != satellite ||
+            lastSatelliteLabels != satelliteLabels || lastRealisticTerrain != realisticTerrain ||
+            lastMutedBasemap != mutedBasemap || lastNavigating != navigating
         lastSatelliteLabels = satelliteLabels
         lastRealisticTerrain = realisticTerrain
         lastMutedBasemap = mutedBasemap
@@ -465,6 +474,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         // annotations too). Mark one controlled rebuild for the next updatePolylines; never poke
         // numeric indexes into MapKit's per-level ordered sets, and never touch foreign overlays.
         needsOverlayRebuild = true
+        if styleChanged { forceReassertOverlays = true }
 
         mapView.overrideUserInterfaceStyle = dark ? .dark : .light
         if #available(iOS 16.0, *) {
@@ -503,8 +513,12 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         overlayReassert?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isDestroyed, let snapshot = self.lastSnapshot else { return }
+            // Only this scheduled pass checks/consumes the style-switch force flag; a normal
+            // snapshot/updatePolylines cannot clear it before static overlays are re-attached.
+            let forceReassert = self.forceReassertOverlays
+            self.forceReassertOverlays = false
             self.updateUserLocation(snapshot)
-            self.updatePolylines(snapshot.polylines)
+            self.updatePolylines(snapshot.polylines, forceReassert: forceReassert)
             self.updateMapAnnotations(snapshot)
             if let puck = self.navPuckAnnotation,
                !self.mapView.annotations.contains(where: { ($0 as AnyObject) === puck }) {
@@ -604,7 +618,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
-    private func updatePolylines(_ items: [MapPolylineItem]) {
+    private func updatePolylines(_ items: [MapPolylineItem], forceReassert: Bool = false) {
         guard !isDestroyed else { return }
         // A real theme/basemap/navigation configuration change: replace only our owned objects
         // once, in the correct level. Ordinary GPS ticks never take this path.
@@ -614,7 +628,9 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         let signature = polylineSignature(items)
         // Dense MHD snapshots repeat exactly; this is the zero-scan/zero-MapKit fast path.
-        if !overlayOrderDirty && lastAppliedPolylineSignature == signature { return }
+        // A scheduled style-switch reassert passes forceReassert=true so it bypasses this even
+        // when an earlier updatePolylines reset overlayOrderDirty, re-attaching dropped routes.
+        if !forceReassert && !overlayOrderDirty && lastAppliedPolylineSignature == signature { return }
         let trusted = Set(items.compactMap { item -> String? in
             guard let existing = renderedPolylines[item.id],
                   existing.pointCount == item.coords.count,

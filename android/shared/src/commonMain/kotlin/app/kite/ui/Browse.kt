@@ -235,7 +235,10 @@ fun BrowseOverlay(model: AppModel) {
                                     Text(place.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     if (place.isTransitStopSheet) {
-                                        CircleIconButton(Icons.Filled.Close) { model.closePlace() }
+                                        CircleIconButton(
+                                            Icons.Filled.Close,
+                                            Modifier.semantics { contentDescription = SettingsText.pick("Zavřít", "Close", SettingsText.language) },
+                                        ) { model.closePlace() }
                                     } else {
                                         PillButton("Directions", Icons.Filled.Navigation, filled = true) { model.openDirections(place) }
                                     }
@@ -310,7 +313,9 @@ fun BrowseOverlay(model: AppModel) {
             if (n != null && !focused) NoticeBanner(n) { model.notice = null }
             if (n != null) LaunchedEffect(n, Connectivity.online) {
                 if (n.startsWith("No internet") && Connectivity.online) { model.notice = null; return@LaunchedEffect }
-                kotlinx.coroutines.delay(if (n.startsWith("Saved") || n.startsWith("Parking spot saved")) 5_000 else 10_000)
+                kotlinx.coroutines.delay(if (n.startsWith("Saved") || n.startsWith("Parking spot saved") ||
+                        n.startsWith("Uloženo") || n.startsWith("Parkování")
+                    ) 5_000 else 10_000)
                 if (model.notice == n && !n.startsWith("No internet")) model.notice = null
             }
             if (!focused) StatusCards(model, offlineShown = n != null && n.startsWith("No internet")) { model.centerOnUser() }
@@ -728,6 +733,7 @@ fun TransitModeChipRow(
     onIsolate: ((TransitFilterMode) -> Unit)? = null,
     isolatedMode: TransitFilterMode? = null,
     onRestoreSelection: (() -> Unit)? = null,
+    colorMode: TransitLineColorMode = TransitLineColorMode.BY_TRANSPORT_TYPE,
     onChange: (Set<TransitFilterMode>) -> Unit,
 ) {
     val dark = LocalDark.current
@@ -757,16 +763,24 @@ fun TransitModeChipRow(
                     tint = primaryText, modifier = Modifier.size(18.dp))
             }
         }
+        val byModePalette = colorMode == TransitLineColorMode.BY_TRANSPORT_TYPE
         TransitFilterMode.entries.forEach { mode ->
             val active = mode in selected
             val label = mode.localizedLabel()
-            // F3 legend swatch: the exact overview palette colour for this mode/theme.
-            val modeTint = Color(0xFF000000L or TransitStyle.overviewPaletteColor(mode, dark))
+            // F3 legend swatch: the exact overview palette colour for this mode/theme in
+            // By-transport mode; Operator-colors mode uses a neutral selection surface and a
+            // palette glyph so the legend never claims lines are coloured by transport type.
+            val modeTintHex = TransitStyle.overviewPaletteColor(mode, dark)
+            val modeTint = Color(0xFF000000L or modeTintHex)
+            val activeBgHex = if (byModePalette) modeTintHex
+                else (if (dark) ThemeTokens.DARK_ACCENT else ThemeTokens.LIGHT_ACCENT) and 0xFFFFFFL
+            val activeBg = Color(0xFF000000L or activeBgHex)
+            val activeFg = Color(0xFF000000L or TransitStyle.legendChipForeground(activeBgHex))
             val toggle: () -> Unit = { onChange(if (active) selected - mode else selected + mode) }
             Row(
                 Modifier.heightIn(min = 44.dp).clip(CircleShape)
-                    .background(if (active) modeTint else Vela.chip(dark))
-                    .border(if (active) 2.dp else 1.dp, if (active) modeTint else Aurora.border(dark), CircleShape)
+                    .background(if (active) activeBg else Vela.chip(dark))
+                    .border(if (active) 2.dp else 1.dp, if (active) activeBg else Aurora.border(dark), CircleShape)
                     .then(
                         if (onIsolate != null) {
                             Modifier.combinedClickable(onClick = toggle, onLongClick = { onIsolate(mode) })
@@ -779,14 +793,18 @@ fun TransitModeChipRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Box(
-                    Modifier.width(14.dp).height(5.dp).clip(RoundedCornerShape(3.dp))
-                        .background(if (active) Color.White else modeTint),
-                )
-                Icon(transitFilterIcon(mode), null, tint = if (active) Color.White else secondaryText, modifier = Modifier.size(18.dp))
-                if (active) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                if (byModePalette) {
+                    Box(
+                        Modifier.width(14.dp).height(5.dp).clip(RoundedCornerShape(3.dp))
+                            .background(if (active) activeFg else modeTint),
+                    )
+                } else {
+                    Icon(Icons.Filled.Palette, null, tint = if (active) activeFg else secondaryText, modifier = Modifier.size(16.dp))
+                }
+                Icon(transitFilterIcon(mode), null, tint = if (active) activeFg else secondaryText, modifier = Modifier.size(18.dp))
+                if (active) Icon(Icons.Filled.Check, null, tint = activeFg, modifier = Modifier.size(14.dp))
                 Text(label, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    color = if (active) Color.White else primaryText, maxLines = 1)
+                    color = if (active) activeFg else primaryText, maxLines = 1)
             }
         }
     }
@@ -917,6 +935,7 @@ private fun TransitModeFilterBar(model: AppModel) {
         key(target) {
             TransitModeChipRow(
                 selected,
+                colorMode = if (vehicles) TransitLineColorMode.BY_TRANSPORT_TYPE else s.transitLineColorMode,
                 onChange = {
                     if (vehicles) s.transitVehicleModes = it else model.setTransitFilterModes(it)
                 },
@@ -1213,6 +1232,7 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
     Column(
         Modifier
             .padding(horizontal = 14.dp)
+            .imePadding()
             .heightIn(max = 520.dp)
             .auroraPanel(KRadius.panel).verticalScroll(rememberScrollState())
             .padding(10.dp),

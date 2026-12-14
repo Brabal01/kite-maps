@@ -2188,29 +2188,38 @@ fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean =
 fun TransitLineSheet(model: AppModel, state: TransitLineState) {
     val dark = LocalDark.current
     val trip = state.shownTrip
-    val ride = trip?.rides?.firstOrNull()
-    val boardingRide = trip?.rides?.firstOrNull { it.tripId == state.boarding?.tripId } ?: ride
-    val allStops = trip?.rides?.flatMap { it.stopTimes }.orEmpty()
-    // F2: the verified boarding occurrence (sequence/time/platform aware) — a loop's
+    // Board-opened detail uses the verified exact ride only; planner trip opens keep the
+    // ordinary first ride. No blind firstOrNull fallback can show the opposite direction.
+    val ride = if (state.boarding != null) state.exactRide else trip?.rides?.firstOrNull()
+    val boardingRide = if (state.boarding != null) state.exactRide
+        else trip?.rides?.firstOrNull { it.tripId == state.boarding?.tripId } ?: ride
+    // F2: the verified boarding occurrence (sequence/time/platform aware) - a loop's
     // second visit to the same stop resolves to the exact call the rider tapped.
     val exactSplit = state.exactSplit
-    val boardIndex = exactSplit?.boardIndex ?: if (state.boarding == null) -1 else allStops.indexOfFirst {
-        (state.boarding.stopId != null && it.id == state.boarding.stopId) || it.name == state.boarding.stopName
-    }
+    val allStops = exactSplit?.orderedStops?.takeIf { it.isNotEmpty() }
+        ?: trip?.rides?.flatMap { it.stopTimes }.orEmpty()
+    val allVisits = TransitLayers.stopVisits(allStops)
+    val boardIndex = exactSplit?.boardIndex ?: if (state.boarding == null) -1
+        else TransitExactTripPolicy.resolveBoardIndex(allStops, state.boarding) ?: -1
     // A full service is shown from its first to its last call, even when opened from a board.
     // Only a provider that really returned the selected section is trimmed to that section;
     // "From this stop" (F2) trims at (and includes) the boarding occurrence instead.
-    val stops = when {
+    val visits = when {
         state.boarding != null && state.mine == null && state.fromThisStop && boardIndex >= 0 ->
-            allStops.drop(boardIndex)
+            allVisits.drop(boardIndex)
         state.boarding != null && state.mine == null && !state.fullService && boardIndex >= 0 ->
-            allStops.drop(boardIndex + 1)
-        else -> allStops
+            allVisits.drop(boardIndex + 1)
+        else -> allVisits
     }
+    fun isSelectedVisit(visit: TransitLayers.TransitStopVisit): Boolean =
+        visit.stop.id != null && visit.stop.id == state.selectedStopId &&
+            (state.selectedStopOccurrence == null || visit.occurrenceIndex == state.selectedStopOccurrence)
     val lineExact = state.boarding != null && state.mine == null
     val lineMineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }
         ?: state.mine?.rides?.firstOrNull()
-    val lineChosen = state.selectedStopId ?: lineMineRide?.toStopId ?: boardingRide?.toStopId
+    val selectedVisit = visits.firstOrNull { isSelectedVisit(it) }
+    val lineChosen = selectedVisit?.stop?.id ?: state.selectedStopId ?: lineMineRide?.toStopId ?: boardingRide?.toStopId
+    val lineChosenOccurrence = if (selectedVisit != null) selectedVisit.occurrenceIndex else state.selectedStopOccurrence
     val lineCanStart = trip != null && !state.loading && (!lineExact || state.selectedStopId != null)
     val lineIdentity = ride?.let { TransitLineIdentity.of(it) }
     val lineFavorite = lineIdentity != null && lineIdentity.key in AppSettings.favoriteTransitLines
@@ -2366,7 +2375,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     if (lineCanStart) {
                         Box(Modifier.size(44.dp).clip(CircleShape).tap {
                             if (boardingRide?.cancelled == true) model.notice = "Choose another service from the trip list."
-                            else model.startTransitNavigation(trip, state.boarding, lineChosen)
+                            else model.startTransitNavigation(trip, state.boarding, lineChosen, lineChosenOccurrence)
                         }.semantics { contentDescription = "Start navigation" }, contentAlignment = Alignment.Center) {
                             Icon(Icons.Filled.Navigation, null, tint = Aurora.accent(dark), modifier = Modifier.size(22.dp))
                         }
@@ -2384,7 +2393,9 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     val exactDeparture = state.boarding != null && state.mine == null
                     val mineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }
                         ?: state.mine?.rides?.firstOrNull()
-                    val chosenStop = state.selectedStopId ?: mineRide?.toStopId ?: boardingRide?.toStopId
+                    val chosenVisit = visits.firstOrNull { isSelectedVisit(it) }
+                    val chosenStop = chosenVisit?.stop?.id ?: state.selectedStopId ?: mineRide?.toStopId ?: boardingRide?.toStopId
+                    val chosenOccurrence = if (chosenVisit != null) chosenVisit.occurrenceIndex else state.selectedStopOccurrence
                     val canStart = trip != null && !state.loading && (!exactDeparture || state.selectedStopId != null)
                     Row(Modifier.fillMaxWidth().layout { measurable, constraints ->
                         // Second row in the column: panel remaining-height would clamp it, so
@@ -2400,7 +2411,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                         if (canStart) {
                             PillButton("Start", Icons.Filled.Navigation, filled = true) {
                                 if (boardingRide?.cancelled == true) model.notice = "Choose another service from the trip list."
-                                else model.startTransitNavigation(trip, state.boarding, chosenStop)
+                                else model.startTransitNavigation(trip, state.boarding, chosenStop, chosenOccurrence)
                             }
                         }
                     }
@@ -2412,7 +2423,9 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     val exactDeparture = state.boarding != null && state.mine == null
                     val mineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }
                         ?: state.mine?.rides?.firstOrNull()
-                    val chosenStop = state.selectedStopId ?: mineRide?.toStopId ?: boardingRide?.toStopId
+                    val chosenVisit = visits.firstOrNull { isSelectedVisit(it) }
+                    val chosenStop = chosenVisit?.stop?.id ?: state.selectedStopId ?: mineRide?.toStopId ?: boardingRide?.toStopId
+                    val chosenOccurrence = if (chosenVisit != null) chosenVisit.occurrenceIndex else state.selectedStopOccurrence
                     if (trip != null && !state.loading) {
                         if (exactDeparture && state.selectedStopId == null) {
                             Text("Choose where you get off in the list below, then start.", fontSize = KType.caption, color = secondaryText)
@@ -2425,7 +2438,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                                 height = 48.dp,
                             ) {
                                 if (boardingRide?.cancelled == true) model.notice = "Choose another service from the trip list."
-                                else model.startTransitNavigation(trip, state.boarding, chosenStop)
+                                else model.startTransitNavigation(trip, state.boarding, chosenStop, chosenOccurrence)
                             }
                         }
                     }
@@ -2503,7 +2516,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                         "stops" -> Text("Approximate stop-to-stop geometry · the provider has no shape for this trip.", fontSize = KType.caption2, color = secondaryText)
                         "straight", "none" -> Text("No map connector · the provider sent no usable shape, so no line is invented.", fontSize = KType.caption2, color = secondaryText)
                     }
-                    if (stops.isNotEmpty()) {
+                    if (visits.isNotEmpty()) {
                         val transferCandidates = (model.kiteMap?.transitStops.orEmpty() +
                             model.kiteMap?.transitLineStops.orEmpty()).distinctBy { it.pinId }
                         val transferTags = TransitLinePolicy.transferTags(allStops, transferCandidates)
@@ -2512,15 +2525,16 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                             state = listState,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            items(stops, key = { "${it.id ?: it.name}:${it.sequence}" }) { stop ->
-                                val selected = stop.id != null && stop.id == state.selectedStopId
-                                val stopIndex = allStops.indexOf(stop)
+                            items(visits, key = { it.key }) { visit ->
+                                val stop = visit.stop
+                                val selected = isSelectedVisit(visit)
+                                val stopIndex = allVisits.indexOfFirst { it.key == visit.key }
                                 val beforeBoard = state.boarding != null && state.mine == null && boardIndex >= 0 && stopIndex < boardIndex
                                 val boardHere = state.boarding != null && state.mine == null && stopIndex == boardIndex
                                 Row(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                         .background(if (selected) Aurora.accent(dark).copy(alpha = 0.13f) else Color.Transparent)
-                                        .tap { if (!beforeBoard) model.selectTransitStop(stop) }
+                                        .tap { if (!beforeBoard) model.selectTransitStop(stop, visit.occurrenceIndex) }
                                         .padding(horizontal = 10.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2552,7 +2566,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                     } else if (!state.loading) {
                         Text("No ordered stop list is available from the provider.", fontSize = KType.caption, color = secondaryText)
                     }
-                    stops.firstOrNull { it.id != null && it.id == state.selectedStopId }?.let { stop ->
+                    visits.firstOrNull { isSelectedVisit(it) }?.stop?.let { stop ->
                         val providerId = stop.id?.takeUnless { it.startsWith("fallback:") }
                         if (providerId != null) {
                             TextButton(onClick = { model.openStopDepartures(stop) }, modifier = Modifier.align(Alignment.Start)) {
@@ -2755,7 +2769,10 @@ fun ArrivalRows(model: AppModel, state: DirectionsState) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Parking near ${place.name}", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    CircleIconButton(Icons.Filled.Close) { showParks = false }
+                    CircleIconButton(
+                        Icons.Filled.Close,
+                        Modifier.semantics { contentDescription = NavText.close },
+                    ) { showParks = false }
                 }
                 LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(parks, key = { it.id }) { c ->

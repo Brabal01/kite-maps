@@ -66,10 +66,14 @@ object RouteSignalPrefetch {
     private var readyCallback: (() -> Unit)? = null
     private var coveredUntil = -1.0
     private var totalMeters = 0.0
+    /** True only once every planned window has answered (or cache covers the full route). */
+    private var exhausted = false
     private var retryAfterMeters = 0.0
     private var retryAfterAtMs: Long = 0L
     private var retryAttempt: Int = 0
     private var retryJob: Job? = null
+    /** Test seam: production uses the 15s/30s/60s ladder unchanged. */
+    internal var retryDelayProvider: (Int) -> Long = { retryDelayMs(it) }
     private var ownerScope: CoroutineScope? = null
     private var pendingViewport: SignalBounds? = null
     private val cacheLock = KLock()
@@ -265,6 +269,7 @@ object RouteSignalPrefetch {
             ready = cached
             totalMeters = if (route.polyline.size >= 2) Geo.length(route.polyline) else 0.0
             coveredUntil = totalMeters
+            exhausted = true
             plannedWindows = null
             answered.clear()
             retryAfterMeters = 0.0
@@ -284,6 +289,7 @@ object RouteSignalPrefetch {
         loaded = false
         ready = emptyList()
         coveredUntil = -1.0
+        exhausted = false
         plannedWindows = null
         answered.clear()
         retryAfterMeters = 0.0
@@ -308,6 +314,7 @@ object RouteSignalPrefetch {
                         ready = found
                         loaded = true
                         coveredUntil = totalMeters
+                        exhausted = true
                         status = Status.READY
                         readyCallback?.invoke()
                     } else if (key == route.id) {
@@ -371,12 +378,14 @@ object RouteSignalPrefetch {
     private fun scheduleTimedRetry(route: Route) {
         val scope = ownerScope ?: return
         retryAttempt++
-        retryAfterAtMs = nowMillis() + retryDelayMs(retryAttempt)
+        val delayMs = retryDelayProvider(retryAttempt)
+        retryAfterAtMs = nowMillis() + delayMs
         retryJob?.cancel()
         retryJob = scope.launch {
-            delay(retryDelayMs(retryAttempt))
-            if (key == route.id && job == null &&
-                (status == Status.FAILED || status == Status.PARTIAL || status == Status.READY_FROM_CACHE)
+            delay(delayMs)
+            if (key == route.id && job == null && !exhausted &&
+                (coveredUntil < totalMeters - 1.0 || totalMeters <= 0.0 ||
+                    status == Status.FAILED || status == Status.PARTIAL || status == Status.READY_FROM_CACHE)
             ) {
                 job = scope.launch(start = CoroutineStart.LAZY) {
                     try {
@@ -412,6 +421,7 @@ object RouteSignalPrefetch {
             coroutineContext.ensureActive()
             if (key != route.id) return
             if (result == null) {
+                exhausted = false
                 if (coveredUntil < 0.0) publishCacheOrFailure(route)
                 retryAfterMeters = coveredUntil.coerceAtLeast(0.0) + RETRY_BACKOFF_METERS
                 scheduleTimedRetry(route)
@@ -432,11 +442,13 @@ object RouteSignalPrefetch {
                 loaded = true
                 status = Status.NO_EVIDENCE
             }
+            exhausted = result.exhausted || (totalMeters > 0.0 && coveredUntil >= totalMeters - 1.0)
             if (result.exhausted) {
                 if (loaded && ready.isEmpty()) status = Status.NO_EVIDENCE
                 break
             }
             if (!result.complete) {
+                exhausted = false
                 // E4 partial batch: evidence may exist but windows are missing — that is
                 // PARTIAL, never collapsed into NO_EVIDENCE. Keep usable evidence, merge
                 // cached evidence once, arm both backoffs, and stop hammering this stretch.
@@ -464,7 +476,10 @@ object RouteSignalPrefetch {
                 retryAfterAtMs = 0L
             }
             // Never spin on a non-advancing answer (no new windows, no new coverage).
-            if (coveredUntil <= from && answered.size == answeredBefore) break
+            if (coveredUntil <= from && answered.size == answeredBefore) {
+                exhausted = totalMeters > 0.0 && coveredUntil >= totalMeters - 1.0
+                break
+            }
         }
     }
 
@@ -530,6 +545,7 @@ object RouteSignalPrefetch {
         ready = emptyList()
         status = Status.IDLE
         coveredUntil = -1.0
+        exhausted = false
         plannedWindows = null
         answered.clear()
         totalMeters = 0.0
