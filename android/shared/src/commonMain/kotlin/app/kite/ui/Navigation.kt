@@ -132,7 +132,12 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
     // Traffic jams don't get a big card: they show as a small line under the turn banner instead.
     val alertsUp = buildList {
         if (nav.arrived) return@buildList
-        val ahead = listOfNotNull(nav.cameraAhead?.let { NavAlert.CAMERA to it.meters }, nav.wazeAhead?.takeIf { it.alert.kind != WazeAlert.Kind.JAM }?.let { NavAlert.WAZE to it.meters })
+        val incidentReportingBlocked = SimulationIsolationPolicy.blocksIncidentReporting(model.simulation.active)
+        val ahead = listOfNotNull(
+            nav.cameraAhead?.let { NavAlert.CAMERA to it.meters },
+            nav.wazeAhead?.takeIf { !incidentReportingBlocked && it.alert.kind != WazeAlert.Kind.JAM }
+                ?.let { NavAlert.WAZE to it.meters },
+        )
         addAll(ahead.sortedBy { it.second }.map { it.first })
         val cam = nav.cameraAhead
         val limit = cam?.limitKmh ?: nav.speedLimitKmh
@@ -151,8 +156,9 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
     var buttonNote by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(buttonNote) { if (buttonNote != null) { delay(2500); buttonNote = null } }
     val north = AppSettings.driveLook == MapLook.NORTH
+    val incidentsBlocked = SimulationIsolationPolicy.blocksIncidentReporting(model.simulation.active)
     val risk = nav.policeRisk
-    val showRiskChip = risk != null && !nav.arrived && PoliceRisk.level(risk) != PoliceRisk.Level.LOW
+    val showRiskChip = !incidentsBlocked && risk != null && !nav.arrived && PoliceRisk.level(risk) != PoliceRisk.Level.LOW
     val previewing = model.previewIndex != null && model.previewRouteId == nav.route.id &&
         model.previewRouteGeneration == nav.routeGeneration
     // One derived GPS state for the whole screen. Navigation's no-fix estimate/lost states take
@@ -206,7 +212,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
             hasUrgentAlert = mainAlert != null,
             hasGpsNotice = nav.estimating || nav.gpsLost || gpsStatus.visible,
             hasRisk = showRiskChip,
-            hasJam = nav.wazeAhead?.alert?.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd,
+            hasJam = !incidentsBlocked && nav.wazeAhead?.alert?.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd,
             hasAlsoAhead = others.isNotEmpty(),
             hasRerouting = nav.rerouting,
             hasVoiceMissing = Voice.missing && nav.voiceMode != VoiceMode.OFF && !nav.arrived,
@@ -386,7 +392,9 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 ) WalkingCueRow(nav)
                 if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
-                val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
+                val jam = nav.wazeAhead?.takeIf {
+                    !incidentsBlocked && it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd
+                }
                 // On a short phone with a warning card up, the standstill line gives way like the other notes.
                 if (jam != null && HudNotice.JAM in hudNotices) TrafficLine(jam, Modifier.align(Alignment.CenterHorizontally).tap { nav.dismissWaze() })
                 // One warning at a time; the others wait in the pill under it.
@@ -476,36 +484,59 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                     }
                 }
                 // G20: persistent simulation banner — unmistakable, always on top of the stack.
+                // Two rows so the badge and every control fit 320–390 pt phones without clipping.
                 if (model.simulation.active) {
-                    Row(
+                    Column(
                         Modifier.align(Alignment.CenterHorizontally).fillMaxWidth()
                             .padding(horizontal = 12.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color(0xFFB45309))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Text(
-                            SimulationIsolationPolicy.bannerLabel(
-                                model.simulation, AppSettings.appLanguage == AppLanguage.CS,
-                            ),
-                            fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
-                            modifier = Modifier.weight(1f), maxLines = 1,
-                        )
-                        TextButton(onClick = { model.toggleSimulationPause() }, modifier = Modifier.heightIn(min = 44.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Text(
-                                if (model.simulation.paused) NavText.pick("Pokračovat", "Resume")
-                                else NavText.pick("Pozastavit", "Pause"),
-                                color = Color.White, fontWeight = FontWeight.Bold,
+                                SimulationIsolationPolicy.bannerLabel(
+                                    model.simulation, AppSettings.appLanguage == AppLanguage.CS,
+                                ),
+                                fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                                modifier = Modifier.weight(1f), maxLines = 1,
                             )
                         }
-                        TextButton(onClick = { model.cycleSimulationSpeed() }, modifier = Modifier.heightIn(min = 44.dp)) {
-                            Text(model.simulation.speedLabel, color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                        TextButton(onClick = { model.stopRouteSimulation() }, modifier = Modifier.heightIn(min = 44.dp)) {
-                            Text(NavText.pick("Ukončit", "Exit"), color = Color.White, fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TextButton(
+                                onClick = { model.toggleSimulationPause() },
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Text(
+                                    if (model.simulation.paused) NavText.pick("Pokračovat", "Resume")
+                                    else NavText.pick("Pozastavit", "Pause"),
+                                    color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1,
+                                )
+                            }
+                            TextButton(
+                                onClick = { model.cycleSimulationSpeed() },
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Text(model.simulation.speedLabel, color = Color.White,
+                                    fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = { model.stopRouteSimulation() },
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Text(NavText.pick("Ukončit", "Exit"), color = Color.White,
+                                    fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
                         }
                     }
                 }

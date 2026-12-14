@@ -63,6 +63,45 @@ class AuroraStageG6GpxCollectionsTravelSimTests {
     }
 
     @Test
+    fun selfClosingTrackPointDoesNotStealTheNextPointsMetadata() {
+        val xml = """
+            <gpx version="1.1" creator="test">
+              <trk><trkseg>
+                <trkpt lat="49.5900" lon="17.2500"/>
+                <trkpt lat="49.5910" lon="17.2510"><ele>250</ele><time>2026-12-14T07:00:00Z</time></trkpt>
+              </trkseg></trk>
+            </gpx>
+        """.trimIndent()
+        val doc = (GpxParser.parse(xml) as GpxParseResult.Ok).document
+        val points = doc.segments.single()
+        assertEquals(2, points.size)
+        assertNull(points[0].elevationMeters, "a self-closing point has no body")
+        assertNull(points[0].timeMillis)
+        assertEquals(250.0, points[1].elevationMeters)
+        assertEquals(RouteWeatherClient.isoHourToEpochMillis("2026-12-14T07:00"), points[1].timeMillis)
+    }
+
+    @Test
+    fun routeOnlyGpxProducesADrawableSegment() {
+        val xml = """
+            <gpx version="1.1" creator="test">
+              <rte><name>Route only</name>
+                <rtept lat="49.5900" lon="17.2500"/>
+                <rtept lat="49.5910" lon="17.2510"/>
+                <rtept lat="49.5920" lon="17.2520"/>
+              </rte>
+            </gpx>
+        """.trimIndent()
+        val doc = (GpxParser.parse(xml) as GpxParseResult.Ok).document
+        assertEquals(0, doc.segmentCount)
+        assertEquals(3, doc.routePoints.size)
+        assertEquals(1, doc.drawableSegments.size)
+        assertEquals(3, doc.drawableSegments.single().size)
+        val onePoint = GpxDocument(null, emptyList(), routePoints = doc.routePoints.take(1))
+        assertTrue(onePoint.drawableSegments.isEmpty(), "a single point cannot draw a line")
+    }
+
+    @Test
     fun gpxImportRejectsMalformedEmptyOversizeAndTooManyPoints() {
         assertEquals(GpxParseResult.Error(GpxErrorKind.EMPTY), GpxParser.parse("  "))
         assertEquals(GpxParseResult.Error(GpxErrorKind.EMPTY), GpxParser.parse("<gpx></gpx>"))
@@ -132,6 +171,19 @@ class AuroraStageG6GpxCollectionsTravelSimTests {
         val tripParsed = (GpxParser.parse(tripIncluded) as GpxParseResult.Ok).document
         assertEquals(2, tripParsed.segments.single().size)
         assertTrue(tripParsed.segments.single().first().timeMillis != null)
+    }
+
+    @Test
+    fun emptyTripRouteSampleNeverFabricatesANullIslandPoint() {
+        val entry = TripHistoryEntry(
+            id = "empty", startedAtMillis = 1_700_000_000_000L, endedAtMillis = 1_700_000_600_000L,
+            mode = "DRIVE", originName = "Home", destinationName = "Office",
+            distanceMeters = 0.0, durationSeconds = 0.0, routeSummary = "",
+            routeSample = emptyList(),
+        )
+        val xml = GpxExporter.exportTrip(entry)
+        assertFalse(xml.contains("<trkpt"), xml)
+        assertFalse(xml.contains("0.000000"), xml)
     }
 
     // ---- G18 collections ----

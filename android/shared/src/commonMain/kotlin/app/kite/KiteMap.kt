@@ -1112,10 +1112,10 @@ class KiteMap(private val model: AppModel) {
     /** G16: GPX preview segments drawn as-is (never joined across segment breaks). */
     private fun renderGpx(style: Style) {
         val doc = model.gpxPreview
-        val key = doc?.let { "${it.name}:${it.segmentCount}:${it.pointCount}" } ?: ""
+        val key = doc?.let { "${it.name}:${it.segmentCount}:${it.drawableSegments.size}:${it.pointCount}" } ?: ""
         if (key == lastGpxKey) return
         lastGpxKey = key
-        setShape(style, "vela-gpx", doc?.segments.orEmpty()
+        setShape(style, "vela-gpx", doc?.drawableSegments.orEmpty()
             .filter { it.size >= 2 }
             .map { segment -> polyline(segment.map { it.point }) })
         setShape(style, "vela-gpx-wpt", doc?.waypoints.orEmpty().map { point(it.point) })

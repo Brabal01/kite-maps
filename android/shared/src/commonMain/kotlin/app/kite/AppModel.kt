@@ -573,7 +573,14 @@ class AppModel {
     /** The police risk around you (0 to 100), for the chip on the map. */
     var areaRisk by mutableStateOf<Int?>(null)
     /** A Waze report tapped on the map, shown in a small card. */
-    var wazeInfo by mutableStateOf<WazeAlert?>(null)
+    private var wazeInfoState by mutableStateOf<WazeAlert?>(null)
+    var wazeInfo: WazeAlert?
+        get() = wazeInfoState
+        set(value) {
+            // G20: a simulated drive must never open or act on a live incident report.
+            if (value != null && incidentReportingBlocked) return
+            wazeInfoState = value
+        }
     /** A POI or long-pressed point picked during navigation; null = no compact stop context. */
     var navPlace by mutableStateOf<NavPlaceSelection?>(null); private set
     private var navPlaceToken = 0
@@ -3933,7 +3940,11 @@ class AppModel {
         when (val result = GpxParser.parse(xml)) {
             is GpxParseResult.Ok -> {
                 val doc = result.document
-                gpxPreview = if (fallbackName.isNullOrBlank()) doc else doc.copy(name = fallbackName)
+                gpxPreview = if (fallbackName.isNullOrBlank() || !doc.name.isNullOrBlank()) {
+                    doc
+                } else {
+                    doc.copy(name = fallbackName)
+                }
                 val bounds = doc.bounds
                 if (bounds != null) {
                     frame(
@@ -3975,6 +3986,15 @@ class AppModel {
     }
 
     fun exportTripGpx(entry: TripHistoryEntry, stripSensitiveMetadata: Boolean = true) {
+        if (entry.routeSample.isEmpty()) {
+            notice = if (AppSettings.appLanguage == AppLanguage.CS) {
+                "Tato cesta nemá uloženou geometrii trasy."
+            } else {
+                "This trip has no recorded route geometry to export."
+            }
+            mapTick++
+            return
+        }
         shareGpxXml(GpxExporter.exportTrip(entry, stripSensitiveMetadata), "kite-trip.gpx")
     }
 
@@ -4060,12 +4080,17 @@ class AppModel {
     var simulation by mutableStateOf(RouteSimulationState()); private set
     private var simulationJob: Job? = null
 
+    /** G20: live incident controls/actions are closed while a simulation owns guidance. */
+    val incidentReportingBlocked: Boolean
+        get() = SimulationIsolationPolicy.blocksIncidentReporting(simulation.active)
+
     /** Explicitly user-started from a planned route; never from live GPS. */
     fun startRouteSimulation() {
         val d = directions ?: return
         val route = d.route ?: return
         if (nav != null || simulation.active || d.transit) return
         val n = Navigator(route, d.destination, d.stops, scope, quiet = true)
+        wazeInfo = null
         simulation = RouteSimulationEngine.started(d.destination.name, route.id)
         nav = n
         n.onFinished = { if (nav === n) stopRouteSimulation() }
@@ -4085,14 +4110,17 @@ class AppModel {
                 )
                 simulation = next
                 if (step != null) {
-                    n.handle(
-                        Fix(
-                            lat = step.position.lat, lng = step.position.lng,
-                            accuracy = 5.0, speed = step.speedMps, course = step.bearing,
-                            altitude = 0.0, timeMillis = nowMillis(), elapsedMs = tick,
-                        ),
+                    val synthetic = Fix(
+                        lat = step.position.lat, lng = step.position.lng,
+                        accuracy = 5.0, speed = step.speedMps, course = step.bearing,
+                        altitude = 0.0, timeMillis = nowMillis(), elapsedMs = tick,
                     )
-                    mapTick++
+                    n.handle(synthetic)
+                    if (nav === n) {
+                        // Keep the camera on the simulated vehicle, not frozen at the route start.
+                        followCamera(n, synthetic, animated = true)
+                        mapTick++
+                    }
                     if (step.finished) {
                         stopRouteSimulation()
                         break
@@ -4118,8 +4146,15 @@ class AppModel {
         simulationJob?.cancel()
         simulationJob = null
         simulation = RouteSimulationEngine.stopped(simulation)
+        showNavSettings = false
+        addingNavStop = false
+        navPlace = null
+        navPlaceToken++
+        alternativesOverview = false
+        cancelPendingRecenter()
         nav?.stop()
         nav = null
+        clearPreview()
         glide.stop()
         location.setNavigating(false)
         navigationStartedAtMs = 0L
@@ -4127,6 +4162,13 @@ class AppModel {
     }
 
     fun endNavigation() {
+        // G20: the standard End button must end a simulation cleanly, not leave the real GPS
+        // blocked and the ticker alive. Only the simulated navigator is torn down — the planned
+        // route, history, sharing and parking stay exactly as they were.
+        if (simulation.active) {
+            stopRouteSimulation()
+            return
+        }
         // D6 overlays opened over guidance must never outlive the guidance itself.
         showNavSettings = false
         addingNavStop = false

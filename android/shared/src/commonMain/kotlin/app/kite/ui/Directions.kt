@@ -108,12 +108,6 @@ fun DirectionsOverlay(model: AppModel) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (dir?.transit == true) "Transit" else "Route", fontSize = 16.sp,
                             fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
-                        if (dir?.previewOnly != true && dir?.transit != true) {
-                            PillButton(
-                                NavText.pick("Simulovat trasu", "Simulate route"),
-                                Icons.Filled.PlayArrow,
-                            ) { model.startRouteSimulation() }
-                        }
                         if (dir?.previewOnly != true) {
                             PillButton("Start", Icons.Filled.Navigation, filled = true) {
                                 val trip = dir?.pickedTrip
@@ -1531,6 +1525,34 @@ private fun ScheduleNotice(model: AppModel, d: DirectionsState, route: Route) {
  * Clean-air/charge names render as one line each here; [RouteCharges] above carries the
  * longer notes/prices for the same zones.
  */
+/** G20 planned-route simulation entry: lives with the route actions, never in the narrow header. */
+@Composable
+private fun SimulateRouteRow(model: AppModel, d: DirectionsState) {
+    if (d.previewOnly || d.transit || model.nav != null || model.simulation.active) return
+    Row(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                NavText.pick("Simulovat trasu", "Simulate route"),
+                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
+            )
+            Text(
+                NavText.pick(
+                    "Syntetická poloha podél plánu. Živé GPS, historie, sdílení, parkování a hlášení zůstanou nedotčené.",
+                    "A synthetic position along this plan. Live GPS, history, sharing, parking and reporting stay untouched.",
+                ),
+                fontSize = 12.sp, color = secondaryText, maxLines = 2,
+            )
+        }
+        PillButton(NavText.pick("Simulovat", "Simulate"), Icons.Filled.PlayArrow, modifier = Modifier.heightIn(min = 44.dp)) {
+            model.startRouteSimulation()
+        }
+    }
+}
+
 /** G17 export row: sensitive metadata (names/times) stripped unless explicitly opted in. */
 @Composable
 private fun GpxExportRow(model: AppModel, r: Route) {
@@ -1811,6 +1833,7 @@ private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) 
         }
         RouteWeatherCard(model, r)
         if (r.mode == TravelMode.DRIVE) EvChargingCard(model, r)
+        SimulateRouteRow(model, d)
         GpxExportRow(model, r)
         if (r.mode == TravelMode.WALK || r.mode == TravelMode.BIKE) {
             val elevation = model.routeElevation.takeIf { model.elevationRouteId == r.id }

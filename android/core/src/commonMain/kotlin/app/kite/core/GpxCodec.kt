@@ -20,6 +20,10 @@ data class GpxDocument(
 ) {
     val pointCount: Int get() = segments.sumOf { it.size } + routePoints.size + waypoints.size
 
+    /** Everything a map can draw: track segments plus a route-only `<rte>` line (2+ points). */
+    val drawableSegments: List<List<GpxPoint>>
+        get() = segments + listOfNotNull(routePoints.takeIf { it.size >= 2 })
+
     /** Sum of per-segment travel only (no cross-segment connectors). */
     val totalDistanceMeters: Double
         get() = segments.sumOf { segment ->
@@ -123,9 +127,16 @@ object GpxParser {
             if (lat == null || lon == null || lat !in -90.0..90.0 || lngValid(lon).not()) {
                 return null
             }
-            val rest = scope.substring(match.range.last + 1)
-            val closeIndex = rest.indexOf("</$tag>", ignoreCase = true)
-            val body = if (closeIndex >= 0) rest.substring(0, closeIndex) else ""
+            // A self-closing point has no body. Searching for the next closing tag would read
+            // into the following point and steal its elevation/time.
+            val selfClosing = openTag.trimEnd().endsWith("/>")
+            val body = if (selfClosing) {
+                ""
+            } else {
+                // Search the original scope directly: no full-tail substring copy per point.
+                val closeIndex = scope.indexOf("</$tag>", startIndex = match.range.last + 1, ignoreCase = true)
+                if (closeIndex >= 0) scope.substring(match.range.last + 1, closeIndex) else ""
+            }
             out += GpxPoint(
                 point = LatLng(lat, lon),
                 elevationMeters = Regex("<ele>([^<]*)</ele>", RegexOption.IGNORE_CASE)
@@ -214,7 +225,8 @@ object GpxExporter {
                 entry.destinationName.takeIf { it.isNotBlank() },
             ).joinToString(" to ").ifBlank { "Kite trip" }
         }
-        val points = entry.routeSample.ifEmpty { listOf(LatLng(0.0, 0.0)) }
+        // No route geometry means no track points. Never invent a Null Island point to fill a segment.
+        val points = entry.routeSample
         val body = points.mapIndexed { index, point ->
             val time = if (stripSensitiveMetadata) {
                 ""

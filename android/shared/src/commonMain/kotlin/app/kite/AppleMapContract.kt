@@ -496,9 +496,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
     }
 
-    // 0b. G16 GPX preview: dashed purple segments (breaks preserved) + waypoint pins.
+    // 0b. G16 GPX preview: dashed purple segments (breaks preserved, route-only `<rte>` included)
+    // + waypoint pins.
     model.gpxPreview?.let { doc ->
-        doc.segments.forEachIndexed { index, segment ->
+        doc.drawableSegments.forEachIndexed { index, segment ->
             if (segment.size >= 2) {
                 polylines += MapPolylineItem(
                     id = "gpx-preview-$index",

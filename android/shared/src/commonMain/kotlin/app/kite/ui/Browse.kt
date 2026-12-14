@@ -485,7 +485,7 @@ private fun GpxPreviewBanner(model: AppModel) {
             listOfNotNull(
                 doc.name,
                 Fmt.distance(doc.totalDistanceMeters),
-                if (czech) "${doc.segmentCount} úseků" else "${doc.segmentCount} segments",
+                if (czech) "${doc.drawableSegments.size} úseků" else "${doc.drawableSegments.size} segments",
             ).joinToString(" · "),
             fontSize = 12.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
