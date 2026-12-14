@@ -89,7 +89,7 @@ fun DirectionsOverlay(model: AppModel) {
         Box(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(safeSides).onSizeChanged {
             model.directionsBottomInsetDp = with(density) { it.height.toDp().value }
         }) {
-            BottomSheet(model.detent, { model.detent = it }, full, panelKey = "directions", peekHeight = tripPeek(d),
+            BottomSheet(model.detent, { model.detent = it }, full, panelKey = "directions:${d?.destination?.id ?: ""}:${if (d?.transit == true) "transit" else d?.mode}", peekHeight = tripPeek(d),
                 minimumHeight = 112.dp,
                 onPeekMeasured = { model.measurePlanPeek(it.value) },
                 fixedAction = if (d != null && !d.transit && d.route != null) {
@@ -1186,7 +1186,9 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
         ).dp
         val collapsedH = maxOf(112.dp, collapsedContentDp) + navBottom
         val midH = maxOf(collapsedH + 42.dp, maxHeight * 0.44f)
-        val expandedH = (maxHeight - statusTop - 12.dp).coerceAtLeast(midH)
+        // 10dp is the sheet's outer bottom padding below, 12dp the breathing room at the top:
+        // expanded must fit INSIDE both or the panel top overshoots the status area.
+        val expandedH = (maxHeight - statusTop - 10.dp - 12.dp).coerceAtLeast(midH)
         val usableHeights = listOf(minimumH, collapsedH, midH, expandedH)
         val usable = PanelDetents.distinctIndices(usableHeights.map { it.value }, 24f).map { usableHeights[it] }
         var panelHeight by remember(tripKey, maxHeight) {
@@ -1194,10 +1196,13 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
         }
         // If the measured collapse height grows (async trip load, larger type) while the panel
         // still sits at the previous collapsed height, follow it — never fight a user drag.
+        var sheetDragging by remember(tripKey) { mutableStateOf(false) }
         var previousCollapsedH by remember(tripKey) { mutableStateOf(collapsedH) }
-        LaunchedEffect(collapsedH) {
-            if (panelHeight == previousCollapsedH) panelHeight = collapsedH
-            previousCollapsedH = collapsedH
+        LaunchedEffect(collapsedH, sheetDragging) {
+            if (!sheetDragging) {
+                if (panelHeight == previousCollapsedH) panelHeight = collapsedH
+                previousCollapsedH = collapsedH
+            }
         }
         val compact = panelHeight <= collapsedH + 18.dp
         // A different trip (or boarding run) starts its stop list at the top; the same trip
@@ -1242,7 +1247,8 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                             panelHeight = (panelHeight - with(density) { deltaPx.toDp() }).coerceIn(minimumH, expandedH)
                         },
                         orientation = Orientation.Vertical,
-                        onDragStopped = { settle(it) },
+                        onDragStarted = { sheetDragging = true },
+                        onDragStopped = { sheetDragging = false; settle(it) },
                     )
                     .clickable { panelHeight = if (compact) midH else collapsedH }
                     .semantics {

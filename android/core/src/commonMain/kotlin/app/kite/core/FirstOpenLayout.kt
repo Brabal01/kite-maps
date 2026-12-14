@@ -66,11 +66,22 @@ object FirstOpenLayout {
         val full = contentFullDp(containerDp, navInsetDp, topClearanceDp, minimum)
         val needed = headerNaturalDp.coerceAtLeast(0f) +
             if (hasFixedAction) actionNaturalDp.coerceAtLeast(0f) else 0f
-        val peek = maxOf(layoutPeekDp.coerceAtLeast(0f), needed, minimum).coerceAtMost(full)
+        // PEEK/HALF are FLOATING panels: their margin renders outside the panel height, so with
+        // a top clearance (DirectionsOverlay) they must stop floatingMargin short of FULL or
+        // the panel top slides that far UNDER the card the clearance protects. FULL itself is
+        // not floating and keeps the full budget.
+        val floatingCap = if (topClearanceDp > 0f) {
+            val floatingMax = maxOf(
+                minimum,
+                containerDp - navInsetDp.coerceAtLeast(0f) - floatingMarginDp.coerceAtLeast(0f) - topClearanceDp,
+            )
+            minOf(floatingMax, full)
+        } else full
+        val peek = maxOf(layoutPeekDp.coerceAtLeast(0f), needed, minimum).coerceAtMost(floatingCap)
         val halfBudget = (containerDp - navInsetDp.coerceAtLeast(0f) - floatingMarginDp.coerceAtLeast(0f))
             .coerceAtLeast(0f) * 0.46f
-        // HALF never below PEEK (even with no fixed action) and never above FULL.
-        val half = halfBudget.coerceIn(peek, full)
+        // HALF never below PEEK (even with no fixed action) and never above the floating cap.
+        val half = halfBudget.coerceIn(peek, floatingCap)
         val settledMinimum = minimum.coerceAtMost(peek)
         return SheetDetentsDp(
             minimum = settledMinimum,
@@ -143,7 +154,9 @@ object FirstOpenLayout {
         spacingDp: Float,
         bottomPaddingDp: Float,
     ): Float = grabberDp.coerceAtLeast(0f) + headerNaturalDp.coerceAtLeast(0f) +
-        compactRowDp.coerceAtLeast(0f) + 2f * spacingDp.coerceAtLeast(0f) +
+        // ONE inter-row gap: the grabber sits in the outer column (no spacing) and the header
+        // and compact rows are the inner column's two children with a single spacedBy gap.
+        compactRowDp.coerceAtLeast(0f) + spacingDp.coerceAtLeast(0f) +
         bottomPaddingDp.coerceAtLeast(0f)
 
     /**

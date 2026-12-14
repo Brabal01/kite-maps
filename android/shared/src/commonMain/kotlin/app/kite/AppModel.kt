@@ -871,6 +871,7 @@ class AppModel {
                     avoid = emptyList(), avoidNames = emptyList(), beforeAvoid = null)
             }
         }
+        resetStalePlannerDetent()
         plannerFitAllowed = true
         loadAllModes()
     }
@@ -881,6 +882,7 @@ class AppModel {
         if (directions?.transit == true) detent = SheetDetent.PEEK
         cancelRouteFrameIntent()
         edit { it.copy(transit = false, mode = m, selected = 0) }
+        resetStalePlannerDetent()
         if (enteringDrive) refreshPreviewFlow()
         if (m != TravelMode.DRIVE) flowUpdate?.cancel()
         directions?.route?.let { RouteSignalPrefetch.warm(scope, it) { mapTick++ } }
@@ -1034,11 +1036,24 @@ class AppModel {
         reloadRoutes()
     }
 
+    /**
+     * AppModel owns the planner's intentional starting detent (openDirections PEEK, showTransit
+     * HALF, select HALF). A destination/origin/mode transition is a new panel context, so a
+     * stale FULL/MINIMUM left by dragging the previous context must not be inherited — reset it
+     * to the appropriate resting detent. PEEK/HALF in progress are left untouched.
+     */
+    private fun resetStalePlannerDetent() {
+        if (detent == SheetDetent.FULL || detent == SheetDetent.MINIMUM) {
+            detent = if (directions?.transit == true) SheetDetent.HALF else SheetDetent.PEEK
+        }
+    }
+
     /** Start the trip from [p] instead of here; null goes back to your location. */
     fun setOrigin(p: Place?) {
         if (directions == null) return
         // A manual start always means a normal origin -> destination plan.
         edit { it.copy(origin = p, reversed = false) }
+        resetStalePlannerDetent()
         reloadRoutes()
     }
 
@@ -1059,6 +1074,7 @@ class AppModel {
                 beforeAvoid = null,
             )
         }
+        resetStalePlannerDetent()
         plannerFitAllowed = true
         loadAllModes()
     }
@@ -1068,6 +1084,7 @@ class AppModel {
         val d = directions ?: return
         if (d.reversed) return
         edit { it.copy(origin = null, routes = emptyMap(), selected = 0) }
+        resetStalePlannerDetent()
         plannerFitAllowed = true
         loadAllModes()
     }

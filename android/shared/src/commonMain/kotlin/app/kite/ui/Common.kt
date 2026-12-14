@@ -84,8 +84,8 @@ fun BottomSheet(
     detent: SheetDetent,
     onDetent: (SheetDetent) -> Unit,
     containerHeight: Dp,
-    /** Stable panel-context key ("directions", "results", "place:<id>"). Switching keys resets
-     *  drag/scroll/reveal state and returns the detent to PEEK; the same key keeps intentional
+    /** Stable panel-context key ("directions:…", "results", "place:<id>"). Switching keys resets
+     *  drag/scroll/reveal state only; AppModel owns the detent. The same key keeps intentional
      *  restoration (e.g. Results list scroll). Empty = unkeyed (no reset policy). */
     panelKey: String = "",
     peekHeight: Dp = 230.dp,
@@ -118,15 +118,12 @@ fun BottomSheet(
             layoutTopClearance = topClearance
         }
     }
-    // Panel-context switch: keyed drag/scroll/reveal state above and below resets with the
-    // key, and a detent inherited from a DIFFERENT panel returns to PEEK instead of opening
-    // this panel at the previous panel's height. The same key keeps intentional restoration
-    // (e.g. the Results list scroll position).
-    var previousPanelKey by remember { mutableStateOf(panelKey) }
-    LaunchedEffect(panelKey) {
-        if (FirstOpenLayout.shouldResetPanelState(previousPanelKey, panelKey)) onDetent(SheetDetent.PEEK)
-        previousPanelKey = panelKey
-    }
+    // Panel-context switch: keyed drag/scroll/reveal state (here and below) resets with the
+    // key, but the DETENT is deliberately NOT reset here: AppModel owns the intentional
+    // starting detent on every transition (openDirections PEEK, showTransit HALF, select HALF,
+    // stale FULL/MINIMUM reset on destination/origin/mode changes). Blindly forcing PEEK here
+    // would fight those choices. The same key keeps intentional restoration (e.g. Results
+    // list scroll position).
     // Natural (UNCLAMPED) measured heights: grabber + header content, and the fixed action.
     // The header is measured inside its scroll viewport (or through an unclamped layout pass
     // when there is no scroll viewport) and the fixed action through an unclamped layout
@@ -353,17 +350,18 @@ fun BottomSheet(
             }
         }
         if (fixedAction != null && !minimum) {
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp)) {
-                // Unclamped measurement: the action reports its natural height even when the
-                // panel's remaining space would clamp it to a thin strip, then places clamped.
-                Box(
-                    Modifier.fillMaxWidth().layout { measurable, constraints ->
-                        val placed = measurable.measure(constraints.copy(maxHeight = Constraints.Infinity))
-                        if (actionHeight != placed.height) actionHeight = placed.height
-                        val h = minOf(placed.height, constraints.maxHeight)
-                        layout(placed.width, h) { placed.placeRelative(0, 0) }
-                    }
-                ) { fixedAction() }
+            // Unclamped measurement OUTSIDE the padding: actionHeight must be the action's full
+            // footprint (button + 10dp bottom padding), or peek/reserved come up 10dp short and
+            // clip the button's bottom edge. Places clamped to the panel's remaining space.
+            Box(
+                Modifier.fillMaxWidth().layout { measurable, constraints ->
+                    val placed = measurable.measure(constraints.copy(maxHeight = Constraints.Infinity))
+                    if (actionHeight != placed.height) actionHeight = placed.height
+                    val h = minOf(placed.height, constraints.maxHeight)
+                    layout(placed.width, h) { placed.placeRelative(0, 0) }
+                }.padding(horizontal = 16.dp).padding(bottom = 10.dp)
+            ) {
+                Box(Modifier.fillMaxWidth()) { fixedAction() }
             }
         }
         // Once the body has been revealed it stays composed at zero height, so collapsing the

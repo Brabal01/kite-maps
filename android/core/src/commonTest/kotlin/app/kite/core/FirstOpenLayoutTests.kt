@@ -198,16 +198,61 @@ class FirstOpenLayoutTests {
 
     @Test
     fun compactSheetHeightComesFromMeasuredRows() {
+        // grabber 30 + header 44 + ONE spacedBy(8) gap + compact row 40 + bottom padding 12.
         val compact = FirstOpenLayout.compactHeaderHeightDp(
             grabberDp = 30f, headerNaturalDp = 44f, compactRowDp = 40f,
             spacingDp = 8f, bottomPaddingDp = 12f,
         )
-        assertEquals(142f, compact)
-        // The old fixed 112dp collapsed height was smaller than its own content (142dp):
+        assertEquals(134f, compact)
+        // The old fixed 112dp collapsed height was smaller than its own content (134dp):
         // the Start/hint row was clipped on first open. Measured rows cannot regress below it.
         assertTrue(compact > 112f)
         val bigType = FirstOpenLayout.compactHeaderHeightDp(30f, 44f, 68f, 8f, 12f)
+        assertEquals(162f, bigType)
         assertTrue(bigType > compact, "two-line Dynamic Type compact row grows the sheet: $bigType")
+    }
+
+    @Test
+    fun actionNaturalHeightIncludesBottomPaddingFootprint() {
+        // Carbon review pin: the production measurer sits OUTSIDE the action's padding, so
+        // actionNaturalDp is the full footprint — GoButton 56dp + 10dp bottom padding = 66dp.
+        // Measuring inside the padding (56dp) made peek and the header scroll reservation
+        // 10dp too short, clipping the button's bottom edge on first open.
+        val button = 56f
+        val bottomPadding = 10f
+        val footprint = button + bottomPadding
+        val header = 200f
+        val d = detents(containerHeight = 844f, headerNatural = header, actionNatural = footprint, layoutPeek = 200f)
+        assertEquals(header + footprint, d.peek, "peek includes the action's bottom padding")
+        val shortByPadding = detents(containerHeight = 844f, headerNatural = header, actionNatural = button, layoutPeek = 200f)
+        assertEquals(d.peek - bottomPadding, shortByPadding.peek,
+            "measuring inside the padding loses exactly the bottom padding")
+        val bounds = cta(390f, 844f, d.peek, header, actionHeight = footprint)
+        assertTrue(bounds.fullyVisible, "full footprint fits at peek: $bounds")
+        assertEquals(header + footprint, bounds.bottomDp)
+    }
+
+    @Test
+    fun floatingPeekAndHalfNeverSlideUnderTopClearance() {
+        // DirectionsOverlay: floating PEEK/HALF render their 8dp margin OUTSIDE the panel, so
+        // with a top clearance (the endpoints card) they must stop floatingMargin short of
+        // FULL — on compact/landscape/large-text heights even when content exceeds the budget.
+        val topClearance = 210f
+        for (height in listOf(844f, 667f, 568f, 390f)) {
+            for (header in listOf(300f, 500f, 700f)) {
+                val d = detents(containerHeight = height, headerNatural = header, topClearance = topClearance)
+                val floatingMax = height - navInset - floatingMargin - topClearance
+                assertTrue(d.peek <= maxOf(112f, floatingMax) + 0.001f,
+                    "peek capped at floating budget h=$height header=$header peek=${d.peek} cap=$floatingMax $d")
+                assertTrue(d.half <= d.full + 0.001f)
+                assertTrue(d.peek <= d.half && d.half <= d.full, "monotonic h=$height header=$header $d")
+                val bounds = cta(390f, height, d.peek, header, topObstruction = topClearance)
+                assertTrue(bounds.topClearanceDp >= 0f,
+                    "panel top must not slide under the endpoints card h=$height header=$header bounds=$bounds detents=$d")
+                // FULL is not floating: it may use the whole top-clearance budget.
+                assertEquals(height - navInset - topClearance, d.full.coerceAtMost(height - navInset - topClearance))
+            }
+        }
     }
 
     @Test
