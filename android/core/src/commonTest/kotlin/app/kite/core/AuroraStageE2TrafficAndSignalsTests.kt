@@ -1,5 +1,11 @@
 package app.kite.core
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -150,7 +156,6 @@ class AuroraStageE2TrafficAndSignalsTests {
         // Pure status vocabulary exists and partial is distinct from no-evidence.
         assertTrue(RouteSignalPrefetch.Status.PARTIAL != RouteSignalPrefetch.Status.NO_EVIDENCE)
         assertTrue(RouteSignalPrefetch.Status.PARTIAL != RouteSignalPrefetch.Status.FAILED)
-        assertEquals("partial(${0})", "partial(0)")
         // Backoff ladder: 15s -> 30s -> 60s capped at every further attempt.
         assertEquals(15_000L, RouteSignalPrefetch.retryDelayMs(1))
         assertEquals(30_000L, RouteSignalPrefetch.retryDelayMs(2))
@@ -243,7 +248,7 @@ class AuroraStageE2TrafficAndSignalsTests {
             signalsUpdatedAtMs = now - 60_000L,
             incidentsState = DataSourceState.STALE,
             incidentsUpdatedAtMs = now - 3_600_000L,
-            incidentsReason = "Outdated",
+            incidentsReason = DataSourceReason.OUTDATED,
             routingAvailable = true,
             routingAttribution = "OpenStreetMap",
             nowMillis = now,
@@ -324,5 +329,36 @@ class AuroraStageE2TrafficAndSignalsTests {
         assertEquals(DataSourceState.LOADING, signalsState(RouteSignalPrefetch.Status.LOADING))
         assertEquals(DataSourceState.UNAVAILABLE, signalsState(RouteSignalPrefetch.Status.FAILED))
         assertEquals(DataSourceState.CLEAR, signalsState(RouteSignalPrefetch.Status.NO_EVIDENCE))
+    }
+
+    @Test
+    fun partialPrefetchReportsPartialDiagnosticsAndStaysRetryable() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.Default + Job())
+        val origDetailed = RouteSignalPrefetch.detailedFetcher
+        val origCache = RouteSignalPrefetch.cacheFallback
+        try {
+            RouteSignalPrefetch.invalidate()
+            RouteSignalPrefetch.cacheFallback = { emptyList() }
+            RouteSignalPrefetch.detailedFetcher = { _, _, _ ->
+                RouteSignalPrefetch.DetailedResult(emptyList(), complete = false, exhausted = false)
+            }
+            val r = driveRoute()
+            RouteSignalPrefetch.warm(scope, r)
+            assertNull(
+                withTimeout(5_000) { RouteSignalPrefetch.await(r.id) },
+                "partial-empty stays retryable (peek null), not masquerading as complete",
+            )
+            assertEquals(RouteSignalPrefetch.Status.PARTIAL, RouteSignalPrefetch.status)
+            assertTrue(
+                RouteSignalPrefetch.diagnostics().startsWith("prefetch=partial"),
+                RouteSignalPrefetch.diagnostics(),
+            )
+            assertNull(RouteSignalPrefetch.peek(r.id))
+        } finally {
+            RouteSignalPrefetch.detailedFetcher = origDetailed
+            RouteSignalPrefetch.cacheFallback = origCache
+            RouteSignalPrefetch.invalidate()
+            scope.cancel()
+        }
     }
 }

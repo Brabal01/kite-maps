@@ -1089,10 +1089,12 @@ fun TripBody(model: AppModel) {
                 if (r.mode == TravelMode.DRIVE) {
                     DataStatusControl(model.planningDataStatus())
                     val delaySummary = remember(r.id, r.measuredTrafficSpans, r.trafficSpans, r.trafficSeconds, model.routeReports) {
-                        TrafficDelayPlanner.summarize(
-                            r, RouteTraffic.intervals(r),
-                            Waze.project(model.routeReports, r.polyline), nowMillis(),
-                        )
+                        // E3: same direction/freshness/dedup filter as live guidance —
+                        // expired or opposite-direction reports never enter the card.
+                        val filtered = RoadIncidentFilter.filter(
+                            Waze.project(model.routeReports, r.polyline), r.polyline, nowMillis(),
+                        ).map { PlacedAlert(it.alert, it.alongMeters) }
+                        TrafficDelayPlanner.summarize(r, RouteTraffic.intervals(r), filtered, nowMillis())
                     }
                     TrafficDelayCard(delaySummary) {
                         delaySummary.primary?.let { section ->

@@ -326,6 +326,13 @@ object NavText {
         "incidents" -> pick("Hlášení", "Road incidents")
         else -> id
     }
+    fun dataSourceReason(reason: app.kite.core.DataSourceReason): String = when (reason) {
+        app.kite.core.DataSourceReason.OUTDATED -> pick("Zastaralé", "Outdated")
+        app.kite.core.DataSourceReason.UNAVAILABLE -> pick("Nedostupné", "Unavailable")
+        app.kite.core.DataSourceReason.OFF -> pick("Vypnuto", "Off")
+        app.kite.core.DataSourceReason.INCOMPLETE -> pick("Neúplné pokrytí", "Incomplete coverage")
+        app.kite.core.DataSourceReason.NO_ROUTE -> pick("Žádná trasa", "No route")
+    }
     fun dataSourceState(state: app.kite.core.DataSourceState): String = when (state) {
         app.kite.core.DataSourceState.LIVE -> pick("Živě", "Live")
         app.kite.core.DataSourceState.CLEAR -> pick("Aktuální", "Clear")
@@ -337,6 +344,7 @@ object NavText {
         app.kite.core.DataSourceState.OFF -> pick("Vypnuto", "Off")
     }
     val lastUpdate: String get() = pick("Poslední aktualizace", "Last update")
+    val trafficEventAhead: String get() = pick("Událost na trase", "Traffic event ahead")
     fun trafficDelay(delay: String?, affected: String): String = if (delay != null) {
         pick("Zpoždění $delay · ovlivněno $affected", "Delay $delay · $affected affected")
     } else {

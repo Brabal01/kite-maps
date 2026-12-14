@@ -3,12 +3,15 @@ package app.kite.core
 /** E6 per-source honesty states. CLEAR = checked, nothing wrong. LIVE = real-time fresh. */
 enum class DataSourceState { LIVE, CLEAR, PARTIAL, CACHED, STALE, LOADING, UNAVAILABLE, OFF }
 
+/** Typed unavailable/stale reasons, localized in the UI (never raw English in the model). */
+enum class DataSourceReason { OUTDATED, UNAVAILABLE, OFF, INCOMPLETE, NO_ROUTE }
+
 /** One source's honest status: state, last real update, why (when not fine), attribution. */
 data class DataSourceEntry(
     val id: String,
     val state: DataSourceState,
     val lastUpdateMillis: Long?,
-    val reason: String?,
+    val reason: DataSourceReason?,
     val attribution: String?,
 )
 
@@ -49,7 +52,7 @@ object DataStatus {
         signalsUpdatedAtMs: Long?,
         incidentsState: DataSourceState,
         incidentsUpdatedAtMs: Long?,
-        incidentsReason: String?,
+        incidentsReason: DataSourceReason?,
         routingAvailable: Boolean,
         routingAttribution: String?,
         nowMillis: Long,
@@ -66,9 +69,9 @@ object DataStatus {
             },
             lastUpdateMillis = traffic.newestObservedAtMs,
             reason = when (traffic.status) {
-                TrafficCoverageStatus.STALE -> "Outdated"
-                TrafficCoverageStatus.UNAVAILABLE -> "Unavailable"
-                TrafficCoverageStatus.DISABLED -> "Off"
+                TrafficCoverageStatus.STALE -> DataSourceReason.OUTDATED
+                TrafficCoverageStatus.UNAVAILABLE -> DataSourceReason.UNAVAILABLE
+                TrafficCoverageStatus.DISABLED -> DataSourceReason.OFF
                 else -> null
             },
             attribution = traffic.attribution,
@@ -86,8 +89,8 @@ object DataStatus {
             },
             lastUpdateMillis = signalsUpdatedAtMs,
             reason = when (signalsStatus) {
-                RouteSignalPrefetch.Status.FAILED -> "Unavailable"
-                RouteSignalPrefetch.Status.PARTIAL -> "Incomplete"
+                RouteSignalPrefetch.Status.FAILED -> DataSourceReason.UNAVAILABLE
+                RouteSignalPrefetch.Status.PARTIAL -> DataSourceReason.INCOMPLETE
                 else -> null
             },
             attribution = "OpenStreetMap",
@@ -98,7 +101,7 @@ object DataStatus {
                     id = DataStatusSnapshot.ROUTING,
                     state = if (routingAvailable) DataSourceState.CLEAR else DataSourceState.UNAVAILABLE,
                     lastUpdateMillis = if (routingAvailable) nowMillis else null,
-                    reason = if (routingAvailable) null else "No route",
+                    reason = if (routingAvailable) null else DataSourceReason.NO_ROUTE,
                     attribution = routingAttribution,
                 ),
                 trafficEntry,

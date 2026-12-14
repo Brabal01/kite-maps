@@ -3598,10 +3598,11 @@ class AppModel {
      * visible so viewport-first prioritization serves them next (both renderers).
      */
     fun onPlanningViewportChanged() {
-        if (directions == null && nav == null) return
+        val route = nav?.route ?: directions?.route ?: return
         val b = map?.visibleBounds ?: return
         RouteSignalPrefetch.prioritizeViewport(
-            SignalBounds(north = b.latitudeNorth, east = b.longitudeEast, south = b.latitudeSouth, west = b.longitudeWest)
+            scope, route,
+            SignalBounds(north = b.latitudeNorth, east = b.longitudeEast, south = b.latitudeSouth, west = b.longitudeWest),
         )
     }
 
@@ -3642,11 +3643,17 @@ class AppModel {
             signalsUpdatedAtMs = RouteSignalPrefetch.lastUpdatedAtMs,
             incidentsState = when {
                 !AppSettings.wazeOn -> DataSourceState.OFF
-                reported.isEmpty() -> DataSourceState.UNAVAILABLE
+                reported.isEmpty() -> {
+                    // E6: a recent successful fetch with no reports is CLEAR, not unavailable.
+                    val ws = Waze.lastStatus
+                    if (ws != null && ws.code == 200 && nowMillis() - ws.atMillis in 0..300_000L) {
+                        DataSourceState.CLEAR
+                    } else DataSourceState.UNAVAILABLE
+                }
                 reported.any { nowMillis() - it.reportedAtMillis in 0..300_000L } -> DataSourceState.LIVE
                 else -> DataSourceState.STALE
             },
-            incidentsUpdatedAtMs = reported.maxOfOrNull { it.reportedAtMillis },
+            incidentsUpdatedAtMs = reported.maxOfOrNull { it.reportedAtMillis } ?: Waze.lastStatus?.atMillis,
             incidentsReason = null,
             routingAvailable = route != null && route.polyline.size >= 2,
             routingAttribution = when (route?.source) {

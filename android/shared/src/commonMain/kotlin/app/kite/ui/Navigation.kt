@@ -797,6 +797,8 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 if (nav.route.mode == TravelMode.DRIVE) {
                                     DataStatusControl(nav.dataStatus)
                                     TrafficDelayCard(nav.trafficDelaySummary) {
+                                        // E3: collapse the sheet first so the framed section is actually visible.
+                                        expanded = false
                                         nav.trafficDelaySummary.primary?.let { section ->
                                             val cum = Geo.cumulative(nav.route.polyline)
                                             model.inspectTrafficSection(
@@ -1266,11 +1268,14 @@ private fun RowScope.TripAction(icon: ImageVector, title: String, onClick: () ->
 fun DataStatusControl(snapshot: DataStatusSnapshot) {
     var expanded by remember { mutableStateOf(false) }
     val traffic = snapshot.entry(DataStatusSnapshot.TRAFFIC)
-    val (icon, tint) = when (traffic?.state) {
-        DataSourceState.LIVE -> Icons.Filled.Warning to hex(0xE37400)
-        DataSourceState.CLEAR -> Icons.Filled.CheckCircle to Vela.open
-        DataSourceState.STALE -> Icons.Filled.History to secondaryText
-        DataSourceState.OFF -> Icons.Filled.Block to secondaryText
+    // E6 honesty: the green/live presentation only when the snapshot actually carries a
+    // fresh real-time source; a stale-timestamped CLEAR reads neutral, never "live".
+    val (icon, tint) = when {
+        !snapshot.hasLiveIndicator -> Icons.Filled.Info to secondaryText
+        traffic?.state == DataSourceState.LIVE -> Icons.Filled.Warning to hex(0xE37400)
+        traffic?.state == DataSourceState.CLEAR -> Icons.Filled.CheckCircle to Vela.open
+        traffic?.state == DataSourceState.STALE -> Icons.Filled.History to secondaryText
+        traffic?.state == DataSourceState.OFF -> Icons.Filled.Block to secondaryText
         else -> Icons.Filled.Info to secondaryText
     }
     val header = when (traffic?.state) {
@@ -1318,9 +1323,12 @@ fun DataStatusControl(snapshot: DataStatusSnapshot) {
                             NavText.dataSourceLabel(entry.id),
                             fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
                         )
+                        val reasonText = entry.reason?.let { NavText.dataSourceReason(it) }
+                        val stateText = NavText.dataSourceState(entry.state)
                         val detail = listOfNotNull(
                             entry.lastUpdateMillis?.let { "${NavText.lastUpdate} ${Fmt.time(it)}" },
-                            entry.reason,
+                            // Omit reasons that merely restate the state label beside them.
+                            reasonText?.takeIf { it != stateText },
                             entry.attribution,
                         ).joinToString(" · ")
                         if (detail.isNotBlank()) {
@@ -1341,9 +1349,26 @@ fun DataStatusControl(snapshot: DataStatusSnapshot) {
 @Composable
 fun TrafficDelayCard(summary: TrafficDelaySummary, onInspect: () -> Unit) {
     val primary = summary.primary ?: return
+    val delayText = summary.totalDelaySeconds?.let { Fmt.shortDuration(it) }
+    // Point-alert-only summaries have no affected distance: never print "0 m affected".
+    val mainText = when {
+        delayText != null && summary.affectedMeters > 0.0 ->
+            NavText.trafficDelay(delayText, Fmt.distance(summary.affectedMeters))
+        delayText != null ->
+            NavText.pick("Zpoždění $delayText", "Delay $delayText")
+        summary.affectedMeters > 0.0 ->
+            NavText.trafficDelay(null, Fmt.distance(summary.affectedMeters))
+        else -> NavText.trafficEventAhead
+    }
+    val subText = listOfNotNull(
+        primary.label,
+        summary.newestObservedAtMs?.let {
+            RoadIncidentFilter.freshnessPhrase(it, nowMillis(), AppLanguageChoice.language == AppLanguage.CS)
+        },
+    ).joinToString(" · ")
     Row(
         Modifier.fillMaxWidth().heightIn(min = 44.dp).glass(RoundedCornerShape(14.dp))
-            .semantics { contentDescription = NavText.trafficDelay(summary.totalDelaySeconds?.let { Fmt.shortDuration(it) }, Fmt.distance(summary.affectedMeters)) }
+            .semantics { contentDescription = mainText }
             .tap(onInspect)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1352,11 +1377,11 @@ fun TrafficDelayCard(summary: TrafficDelaySummary, onInspect: () -> Unit) {
         Icon(Icons.Filled.Warning, null, tint = hex(0xE37400), modifier = Modifier.size(17.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                NavText.trafficDelay(summary.totalDelaySeconds?.let { Fmt.shortDuration(it) }, Fmt.distance(summary.affectedMeters)),
+                mainText,
                 fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2,
             )
-            primary.label?.let { label ->
-                Text(label, fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subText.isNotBlank()) {
+                Text(subText, fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))

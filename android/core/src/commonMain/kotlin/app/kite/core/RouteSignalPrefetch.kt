@@ -111,6 +111,42 @@ object RouteSignalPrefetch {
         pendingViewport = bounds
     }
 
+    /**
+     * E4 pan-ahead wake: store the bounds AND start fetching when visible windows are
+     * still unanswered and no batch is running (paused/partial/backed-off states included,
+     * subject to the timed backoff). Not started yet for this route -> [warm].
+     */
+    fun prioritizeViewport(scope: CoroutineScope, route: Route, bounds: SignalBounds?) {
+        pendingViewport = bounds
+        ownerScope = scope
+        if (key != route.id) {
+            warm(scope, route)
+            return
+        }
+        if (bounds == null || job != null) return
+        val plan = plannedWindows ?: run {
+            warm(scope, route)
+            return
+        }
+        val hasUnansweredVisible = plan.any { w -> w.first !in answered && w.second.any { bounds.contains(it) } }
+        if (!hasUnansweredVisible) return
+        if (retryAttempt > 0 && nowMillis() < retryAfterAtMs) return
+        retryJob?.cancel()
+        retryJob = null
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                runBatches(route)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (key == route.id && coveredUntil < 0.0) publishCacheOrFailure(route)
+            } finally {
+                if (job === coroutineContext[Job]) job = null
+            }
+        }
+        job?.start()
+    }
+
     var status: Status = Status.IDLE
         private set
 

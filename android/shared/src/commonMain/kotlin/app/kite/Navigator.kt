@@ -216,11 +216,18 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             incidentsState = when {
                 !AppSettings.wazeOn -> DataSourceState.OFF
                 wazeLoading -> DataSourceState.LOADING
-                routeWaze.isEmpty() -> DataSourceState.UNAVAILABLE
+                routeWaze.isEmpty() -> {
+                    // E6: a recent successful fetch with no reports is CLEAR, not unavailable.
+                    val ws = Waze.lastStatus
+                    if (ws != null && ws.code == 200 && now() - ws.atMillis in 0..300_000L) {
+                        DataSourceState.CLEAR
+                    } else DataSourceState.UNAVAILABLE
+                }
                 routeWaze.any { now() - it.alert.reportedAtMillis in 0..300_000L } -> DataSourceState.LIVE
                 else -> DataSourceState.STALE
             },
-            incidentsUpdatedAtMs = routeWaze.maxOfOrNull { it.alert.reportedAtMillis },
+            incidentsUpdatedAtMs = routeWaze.maxOfOrNull { it.alert.reportedAtMillis }
+                ?: Waze.lastStatus?.atMillis,
             incidentsReason = null,
             routingAvailable = route.polyline.size >= 2,
             routingAttribution = when (route.source) {
@@ -1857,10 +1864,20 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         fasterRoute = fresh
         fasterOffer = offer
         fasterLimiter.recordOffer(now())
+        val czech = AppLanguageChoice.language == AppLanguage.CS
         when (choice.kind) {
-            FasterKind.SAME -> speak("Another route takes the same time. Tap Use it to take it.")
-            FasterKind.APPROX -> speak("Another route takes about the same time.")
-            FasterKind.FASTER -> speak("Found a faster route. It saves $minutes minutes.")
+            FasterKind.SAME -> speak(
+                if (czech) "Jiná trasa trvá stejně dlouho. Klepnutím ji použijte."
+                else "Another route takes the same time. Tap Use it to take it."
+            )
+            FasterKind.APPROX -> speak(
+                if (czech) "Jiná trasa trvá přibližně stejně dlouho."
+                else "Another route takes about the same time."
+            )
+            FasterKind.FASTER -> speak(
+                if (czech) "Našel jsem rychlejší trasu. Ušetří $minutes min."
+                else "Found a faster route. It saves $minutes minutes."
+            )
         }
         scope.launch {
             delay(FASTER_WAIT_MS)
