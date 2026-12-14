@@ -204,6 +204,23 @@ class RoadCache(private val file: String? = defaultFile) {
     /** Writes now, rather than a few seconds after the last answer. */
     fun flush() = save()
 
+    /** H5: drop every cached road/limit/camera/signal record, including the persisted file. */
+    fun clear() {
+        lock.locked {
+            store = Store()
+            file?.let { Disk.delete(it) }
+        }
+    }
+
+    /** H5 privacy summary: number of stored road/camera/signal records. */
+    fun recordCount(): Int = lock.locked {
+        val s = loaded()
+        s.ways.size + s.cameras.size + s.signals.size
+    }
+
+    /** H5 privacy summary: on-disk size of the cache file when one is configured. */
+    fun cachedBytes(): Long = file?.let { Disk.read(it)?.size?.toLong() } ?: 0L
+
     /**
      * A live viewport answer is the whole truth inside its box: a signal the map no longer holds
      * must not come back from the cache on the next launch. Only the answered box is touched.

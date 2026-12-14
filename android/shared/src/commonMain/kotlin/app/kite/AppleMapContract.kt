@@ -346,6 +346,8 @@ private fun normalizeOverlayPolylines(items: List<MapPolylineItem>): List<MapPol
 data class MapRenderSnapshot(
     val dark: Boolean,
     val satellite: Boolean,
+    /** H3: non-null key shared with MapLibre: classic, arrow_3d, car or walking_compass. */
+    val locationMarkerStyle: String,
     val satelliteLabels: Boolean,
     val realisticTerrain: Boolean,
     val mutedBasemap: Boolean,
@@ -1310,6 +1312,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
     return MapRenderSnapshot(
         dark = dark,
         satellite = s.satellite,
+        locationMarkerStyle = s.locationMarkerStyle.key,
         satelliteLabels = s.satelliteLabels,
         realisticTerrain = s.appleTerrain && !navigating,
         mutedBasemap = s.mutedBasemap && !s.satellite,

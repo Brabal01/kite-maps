@@ -117,6 +117,11 @@ fun toRadians(deg: Double): Double = deg * kotlin.math.PI / 180.0
 /** A folder for files Kite keeps (police history...); not cleared by the phone. */
 expect fun filesDir(): String
 
+/** H6: contextual notification-permission request used by onboarding. */
+expect object NotificationPermission {
+    fun request(onResult: (Boolean) -> Unit)
+}
+
 /** Official Google Places API key configured for iOS Places UI Kit, or null if not supplied. */
 expect val googlePlacesApiKey: String?
 

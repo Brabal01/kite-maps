@@ -131,3 +131,12 @@ actual object Dictation {
 
     actual fun stop() { pending = null }
 }
+
+actual object NotificationPermission {
+    actual fun request(onResult: (Boolean) -> Unit) {
+        val enabled = runCatching {
+            androidx.core.app.NotificationManagerCompat.from(AndroidHost.app).areNotificationsEnabled()
+        }.getOrDefault(false)
+        onResult(enabled)
+    }
+}

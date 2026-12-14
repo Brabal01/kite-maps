@@ -192,3 +192,15 @@ actual object Dictation {
     private fun after(ms: Long, block: () -> Unit) =
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC.toLong()), dispatch_get_main_queue(), block)
 }
+
+actual object NotificationPermission {
+    actual fun request(onResult: (Boolean) -> Unit) {
+        runCatching {
+            platform.UserNotifications.UNUserNotificationCenter.currentNotificationCenter()
+                .requestAuthorizationWithOptions(
+                    platform.UserNotifications.UNAuthorizationOptionAlert or
+                        platform.UserNotifications.UNAuthorizationOptionSound,
+                ) { granted, _ -> onResult(granted) }
+        }.onFailure { onResult(false) }
+    }
+}

@@ -3830,6 +3830,71 @@ class AppModel {
         mapTick++
     }
 
+    // ---- H5 granular privacy clear actions ----
+
+    fun clearTripHistory() {
+        settings.tripHistory = TripHistoryStore.clearAll()
+        mapTick++
+    }
+
+    fun clearRecents() {
+        settings.recents = emptyList()
+        settings.recentPlaces = emptyList()
+        mapTick++
+    }
+
+    /** Saved places/collections only; Home/Work survive unless explicitly included. */
+    fun clearSavedPlacesAndCollections(clearHomeWork: Boolean = false) {
+        settings.saved = emptyList()
+        settings.placeCollections = emptyList()
+        if (clearHomeWork) {
+            settings.home = null
+            settings.work = null
+        }
+        mapTick++
+    }
+
+    /** Map/road cache for both renderers plus downloaded offline regions; places/history untouched. */
+    fun clearMapAndOfflineCache() {
+        clearAllOfflineRegions()
+        RoadCache.shared.clear()
+        mapTick++
+    }
+
+    /** The exact live counts/sizes shown in the privacy confirmations. */
+    fun privacyDataState(): PrivacyDataState = PrivacyDataState(
+        tripHistory = settings.tripHistory.map { it.id },
+        recents = settings.recents,
+        recentPlaces = settings.recentPlaces.map { it.id },
+        saved = settings.saved.map { it.id },
+        collections = settings.placeCollections.map { it.id },
+        home = settings.home?.id,
+        work = settings.work?.id,
+        offlineRegions = settings.offlineRegions.map { it.id },
+        offlineBytes = OfflineRegionStore.totalActualBytes(settings.offlineRegions),
+        mapCacheEntries = RoadCache.shared.recordCount(),
+        mapCacheBytes = RoadCache.shared.cachedBytes(),
+    )
+
+    // ---- H6 onboarding ----
+
+    fun hasReturningUserData(): Boolean = OnboardingPolicy.hasReturningUserData(
+        savedPlaces = settings.saved.size,
+        homeSet = settings.home != null,
+        workSet = settings.work != null,
+        tripHistory = settings.tripHistory.size,
+        recents = settings.recents.size,
+        recentPlaces = settings.recentPlaces.size,
+    )
+
+    /** Upgraded returning users are never shown onboarding and never have data reset. */
+    fun reconcileOnboarding() {
+        if (OnboardingPolicy.shouldAutoMarkWelcomed(settings.welcomed, hasReturningUserData())) {
+            settings.welcomed = true
+            mapTick++
+        }
+    }
+
     /** G12: route weather at ETA checkpoints (Open-Meteo, CC BY 4.0). */
     var routeWeather by mutableStateOf<RouteWeather?>(null); private set
     private var weatherRouteKey: String? = null

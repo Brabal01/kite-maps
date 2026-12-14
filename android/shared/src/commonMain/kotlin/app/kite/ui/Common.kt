@@ -722,7 +722,8 @@ fun Shortcuts(model: AppModel, done: () -> Unit) {
     val s = AppSettings
     var expanded by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
-    val order = s.quickShortcutOrder
+    val config = s.quickShortcutOrder
+    val order = config.order
     fun label(id: QuickShortcutId): String = when (id) {
         QuickShortcutId.HOME -> "Home"
         QuickShortcutId.WORK -> "Work"
@@ -800,7 +801,7 @@ fun Shortcuts(model: AppModel, done: () -> Unit) {
             }
             if (editing) {
                 Box(
-                    Modifier.heightIn(min = 44.dp).clip(CircleShape).tap { s.quickShortcutOrder = QuickShortcuts.reset() }.padding(horizontal = KSpace.sm),
+                    Modifier.heightIn(min = 44.dp).clip(CircleShape).tap { s.quickShortcutOrder = QuickShortcuts.resetConfig() }.padding(horizontal = KSpace.sm),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -814,14 +815,19 @@ fun Shortcuts(model: AppModel, done: () -> Unit) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(label(id), color = primaryText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
-                        s.quickShortcutOrder = QuickShortcuts.move(order, id, -1)
+                        s.quickShortcutOrder = QuickShortcuts.move(config, id, -1)
                     }.semantics { contentDescription = "Move ${label(id)} earlier" }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowUp, null, tint = primaryText, modifier = Modifier.size(22.dp))
                     }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
-                        s.quickShortcutOrder = QuickShortcuts.move(order, id, 1)
+                        s.quickShortcutOrder = QuickShortcuts.move(config, id, 1)
                     }.semantics { contentDescription = "Move ${label(id)} later" }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowDown, null, tint = primaryText, modifier = Modifier.size(22.dp))
+                    }
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                        s.quickShortcutOrder = QuickShortcuts.hide(config, id)
+                    }.semantics { contentDescription = "Hide ${label(id)}" }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.VisibilityOff, null, tint = secondaryText, modifier = Modifier.size(20.dp))
                     }
                 }
             }

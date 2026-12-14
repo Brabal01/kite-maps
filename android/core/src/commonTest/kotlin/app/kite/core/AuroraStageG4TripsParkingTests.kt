@@ -244,9 +244,9 @@ class AuroraStageG4TripsParkingTests {
         val keys = SettingsPreferenceContract.specs.map { it.key }
         assertEquals(
             listOf("privateMode", "tripHistory", "parkingTimer", "parkingNote", "evProfile", "placeCollections", "travelMode"),
-            keys.takeLast(7),
+            keys.subList(keys.lastIndex - 8, keys.lastIndex - 1),
         )
-        assertEquals("offlineRegions", keys[keys.lastIndex - 7])
+        assertEquals("offlineRegions", keys[keys.lastIndex - 9])
         assertEquals("false", SettingsPreferenceContract.spec("privateMode")?.defaultValue)
         assertEquals("[]", SettingsPreferenceContract.spec("tripHistory")?.defaultValue)
         assertEquals("null", SettingsPreferenceContract.spec("parkingTimer")?.defaultValue)

@@ -6,7 +6,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as CColor
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
 import androidx.compose.ui.graphics.Path
@@ -17,6 +16,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
+import app.kite.core.LocationMarkerStyle
+import app.kite.core.LocationMarkerStyles
+import app.kite.core.MarkerBackdrop
 import app.kite.core.Place
 import app.kite.core.PoiCategory
 import app.kite.core.WazeAlert
@@ -116,13 +118,14 @@ object MapIcons {
         cv.restore()
     }
 
-    fun register(style: Style, dark: Boolean) {
+    fun register(style: Style, dark: Boolean, markerStyle: LocationMarkerStyle = AppSettings.locationMarkerStyle, satellite: Boolean = false) {
         for (k in kinds) style.addImage(k.name, dot(k.icon, k.color))
         style.addImage("pin-selected", selectedPin())
         style.addImage("transit-boarding-ring", boardingRing())
         style.addImage("pin-origin", originDot())
-        style.addImage("puck", puck(dark))
-        style.addImage("me-dot", meDot())
+        val backdrop = markerBackdrop(dark, satellite)
+        style.addImage("puck", puck(dark, markerStyle, backdrop))
+        style.addImage("me-dot", userMarker(dark, markerStyle, backdrop))
         style.addImage("me-heading", meHeading())
         style.addImage("me-cone", meCone())
         // Aurora route time bubbles: blue gradient tone for selected, deep navy for alternatives.
@@ -318,27 +321,99 @@ object MapIcons {
         cv.drawOval(RectF(4f, 4f, 18f, 18f), paint(c(0x0055FF), Fill.STROKE, 4f))
     }
 
-    /** Standard Aurora navigation arrow (blue-cyan gradient, used for both driving and walking). */
-    fun puck(@Suppress("UNUSED_PARAMETER") dark: Boolean) = image(76f, 76f) { cv ->
-        val outline = Path().apply { moveTo(38f, 13f); lineTo(58f, 60f); lineTo(38f, 50f); lineTo(18f, 60f); close() }
-        cv.save(); cv.translate(0f, 2f)
-        cv.drawPath(outline, paint(c(0x000000, 0.22f), Fill.STROKE, 8f))
-        cv.restore()
-        cv.drawPath(outline, paint(Color.WHITE, Fill.STROKE, 5f))
-        cv.drawPath(outline, Paint().apply {
-            isAntiAlias = true
-            shader = LinearGradientShader(Offset(38f, 13f), Offset(52f, 60f), listOf(CColor(c(0x009FF5)), CColor(c(0x0055FF))))
-        })
-        val shade = Path().apply { moveTo(38f, 13f); lineTo(58f, 60f); lineTo(38f, 50f); close() }
-        cv.drawPath(shade, paint(c(0x002B88, 0.28f)))
+    fun markerBackdrop(dark: Boolean, satellite: Boolean): MarkerBackdrop = when {
+        satellite -> MarkerBackdrop.SATELLITE
+        dark -> MarkerBackdrop.DARK
+        else -> MarkerBackdrop.LIGHT
     }
 
-    /** You, off a route: Aurora blue dot in a white ring, with a soft shadow. */
-    fun meDot() = image(26f, 26f) { cv ->
-        cv.drawOval(RectF(2f, 3f, 24f, 25f), paint(c(0x000000, 0.18f)))
-        cv.drawOval(RectF(2f, 2f, 24f, 24f), paint(Color.WHITE))
-        cv.drawOval(RectF(5.5f, 5.5f, 20.5f, 20.5f), paint(c(0x0055FF)))
+    /** H3: style-aware navigation puck, strictly centred at (w/2, h/2). */
+    fun puck(
+        @Suppress("UNUSED_PARAMETER") dark: Boolean,
+        style: LocationMarkerStyle = AppSettings.locationMarkerStyle,
+        backdrop: MarkerBackdrop = MarkerBackdrop.LIGHT,
+    ) = image(76f, 76f) { cv ->
+        val spec = LocationMarkerStyles.spec(style, backdrop)
+        val cx = 38f
+        val cy = 38f
+        when (style) {
+            LocationMarkerStyle.CLASSIC, LocationMarkerStyle.ARROW_3D -> {
+                val outline = Path().apply {
+                    moveTo(cx, cy - 28f); lineTo(cx + 22f, cy + 24f)
+                    lineTo(cx, cy + 14f); lineTo(cx - 22f, cy + 24f); close()
+                }
+                val shadow = Path().apply {
+                    moveTo(cx, cy - 26f); lineTo(cx + 22f, cy + 26f)
+                    lineTo(cx, cy + 16f); lineTo(cx - 22f, cy + 26f); close()
+                }
+                cv.drawPath(shadow, paint(c(spec.shadow, 0.35f)))
+                cv.drawPath(outline, paint(c(spec.rim), Fill.STROKE, 6f))
+                if (style == LocationMarkerStyle.CLASSIC) {
+                    cv.drawPath(outline, paint(c(spec.fill)))
+                } else {
+                    cv.drawPath(outline, paint(c(spec.fill)))
+                    val shade = Path().apply {
+                        moveTo(cx, cy - 28f); lineTo(cx + 22f, cy + 24f)
+                        lineTo(cx, cy + 14f); close()
+                    }
+                    cv.drawPath(shade, paint(c(spec.rim, 0.28f)))
+                }
+            }
+            LocationMarkerStyle.CAR -> {
+                cv.drawCircle(cx, cy, 25f, paint(c(spec.shadow, 0.35f)))
+                cv.drawCircle(cx, cy, 23f, paint(c(spec.rim)))
+                cv.drawCircle(cx, cy, 18.5f, paint(c(spec.fill)))
+                drawIcon(cv, Icons.Filled.DirectionsCar, RectF(cx - 12f, cy - 12f, cx + 12f, cy + 12f), Color.WHITE)
+            }
+            LocationMarkerStyle.WALKING_COMPASS -> {
+                cv.drawCircle(cx, cy, 26f, paint(c(spec.shadow, 0.35f)))
+                cv.drawCircle(cx, cy, 24f, paint(c(spec.rim)))
+                cv.drawCircle(cx, cy, 19.5f, paint(c(spec.fill)))
+                cv.drawCircle(cx, cy, 15f, paint(Color.WHITE, Fill.STROKE, 1.8f))
+                drawIcon(cv, Icons.Filled.DirectionsWalk, RectF(cx - 11f, cy - 11f, cx + 11f, cy + 11f), Color.WHITE)
+            }
+        }
     }
+
+    /** H3: browse user marker in all four styles, centred at (w/2, h/2). */
+    fun userMarker(
+        @Suppress("UNUSED_PARAMETER") dark: Boolean,
+        style: LocationMarkerStyle = AppSettings.locationMarkerStyle,
+        backdrop: MarkerBackdrop = MarkerBackdrop.LIGHT,
+    ) = image(38f, 38f) { cv ->
+        val spec = LocationMarkerStyles.spec(style, backdrop)
+        val cx = 19f
+        val cy = 19f
+        when (style) {
+            LocationMarkerStyle.CLASSIC -> {
+                cv.drawCircle(cx, cy + 1.2f, 13f, paint(c(spec.shadow, 0.28f)))
+                cv.drawCircle(cx, cy, 13f, paint(c(spec.rim)))
+                cv.drawCircle(cx, cy, 9f, paint(c(spec.fill)))
+            }
+            LocationMarkerStyle.ARROW_3D -> {
+                val p = Path().apply {
+                    moveTo(cx, cy - 13f); lineTo(cx + 10f, cy + 12f)
+                    lineTo(cx, cy + 7f); lineTo(cx - 10f, cy + 12f); close()
+                }
+                cv.drawPath(p, paint(c(spec.rim), Fill.STROKE, 4f))
+                cv.drawPath(p, paint(c(spec.fill)))
+            }
+            LocationMarkerStyle.CAR -> {
+                cv.drawCircle(cx, cy, 14f, paint(c(spec.rim)))
+                cv.drawCircle(cx, cy, 11f, paint(c(spec.fill)))
+                drawIcon(cv, Icons.Filled.DirectionsCar, RectF(cx - 7.5f, cy - 7.5f, cx + 7.5f, cy + 7.5f), Color.WHITE)
+            }
+            LocationMarkerStyle.WALKING_COMPASS -> {
+                cv.drawCircle(cx, cy, 14f, paint(c(spec.rim)))
+                cv.drawCircle(cx, cy, 11f, paint(c(spec.fill)))
+                cv.drawCircle(cx, cy, 8f, paint(Color.WHITE, Fill.STROKE, 1.4f))
+                drawIcon(cv, Icons.Filled.DirectionsWalk, RectF(cx - 7f, cy - 7f, cx + 7f, cy + 7f), Color.WHITE)
+            }
+        }
+    }
+
+    /** Backwards name kept for existing map layers. */
+    fun meDot(): ImageBitmap = userMarker(false)
 
     /** The pointer round your dot, the way you're going (drawn pointing up, the map turns it). */
     fun meHeading() = image(48f, 48f) { cv ->
@@ -370,6 +445,14 @@ object MapIcons {
         cv.drawRoundRect(r, 12f, 12f, paint(stroke, Fill.STROKE, 1.5f))
     }
 
-    /** The puck again, for after a light/dark switch. */
-    fun swapPuck(style: Style, dark: Boolean) { style.addImage("puck", puck(dark)) }
+    /** Redraw the marker bitmaps for a dark/satellite/style change. */
+    fun swapLocationMarker(style: Style, dark: Boolean, markerStyle: LocationMarkerStyle, satellite: Boolean) {
+        val backdrop = markerBackdrop(dark, satellite)
+        style.addImage("puck", puck(dark, markerStyle, backdrop))
+        style.addImage("me-dot", userMarker(dark, markerStyle, backdrop))
+    }
+
+    fun swapPuck(style: Style, dark: Boolean) {
+        swapLocationMarker(style, dark, AppSettings.locationMarkerStyle, AppSettings.satellite)
+    }
 }

@@ -10,6 +10,18 @@ import kotlin.math.max
  */
 enum class QuickShortcutId { HOME, WORK, PARKING, FUEL, FOOD, MORE }
 
+/**
+ * H4 visible order plus the shortcuts the user pinned away. MORE is a control, not a pinning
+ * choice: it always stays available so a collapsed strip can always expand.
+ */
+data class QuickShortcutConfig(
+    val order: List<QuickShortcutId> = QuickShortcuts.DEFAULT_ORDER,
+    val hidden: Set<QuickShortcutId> = emptySet(),
+) {
+    val isDefault: Boolean get() = order == QuickShortcuts.DEFAULT_ORDER && hidden.isEmpty()
+    fun isVisible(id: QuickShortcutId): Boolean = id !in hidden && id in order
+}
+
 object QuickShortcuts {
     val DEFAULT_ORDER: List<QuickShortcutId> = QuickShortcutId.entries
 
@@ -23,7 +35,42 @@ object QuickShortcuts {
 
     fun serialize(order: List<QuickShortcutId>): String = order.joinToString(",") { it.name }
 
-    /** Move one shortcut by [direction] (−1 earlier, +1 later), clamped at the edges. */
+    /** H4: parse visible order and `!ID` hidden tokens; old values stay valid. */
+    fun parseConfig(stored: String?): QuickShortcutConfig {
+        if (stored.isNullOrBlank() || stored.trim().equals("default", ignoreCase = true)) {
+            return QuickShortcutConfig()
+        }
+        val visible = mutableListOf<QuickShortcutId>()
+        val hidden = linkedSetOf<QuickShortcutId>()
+        for (raw in stored.split(",")) {
+            val token = raw.trim()
+            if (token.isEmpty()) continue
+            val isHidden = token.startsWith("!")
+            val name = if (isHidden) token.drop(1).trim() else token
+            val id = QuickShortcutId.entries.firstOrNull { it.name == name.uppercase() } ?: continue
+            if (isHidden) {
+                if (id != QuickShortcutId.MORE) hidden += id
+            } else if (id !in visible) {
+                visible += id
+            }
+        }
+        if (visible.isEmpty() && hidden.isEmpty()) return QuickShortcutConfig()
+        // Existing orders that omitted entries keep the historical append-missing behaviour.
+        for (id in DEFAULT_ORDER) {
+            if (id !in visible && id !in hidden) visible += id
+        }
+        return QuickShortcutConfig(order = visible, hidden = hidden)
+    }
+
+    fun serializeConfig(config: QuickShortcutConfig): String {
+        if (config.isDefault) return "default"
+        val visible = config.order.filter { it !in config.hidden }
+        val hidden = DEFAULT_ORDER.filter { it in config.hidden && it != QuickShortcutId.MORE }
+        if (visible.isEmpty() && hidden.isEmpty()) return "default"
+        return (visible.map { it.name } + hidden.map { "!${it.name}" }).joinToString(",")
+    }
+
+    /** Move one visible shortcut by [direction] (−1 earlier, +1 later), clamped at the edges. */
     fun move(order: List<QuickShortcutId>, id: QuickShortcutId, direction: Int): List<QuickShortcutId> {
         val from = order.indexOf(id)
         if (from < 0 || direction == 0) return order
@@ -34,7 +81,31 @@ object QuickShortcuts {
         return next
     }
 
+    fun move(config: QuickShortcutConfig, id: QuickShortcutId, direction: Int): QuickShortcutConfig =
+        config.copy(order = move(config.order.filter { it !in config.hidden }, id, direction))
+
+    /** Pin a shortcut visible again; it returns at the end of the visible order. */
+    fun show(config: QuickShortcutConfig, id: QuickShortcutId): QuickShortcutConfig {
+        if (id == QuickShortcutId.MORE) return config
+        val order = config.order.filter { it !in config.hidden }
+        return config.copy(
+            order = (order + id).distinct(),
+            hidden = config.hidden - id,
+        )
+    }
+
+    /** Unpin a shortcut; MORE always stays visible. Hiding everything leaves a clean MORE-only strip. */
+    fun hide(config: QuickShortcutConfig, id: QuickShortcutId): QuickShortcutConfig {
+        if (id == QuickShortcutId.MORE) return config
+        return config.copy(
+            order = config.order.filter { it != id },
+            hidden = config.hidden + id,
+        )
+    }
+
     fun reset(): List<QuickShortcutId> = DEFAULT_ORDER
+
+    fun resetConfig(): QuickShortcutConfig = QuickShortcutConfig()
 }
 
 /**

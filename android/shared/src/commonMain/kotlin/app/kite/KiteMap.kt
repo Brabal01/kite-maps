@@ -213,7 +213,7 @@ class KiteMap(private val model: AppModel) {
             val st = Style(b)
             for (l in st.layers) if (l.isSymbol) originalLabels[l.id] = Triple(l.textColor, l.textHaloColor, l.textHaloWidth)
             MapStyler.reset()
-            MapIcons.register(st, dark)
+            MapIcons.register(st, dark, AppSettings.locationMarkerStyle, AppSettings.satellite)
             addVelaLayers(st)
             style = st
             styleReady = false
@@ -264,7 +264,7 @@ class KiteMap(private val model: AppModel) {
         m.style = st
         styleReady = true
         styledDriving = null
-        trafficDimmed = null; lastResultsKey = ""; lastRouteKey = ""; lastRouteLabelKey = ""; lastMineKey = ""; lastPuckKey = ""; lastHeadKey = ""; lastNextRoadKey = ""; lastCameraKey = ""; lastSignalsKey = ""; lastWazeKey = ""; lastLiveKey = ""; lastMeKey = ""
+        trafficDimmed = null; lastResultsKey = ""; lastRouteKey = ""; lastRouteLabelKey = ""; lastMineKey = ""; lastPuckKey = ""; lastHeadKey = ""; lastNextRoadKey = ""; lastCameraKey = ""; lastSignalsKey = ""; lastWazeKey = ""; lastLiveKey = ""; lastMeKey = ""; lastMarkerStyleKey = ""
         LocationService.last?.let { pushFix(it) }
         render()
         loadCameras(m); loadWazeCameras(m); loadWaze(m); loadLiveCams(m)
@@ -301,6 +301,7 @@ class KiteMap(private val model: AppModel) {
     }
 
     private var lastMeKey = ""
+    private var lastMarkerStyleKey = ""
 
     /** Your blue dot (off a route; while navigating the car arrow shows instead). */
     fun pushFix(f: Fix) {
@@ -395,7 +396,7 @@ class KiteMap(private val model: AppModel) {
             for (l in style.layers) if (l.isSymbol) originalLabels[l.id]?.let { l.setProperties(it.first, it.second, it.third) }
         }
         MapStyler.apply(style, dark)
-        MapIcons.swapPuck(style, dark)
+        MapIcons.swapLocationMarker(style, dark, AppSettings.locationMarkerStyle, AppSettings.satellite)
         // Background transit has no casing layer in either engine (Stage A parity); legibility
         // comes from the policy colour floor instead of a second stroke.
         val text = if (dark) c(0xE8EAED) else c(0x202124)
@@ -897,6 +898,14 @@ class KiteMap(private val model: AppModel) {
         renderPasses++
         val s = model.settings
         val navigating = model.nav != null
+        // H3: a marker-style change redraws the registered bitmaps immediately on MapLibre.
+        val markerStyleKey = "${s.locationMarkerStyle.key}:$dark:${s.satellite}"
+        if (markerStyleKey != lastMarkerStyleKey) {
+            lastMarkerStyleKey = markerStyleKey
+            MapIcons.swapLocationMarker(style, dark, s.locationMarkerStyle, s.satellite)
+            lastMeKey = ""
+            lastPuckKey = ""
+        }
         // The driving view with no route gets the driving map too, without the route line.
         val driving = navigating || model.cruise != null
         LocationService.last?.let { pushFix(it) } ?: run { if (lastMeKey != "") { lastMeKey = ""; setShape(style, "vela-me", emptyList()) } }

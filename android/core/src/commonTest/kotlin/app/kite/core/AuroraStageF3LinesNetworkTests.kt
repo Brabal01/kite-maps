@@ -262,17 +262,19 @@ class AuroraStageF3LinesNetworkTests {
         assertEquals(TransitLineColorMode.BY_TRANSPORT_TYPE, TransitLineColorMode.of("bogus"))
         assertEquals(TransitLineColorMode.OPERATOR_COLORS, TransitLineColorMode.of("operator"))
         assertEquals("operator", TransitLineColorMode.OPERATOR_COLORS.key)
-        // Historical keys untouched: the F-3 key sits after favoriteTransitLines
-        // (Stage G-3 appended offlineRegions after it, append-only).
+        // Historical keys untouched: the F-3 key sits after favoriteTransitLines. Later stages
+        // appended offlineRegions/G-4/G-6 keys and Stage H added navMetrics/locationMarkerStyle.
         val keys = SettingsPreferenceContract.specs.map { it.key }
-        assertEquals("travelMode", keys.last())
-        assertEquals("placeCollections", keys[keys.lastIndex - 1])
-        assertEquals("evProfile", keys[keys.lastIndex - 2])
-        assertEquals("parkingNote", keys[keys.lastIndex - 3])
-        assertEquals("parkingTimer", keys[keys.lastIndex - 4])
-        assertEquals("tripHistory", keys[keys.lastIndex - 5])
-        assertEquals("privateMode", keys[keys.lastIndex - 6])
-        assertEquals("offlineRegions", keys[keys.lastIndex - 7])
+        assertEquals("locationMarkerStyle", keys.last())
+        assertEquals("navMetrics", keys[keys.lastIndex - 1])
+        assertEquals("travelMode", keys[keys.lastIndex - 2])
+        assertEquals("placeCollections", keys[keys.lastIndex - 3])
+        assertEquals("evProfile", keys[keys.lastIndex - 4])
+        assertEquals("parkingNote", keys[keys.lastIndex - 5])
+        assertEquals("parkingTimer", keys[keys.lastIndex - 6])
+        assertEquals("tripHistory", keys[keys.lastIndex - 7])
+        assertEquals("privateMode", keys[keys.lastIndex - 8])
+        assertEquals("offlineRegions", keys[keys.lastIndex - 9])
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
     }
 

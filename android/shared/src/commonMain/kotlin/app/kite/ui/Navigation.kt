@@ -719,15 +719,33 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         } else {
                             val left = nav.progress?.remainingSeconds ?: nav.route.durationSeconds
                             val arrival = arrivalParts(left)
+                            val primary = NavMetricsPolicy.primaryMetrics(AppSettings.navMetrics)
+                            val showTime = NavMetric.REMAINING_TIME in primary
+                            val showDistance = NavMetric.REMAINING_DISTANCE in primary
+                            val showEta = NavMetric.ETA in primary
+                            val showEtaColumn = showEta && !tripStacked && (showTime || showDistance)
                             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
-                                Text(if (quickControls) Fmt.shortDuration(left) else Fmt.duration(left),
-                                    fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark),
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(Fmt.distance(nav.progress?.remainingMeters ?: nav.route.distanceMeters),
-                                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                when {
+                                    showTime -> Text(if (quickControls) Fmt.shortDuration(left) else Fmt.duration(left),
+                                        fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    showEta -> {
+                                        Text("ETA", fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                            color = Aurora.mint(dark), lineHeight = 14.sp)
+                                        Text(arrival.first + arrival.second,
+                                            fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                if (showDistance) Text(
+                                    Fmt.distance(nav.progress?.remainingMeters ?: nav.route.distanceMeters),
+                                    fontSize = if (showTime) 13.sp else 21.sp,
+                                    fontWeight = if (showTime) FontWeight.Medium else FontWeight.ExtraBold,
+                                    color = if (showTime) secondaryText else primaryText,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            if (!tripStacked) {
+                            if (showEtaColumn) {
                                 // Width-budgeted from the measured text width: the arrival column
                                 // must never squeeze the duration column out at compact widths.
                                 if (quickControls) Box(Modifier.width(1.dp).height(34.dp).background(Aurora.border(dark)))
@@ -756,7 +774,10 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 tint = primaryText, modifier = Modifier.size(26.dp))
                         }
                     }
-                    if (!nav.arrived && tripStacked) {
+                    if (!nav.arrived && tripStacked &&
+                        NavMetric.ETA in NavMetricsPolicy.primaryMetrics(AppSettings.navMetrics) &&
+                        NavMetricsPolicy.primaryMetrics(AppSettings.navMetrics) != listOf(NavMetric.ETA)
+                    ) {
                         Row(
                             Modifier.fillMaxWidth().height(tripArrivalHeight)
                                 .padding(horizontal = NavHudLayout.TripPanelLayout.ROW_HORIZONTAL_PADDING_DP.dp),
@@ -782,6 +803,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                             .padding(horizontal = 14.dp).padding(top = 2.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        NavMetricBadges(nav, model, sheetWidth.value)
                         when {
                             confirmEnd && !nav.arrived -> EndTripCard(nav.destination.name,
                                 onKeep = { confirmEnd = false; expanded = false },
@@ -2484,6 +2506,46 @@ private fun TripItinerarySummary(nav: Navigator, onOpen: () -> Unit) {
                     },
                     fontSize = 11.sp, color = secondaryText, maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * H2 supplementary metrics inside the bottom panel. Width-budgeted and single-line; unavailable
+ * values are dropped instead of showing fake zeros. Critical guidance lives above and is never
+ * touched by this row.
+ */
+@Composable
+private fun NavMetricBadges(nav: Navigator, model: AppModel, widthDp: Float) {
+    val metrics = NavMetricsPolicy.compactMetrics(AppSettings.navMetrics, widthDp)
+    if (metrics.isEmpty()) return
+    val dark = LocalDark.current
+    val elevation = model.routeElevation?.takeIf { model.elevationRouteId == nav.route.id }
+    val values = metrics.mapNotNull { metric ->
+        when (metric) {
+            NavMetric.CURRENT_SPEED ->
+                if (nav.speedKnownNow) "${Fmt.speed(nav.speedMps)} ${Fmt.speedUnit}" else null
+            NavMetric.NEXT_SPEED_LIMIT -> nav.speedLimitKmh?.let {
+                "${NavText.pick("limit", "limit")} ${Fmt.speed(it)}"
+            }
+            NavMetric.ELEVATION_GAIN -> elevation?.ascentMeters?.takeIf { it > 0.5 }?.let {
+                "+${Fmt.distance(it)}"
+            }
+            else -> null
+        }
+    }
+    if (values.isEmpty()) return
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        values.forEach { value ->
+            Row(
+                Modifier.weight(1f).heightIn(min = 28.dp).clip(CircleShape)
+                    .background(Vela.chip(dark)).padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(value, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

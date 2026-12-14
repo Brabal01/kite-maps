@@ -476,7 +476,9 @@ fun SettingsPage(model: AppModel) {
             ) {
                 when (screen) {
                     SettingsSection.MENU -> SettingsMenu(summary) { screen = it }
+                    SettingsSection.APPEARANCE -> AppearanceSettings()
                     SettingsSection.DRIVING -> DrivingSettings()
+                    SettingsSection.VOICE_SOUND -> VoiceSoundSettings()
                     SettingsSection.TRANSIT -> PublicTransportSettings()
                     SettingsSection.CAMERAS -> CameraSettings()
                     SettingsSection.WAZE -> WazeSettings()
@@ -528,6 +530,7 @@ private fun settingsSummaryInput(lang: AppLanguage): SettingsSummaryInput {
         offlineBytesLabel = offlineBytesText(OfflineRegionStore.totalActualBytes(s.offlineRegions)),
         tripHistoryLabel = if (s.tripHistory.isEmpty()) "" else
             SettingsText.pick("${s.tripHistory.size} cest", "${s.tripHistory.size} trips", lang),
+        voiceLabel = if (s.voice) SettingsText.pick("Zapnuto", "On", lang) else SettingsText.pick("Vypnuto", "Off", lang),
     )
 }
 
@@ -696,30 +699,48 @@ private fun SettingsMenu(summary: SettingsSummaryInput, open: (SettingsSection) 
             Icon(Icons.Filled.Close, "Clear search")
         } })
     val needle = foldAccents(query.trim().lowercase())
-    var matched = false
-    SettingsMenuModel.groups.forEach { group ->
-        val sections = group.items.filter { section ->
-            val text = listOfNotNull(group.title.text(lang), section.title.text(lang), SettingsCopy.detail(section, lang),
-                SettingsSummaries.menuValue(section, summary, lang)).joinToString(" ")
-            needle.isBlank() || foldAccents(text.lowercase()).contains(needle)
+    if (needle.isBlank()) {
+        SettingsMenuModel.groups.forEach { group ->
+            SettingsGroup(group.title.text(lang)) {
+                group.items.forEachIndexed { index, section ->
+                    SettingsActionRow(
+                        title = section.title.text(lang),
+                        role = section.role,
+                        detail = SettingsCopy.detail(section, lang),
+                        value = SettingsSummaries.menuValue(section, summary, lang),
+                        onClick = { open(section) },
+                    )
+                    if (index != group.items.lastIndex) RowDivider()
+                }
+            }
         }
+        return
+    }
+    val allSections = SettingsMenuModel.menuSections + SettingsMenuModel.aboutChildren
+    val summaries = allSections.associateWith { SettingsSummaries.menuValue(it, summary, lang) }
+    val matches = SettingsSearchIndex.search(query, lang, summaries)
+    if (matches.isEmpty()) {
+        Text(SettingsText.pick("Žádné odpovídající nastavení", "No matching settings", lang),
+            modifier = Modifier.padding(12.dp), color = secondaryText)
+        return
+    }
+    SettingsMenuModel.groups.forEach { group ->
+        val sections = matches.filter { it.groupTitle == group.title }
         if (sections.isEmpty()) return@forEach
-        matched = true
         SettingsGroup(group.title.text(lang)) {
-            sections.forEachIndexed { index, section ->
+            sections.forEachIndexed { index, match ->
+                val hints = match.matchedItems.take(2).joinToString(" · ") { it.text(lang) }
                 SettingsActionRow(
-                    title = section.title.text(lang),
-                    role = section.role,
-                    detail = SettingsCopy.detail(section, lang),
-                    value = SettingsSummaries.menuValue(section, summary, lang),
-                    onClick = { open(section) },
+                    title = match.section.title.text(lang),
+                    role = match.section.role,
+                    detail = hints.ifBlank { match.detail },
+                    value = summaries[match.section],
+                    onClick = { open(match.section) },
                 )
                 if (index != sections.lastIndex) RowDivider()
             }
         }
     }
-    if (!matched) Text(SettingsText.pick("Žádné odpovídající nastavení", "No matching settings", lang),
-        modifier = Modifier.padding(12.dp), color = secondaryText)
 }
 
 @Composable
@@ -816,15 +837,224 @@ private fun DrivingSettings() {
             FeatureRole.AUTO_DRIVE, s.autoDrive,
         ) { s.autoDrive = it }
     }
-    SettingsGroup(SettingsText.pick("Hlas", "Voice", lang)) {
+    SettingsGroup(SettingsText.pick("Elektromobil", "Electric vehicle", lang)) {
+        val profile = s.evProfile
+        if (profile == null) {
+            SettingsActionRow(
+                SettingsText.pick("Přidat profil elektromobilu", "Add EV profile", lang),
+                FeatureRole.PREFERENCE,
+                detail = SettingsText.pick(
+                    "Uloží dojezd, stav baterie a konektory; nabíjecí karta na trase pak nabídne vhodné zastávky.",
+                    "Saves range, state of charge and connectors; the route EV card then suggests compatible stops.",
+                    lang,
+                ),
+                showChevron = false,
+                onClick = {
+                    s.evProfile = EvVehicleProfile(
+                        batteryKwh = 58.0, usableRangeKm = 250.0, currentSocPercent = 80,
+                        connectors = EvConnectorType.entries.toSet(), minPowerKw = 50,
+                    )
+                },
+            )
+        } else {
+            SettingsValueRow(
+                SettingsText.pick("Profil vozidla", "Vehicle profile", lang),
+                FeatureRole.PREFERENCE,
+                "${profile.usableRangeKm.toInt()} km · ${profile.currentSocPercent} %",
+                detail = SettingsText.pick(
+                    "${profile.connectors.size} konektorů · min. ${profile.minPowerKw} kW",
+                    "${profile.connectors.size} connectors · min ${profile.minPowerKw} kW",
+                    lang,
+                ),
+            )
+            RowDivider()
+            SettingsActionRow(
+                SettingsText.pick("Odebrat profil elektromobilu", "Remove EV profile", lang),
+                FeatureRole.PRIVACY, showChevron = false,
+            ) { s.evProfile = null }
+        }
+    }
+    SettingsGroup(SettingsText.pick("Zobrazení v panelu jízdy", "Trip panel metrics", lang)) {
+        SettingsValueRow(
+            SettingsText.pick("Hlavní souhrn", "Primary summary", lang),
+            FeatureRole.NAVIGATION,
+            NavMetricsPolicy.primaryMetrics(s.navMetrics)
+                .joinToString(" · ") { it.label(lang == AppLanguage.CS) },
+            detail = SettingsText.pick(
+                "Když vypnete čas, vzdálenost i ETA, zůstane vždy viditelný zbývající čas.",
+                "If time, distance and ETA are all off, remaining time stays visible so the row is never blank.",
+                lang,
+            ),
+        )
+        RowDivider()
+        NavMetric.entries.forEachIndexed { index, metric ->
+            ToggleRow(
+                metric.label(lang == AppLanguage.CS),
+                if (metric in NavMetricsConfig.PRIMARY) FeatureRole.NAVIGATION else FeatureRole.PREFERENCE,
+                metric in s.navMetrics,
+            ) { on ->
+                s.navMetrics = if (on) s.navMetrics + metric else s.navMetrics - metric
+            }
+            if (index != NavMetric.entries.lastIndex) RowDivider()
+        }
+    }
+}
+
+/** H1/H4: theme, language, units/travel mode and the full pinned-shortcut customization. */
+@Composable
+private fun AppearanceSettings() {
+    val s = AppSettings
+    val lang = SettingsText.language
+    SettingsGroup(SettingsText.pick("Vzhled", "Appearance", lang)) {
+        PickRow(SettingsText.pick("Motiv", "Theme", lang), FeatureRole.THEME,
+            s.theme, ThemeMode.entries.toList(), { SettingsText.theme(it, lang) }) { s.theme = it }
+        RowDivider()
+        ToggleRow(SettingsText.pick("Kontrastní navigace ve dne", "High-contrast navigation in daytime", lang),
+            FeatureRole.THEME, s.highContrastDayNav) { s.highContrastDayNav = it }
+    }
+    SettingsGroup(SettingsText.pick("Jazyk a jednotky", "Language & units", lang)) {
+        PickRow(SettingsText.pick("Jazyk", "Language", lang), FeatureRole.LANGUAGE,
+            s.appLanguage, AppLanguage.entries.toList(), { SettingsText.languageName(it) }) { s.appLanguage = it }
+        RowDivider()
+        PickRow(SettingsText.pick("Jednotky vzdálenosti", "Distance units", lang), FeatureRole.UNITS,
+            s.units, UnitsMode.entries.toList(), { SettingsText.units(it, lang) }) { s.units = it }
+        RowDivider()
+        PickRow(SettingsText.pick("Cestovní režim", "Travel mode", lang), FeatureRole.UNITS,
+            s.travelMode, TravelModeSetting.entries.toList(), { mode ->
+                when (mode) {
+                    TravelModeSetting.OFF -> SettingsText.pick("Vypnuto", "Off", lang)
+                    TravelModeSetting.AUTO -> SettingsText.pick("Automaticky podle země", "Auto by country", lang)
+                    TravelModeSetting.MANUAL_METRIC -> SettingsText.pick("Metrické", "Metric", lang)
+                    TravelModeSetting.MANUAL_IMPERIAL -> SettingsText.pick("Imperiální", "Imperial", lang)
+                }
+            }) { s.travelMode = it }
+    }
+    QuickShortcutSettings()
+}
+
+/** H4: pin/unpin, reorder and reset the Home shortcut strip with 44dp controls. */
+@Composable
+private fun QuickShortcutSettings() {
+    val s = AppSettings
+    val lang = SettingsText.language
+    val config = s.quickShortcutOrder
+    fun label(id: QuickShortcutId): String = when (id) {
+        QuickShortcutId.HOME -> SettingsText.pick("Domov", "Home", lang)
+        QuickShortcutId.WORK -> SettingsText.pick("Práce", "Work", lang)
+        QuickShortcutId.PARKING -> SettingsText.pick("Parkování", "Parking", lang)
+        QuickShortcutId.FUEL -> SettingsText.pick("Palivo", "Fuel", lang)
+        QuickShortcutId.FOOD -> SettingsText.pick("Jídlo", "Food", lang)
+        QuickShortcutId.MORE -> SettingsText.pick("Další", "More", lang)
+    }
+    SettingsGroup(
+        header = SettingsText.pick("Rychlé zkratky", "Quick shortcuts", lang),
+        footer = SettingsText.pick(
+            "Připněte nebo skryjte jednotlivé zkratky a změňte jejich pořadí. Zkratka Další zůstává vždy dostupná a změny se hned projeví na mapě.",
+            "Pin or hide individual shortcuts and change their order. More always stays available and changes appear on the map immediately.",
+            lang,
+        ),
+    ) {
+        val visible = config.order.filter { it !in config.hidden }
+        visible.forEachIndexed { index, id ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(label(id), fontSize = KType.body, fontWeight = FontWeight.Medium,
+                    color = primaryText, modifier = Modifier.weight(1f), maxLines = 1)
+                if (id != QuickShortcutId.MORE) {
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                        s.quickShortcutOrder = QuickShortcuts.move(config, id, -1)
+                    }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowUp, null, tint = if (index > 0) primaryText else secondaryText.copy(alpha = 0.35f),
+                            modifier = Modifier.size(20.dp))
+                    }
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                        s.quickShortcutOrder = QuickShortcuts.move(config, id, 1)
+                    }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowDown, null,
+                            tint = if (index < visible.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
+                            modifier = Modifier.size(20.dp))
+                    }
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                        s.quickShortcutOrder = QuickShortcuts.hide(config, id)
+                    }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.VisibilityOff, null, tint = secondaryText, modifier = Modifier.size(20.dp))
+                    }
+                } else {
+                    Text(SettingsText.pick("Vždy", "Always", lang), fontSize = 12.sp, color = secondaryText)
+                }
+            }
+            if (index != visible.lastIndex) RowDivider()
+        }
+        if (config.hidden.isNotEmpty()) {
+            RowDivider()
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(SettingsText.pick("Skryté zkratky", "Hidden shortcuts", lang),
+                    fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = secondaryText)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    config.hidden.sortedBy { it.ordinal }.forEach { id ->
+                        Row(
+                            Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(LocalDark.current))
+                                .tap { s.quickShortcutOrder = QuickShortcuts.show(config, id) }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Filled.Visibility, null, tint = secondaryText, modifier = Modifier.size(16.dp))
+                            Text(label(id), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
+                        }
+                    }
+                }
+            }
+        }
+        RowDivider()
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).tap {
+                s.quickShortcutOrder = QuickShortcuts.resetConfig()
+            }.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Filled.Refresh, null, tint = Aurora.accent(LocalDark.current), modifier = Modifier.size(20.dp))
+            Text(SettingsText.pick("Obnovit výchozí zkratky", "Reset shortcuts to default", lang),
+                fontSize = KType.body, fontWeight = FontWeight.SemiBold, color = primaryText)
+        }
+    }
+}
+
+/** H1: Voice & Sound owns every speech control, including the Waze voice toggle. */
+@Composable
+private fun VoiceSoundSettings() {
+    val s = AppSettings
+    val lang = SettingsText.language
+    SettingsGroup(
+        header = SettingsText.pick("Hlas", "Voice", lang),
+        footer = SettingsText.pick(
+            "Vypnutím hlasu se zruší i režim pouze upozornění. Hlasitost a četnost platí pro navigaci i výstrahy.",
+            "Turning voice off also clears alerts-only mode. Volume and frequency apply to guidance and alerts.",
+            lang,
+        ),
+    ) {
         ToggleRow(
             SettingsText.pick("Hlasová navigace", "Voice guidance", lang),
             FeatureRole.VOICE, s.voice,
-            detail = SettingsText.pick("Vypnutím zde zrušíte i režim pouze upozornění.", "Turning it off here also clears alerts-only mode.", lang),
-        ) {
-            // Switched here it means everything or nothing: "Alerts only" is the drive screen's button.
-            s.voice = it; s.voiceAlertsOnly = false
+        ) { on ->
+            s.voice = on
+            if (!on) s.voiceAlertsOnly = false
         }
+        RowDivider()
+        ToggleRow(
+            SettingsText.pick("Režim pouze upozornění", "Alerts-only mode", lang),
+            FeatureRole.VOICE, s.voiceAlertsOnly,
+            enabled = s.voice,
+            detail = if (s.voice) SettingsText.pick(
+                "Mluví jen výstrahy, ne odbočky.",
+                "Only warnings speak, not turn instructions.",
+                lang,
+            ) else SettingsText.pick("Zapněte hlasovou navigaci.", "Turn voice guidance on first.", lang),
+        ) { if (s.voice) s.voiceAlertsOnly = it }
         RowDivider()
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingLabel(SettingsText.pick("Četnost hlasu", "Voice frequency", lang), FeatureRole.VOICE)
@@ -855,6 +1085,17 @@ private fun DrivingSettings() {
                 },
             ) { s.voiceVolume = it }
         }
+    }
+    SettingsGroup(SettingsText.pick("Waze", "Waze", lang)) {
+        ToggleRow(
+            SettingsText.pick("Hlasová upozornění Waze", "Waze voice alerts", lang),
+            FeatureRole.VOICE, s.wazeVoice,
+            detail = SettingsText.pick(
+                "Policie a nehody mohou být ohlášeny i hlasem, pokud jsou hlášení Waze zapnutá.",
+                "Police and crashes may also be spoken when Waze road alerts are on.",
+                lang,
+            ),
+        ) { s.wazeVoice = it }
     }
 }
 
@@ -1092,33 +1333,35 @@ private fun MapSettings(model: AppModel) {
             }
         }
     }
-    SettingsGroup(SettingsText.pick("Vzhled a jednotky", "Appearance & units", lang)) {
-        PickRow(SettingsText.pick("Jazyk", "Language", lang), FeatureRole.LANGUAGE,
-            s.appLanguage, AppLanguage.entries.toList(), { SettingsText.languageName(it) }) { s.appLanguage = it }
-        RowDivider()
-        PickRow(SettingsText.pick("Motiv", "Theme", lang), FeatureRole.THEME,
-            s.theme, ThemeMode.entries.toList(), { SettingsText.theme(it, lang) }) { s.theme = it }
-        RowDivider()
-        ToggleRow(SettingsText.pick("Kontrastní navigace ve dne", "High-contrast navigation in daytime", lang),
-            FeatureRole.THEME, s.highContrastDayNav) { s.highContrastDayNav = it }
-        RowDivider()
+    SettingsGroup(
+        header = SettingsText.pick("Vrstvy a značky", "Layers & markers", lang),
+        footer = SettingsText.pick(
+            "Satelit a terén se týkají podkladu mapy. Značka polohy se mění okamžitě na obou vykreslovačích a zachovává přesný střed souřadnice.",
+            "Satellite and terrain control the basemap. The location marker changes immediately on both renderers and keeps its exact geographic centre.",
+            lang,
+        ),
+    ) {
         ToggleRow(SettingsText.pick("Satelitní / hybridní mapa", "Satellite / Hybrid map", lang),
             FeatureRole.SATELLITE, s.satellite) { s.satellite = it }
         RowDivider()
-        PickRow(SettingsText.pick("Jednotky vzdálenosti", "Distance units", lang), FeatureRole.UNITS,
-            s.units, UnitsMode.entries.toList(), { SettingsText.units(it, lang) }) { s.units = it }
+        ToggleRow(SettingsText.pick("Terén", "Terrain", lang), FeatureRole.TERRAIN,
+            if (appleMapsAvailable) s.appleTerrain else s.terrain) {
+            if (appleMapsAvailable) s.appleTerrain = it else s.terrain = it
+        }
         RowDivider()
-        PickRow(SettingsText.pick("Cestovní režim", "Travel mode", lang), FeatureRole.UNITS,
-            s.travelMode, TravelModeSetting.entries.toList(), { mode ->
-                when (mode) {
-                    TravelModeSetting.OFF -> SettingsText.pick("Vypnuto", "Off", lang)
-                    TravelModeSetting.AUTO -> SettingsText.pick("Automaticky podle země", "Auto by country", lang)
-                    TravelModeSetting.MANUAL_METRIC -> SettingsText.pick("Metrické", "Metric", lang)
-                    TravelModeSetting.MANUAL_IMPERIAL -> SettingsText.pick("Imperiální", "Imperial", lang)
+        PickRow(SettingsText.pick("3D a 2D mapa", "3D and 2D map", lang), FeatureRole.THREE_D,
+            s.driveLook, MapLook.entries.toList(), { look ->
+                when (look) {
+                    MapLook.TILTED -> SettingsText.pick("3D pohled", "3D view", lang)
+                    MapLook.FLAT -> SettingsText.pick("2D pohled", "2D view", lang)
+                    MapLook.NORTH -> SettingsText.pick("Sever nahoře", "North up", lang)
                 }
-            }) { s.travelMode = it }
+            }) { s.driveLook = it }
+        RowDivider()
         ToggleRow(SettingsText.pick("Tlačítko parkování na mapě", "Parking button on the map", lang),
             FeatureRole.PARKING, s.parkingButton) { s.parkingButton = it }
+        RowDivider()
+        LocationMarkerPicker { model.mapTick++ }
     }
     SettingsGroup(
         header = SettingsText.pick("Při jízdě", "While driving", lang),
@@ -1131,6 +1374,52 @@ private fun MapSettings(model: AppModel) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingLabel(SettingsText.pick("Přiblížení mapy při jízdě", "Map zoom while driving", lang), FeatureRole.ZOOM)
             Segmented(MapZoom.entries.toList(), s.mapZoom, { SettingsText.mapZoom(it, lang) }) { s.mapZoom = it }
+        }
+    }
+}
+
+/** H3 picker with a live visual preview of all four marker styles. */
+@Composable
+private fun LocationMarkerPicker(onChanged: () -> Unit) {
+    val s = AppSettings
+    val lang = SettingsText.language
+    val dark = LocalDark.current
+    val backdrop = if (s.satellite) MarkerBackdrop.SATELLITE else if (dark) MarkerBackdrop.DARK else MarkerBackdrop.LIGHT
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SettingLabel(SettingsText.pick("Styl značky polohy", "Location marker style", lang), FeatureRole.PLACES)
+        LocationMarkerStyle.entries.toList().chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { style ->
+                    val spec = LocationMarkerStyles.spec(style, backdrop)
+                    val on = s.locationMarkerStyle == style
+                    Row(
+                        Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(14.dp))
+                            .background(if (on) Aurora.accent(dark).copy(alpha = 0.16f) else Vela.chip(dark))
+                            .border(1.5.dp, if (on) Aurora.accent(dark) else Color.Transparent, RoundedCornerShape(14.dp))
+                            .tap { s.locationMarkerStyle = style; onChanged() }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.size(30.dp).clip(CircleShape).background(hex(spec.fill)),
+                            contentAlignment = Alignment.Center) {
+                            Icon(
+                                when (style) {
+                                    LocationMarkerStyle.CLASSIC -> Icons.Filled.Navigation
+                                    LocationMarkerStyle.ARROW_3D -> Icons.Filled.ViewInAr
+                                    LocationMarkerStyle.CAR -> Icons.Filled.DirectionsCar
+                                    LocationMarkerStyle.WALKING_COMPASS -> Icons.Filled.Explore
+                                },
+                                null, tint = Color.White, modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        Text(style.label(lang == AppLanguage.CS), fontSize = 13.sp,
+                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                            color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
         }
     }
 }
@@ -1199,8 +1488,12 @@ private fun PlacesSettings(model: AppModel) {
 private fun PrivacySettings(model: AppModel) {
     val s = AppSettings
     val lang = SettingsText.language
+    val czech = lang == AppLanguage.CS
     val hasPlacesKey = googlePlacesApiKey != null
     val mapLayerReady = googlePlacesMapLayerAvailable
+    var pending by remember { mutableStateOf<PrivacyClearAction?>(null) }
+    var clearHomeWork by remember { mutableStateOf(false) }
+    val state = model.privacyDataState()
     SettingsGroup(
         header = SettingsText.pick("Hledání a zdroj míst", "Search & Places source", lang),
         footer = if (hasPlacesKey)
@@ -1210,8 +1503,8 @@ private fun PrivacySettings(model: AppModel) {
                 lang,
             )
         else SettingsText.pick(
-            "Vypnuto (výchozí): používá vestavěné hledání Google, fotografie a hodnocení s automatickým záložním zdrojem OpenStreetMap/Photon. Zapnuto: pouze otevřená data OpenStreetMap. Oficiální iOS Places UI Kit vyžaduje projekt Google Cloud, GOOGLE_PLACES_API_KEY a propojenou autorizovanou vrstvu; samotný klíč nestačí.",
-            "Off (default): uses Kite's built-in Google search, photos and ratings with automatic OpenStreetMap/Photon fallback. On: strictly OpenStreetMap open data only. Official iOS Places UI Kit requires a Google Cloud project + GOOGLE_PLACES_API_KEY and a linked, authorised marker layer; a key alone is not enough.",
+            "Vypnuto (výchozí): používá vestavěné hledání Google, fotografie a hodnocení s automatickým záložním zdrojem OpenStreetMap/Photon. Zapnuto: pouze otevřená data OpenStreetMap.",
+            "Off (default): uses Kite's built-in Google search, photos and ratings with automatic OpenStreetMap/Photon fallback. On: strictly OpenStreetMap open data only.",
             lang,
         ),
     ) {
@@ -1227,8 +1520,8 @@ private fun PrivacySettings(model: AppModel) {
             SettingsText.pick("Soukromý režim", "Private mode", lang),
             FeatureRole.PRIVACY, s.privateMode,
             detail = SettingsText.pick(
-                "Zastaví ukládání historie cest a okamžitě zruší sdílení cesty.",
-                "Stops trip-history recording and revokes live trip sharing immediately.",
+                "Zastaví ukládání historie cest a okamžitě zruší sdílení cesty. Nová sdílení jsou zablokovaná.",
+                "Stops trip-history recording and revokes live trip sharing immediately. New shares are blocked.",
                 lang,
             ),
         ) { model.setPrivateMode(it) }
@@ -1240,6 +1533,100 @@ private fun PrivacySettings(model: AppModel) {
                 mapLayerReady -> SettingsText.pick("Vrstva připravena", "Layer ready", lang)
                 hasPlacesKey -> SettingsText.pick("Jen klíč · vrstva nedostupná", "Key only · layer unavailable", lang)
                 else -> SettingsText.pick("Nenastaveno", "Not configured", lang)
+            },
+        )
+    }
+    SettingsGroup(
+        header = SettingsText.pick("Využití polohy", "Location usage", lang),
+        footer = SettingsText.pick(
+            "Poloha se zpracovává jen na tomto zařízení pro zobrazení vaší pozice, střed mapy a navigaci. Kite ji neposílá na vlastní servery. Oprávnění můžete kdykoli změnit v systémovém nastavení.",
+            "Location is processed only on this device to show your position, centre the map and guide you. Kite does not send it to our own servers. You can change the permission at any time in system settings.",
+            lang,
+        ),
+    ) {
+        SettingsValueRow(
+            SettingsText.pick("Stav oprávnění", "Permission state", lang),
+            FeatureRole.PRIVACY,
+            when {
+                LocationService.authorized && LocationService.reducedAccuracy ->
+                    SettingsText.pick("Povoleno · přibližná poloha", "Allowed · approximate", lang)
+                LocationService.authorized -> SettingsText.pick("Povoleno", "Allowed", lang)
+                LocationService.systemOff -> SettingsText.pick("Vypnuto v systému", "Off in system settings", lang)
+                LocationService.denied -> SettingsText.pick("Zamítnuto", "Denied", lang)
+                else -> SettingsText.pick("Zatím nevybráno", "Not chosen yet", lang)
+            },
+        )
+        RowDivider()
+        SettingsActionRow(
+            SettingsText.pick("Otevřít systémové nastavení", "Open system settings", lang),
+            FeatureRole.PRIVACY,
+            detail = SettingsText.pick(
+                "Otevře oprávnění aplikace nebo systémový přepínač polohy.",
+                "Opens the app permission page or the phone's location switch.",
+                lang,
+            ),
+            onClick = {
+                if (LocationService.systemOff) Phone.openLocationSettings()
+                else LocationService.openSettings()
+            },
+        )
+    }
+    SettingsGroup(
+        header = SettingsText.pick("Vymazat data", "Clear data", lang),
+        footer = SettingsText.pick(
+            "Každá akce nejprve ukáže přesný počet nebo velikost a vysvětlí, co se odstraní a co zůstane. Mazání je nevratné.",
+            "Every action first shows the exact count or size and explains what is removed and what stays. Deletion cannot be undone.",
+            lang,
+        ),
+    ) {
+        PrivacyClearAction.entries.forEachIndexed { index, action ->
+            SettingsActionRow(
+                PrivacyControlPolicy.title(action, czech),
+                FeatureRole.PRIVACY,
+                detail = PrivacyControlPolicy.summary(action, state, czech),
+                onClick = {
+                    clearHomeWork = false
+                    pending = action
+                },
+            )
+            if (index != PrivacyClearAction.entries.lastIndex) RowDivider()
+        }
+    }
+    pending?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(PrivacyControlPolicy.title(action, czech)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(PrivacyControlPolicy.summary(action, state, czech),
+                        fontWeight = FontWeight.Bold, color = primaryText)
+                    Text(PrivacyControlPolicy.consequence(action, czech), color = secondaryText)
+                    if (action == PrivacyClearAction.SAVED_PLACES_AND_COLLECTIONS) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = clearHomeWork, onCheckedChange = { clearHomeWork = it })
+                            Text(SettingsText.pick("Smazat také Domov a Práci", "Also clear Home and Work", lang))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when (action) {
+                        PrivacyClearAction.TRIP_HISTORY -> model.clearTripHistory()
+                        PrivacyClearAction.RECENTS -> model.clearRecents()
+                        PrivacyClearAction.SAVED_PLACES_AND_COLLECTIONS ->
+                            model.clearSavedPlacesAndCollections(clearHomeWork)
+                        PrivacyClearAction.MAP_AND_OFFLINE_CACHE -> model.clearMapAndOfflineCache()
+                    }
+                    pending = null
+                }) {
+                    Text(SettingsText.pick("Smazat", "Clear", lang), color = Color(0xFFB91C1C))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pending = null }) {
+                    Text(SettingsText.pick("Zrušit", "Cancel", lang))
+                }
             },
         )
     }
@@ -1424,15 +1811,16 @@ private fun TripHistorySettings(model: AppModel) {
             onDismissRequest = { confirmClear = false },
             title = { Text(SettingsText.pick("Smazat celou historii cest?", "Clear all trip history?", lang)) },
             text = {
-                Text(SettingsText.pick(
-                    "Všechny lokálně uložené cesty budou odstraněny.",
-                    "All locally stored trips will be removed.",
-                    lang,
-                ))
+                val czech = lang == AppLanguage.CS
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(PrivacyControlPolicy.summary(PrivacyClearAction.TRIP_HISTORY, model.privacyDataState(), czech),
+                        fontWeight = FontWeight.Bold, color = primaryText)
+                    Text(PrivacyControlPolicy.consequence(PrivacyClearAction.TRIP_HISTORY, czech), color = secondaryText)
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    s.tripHistory = TripHistoryStore.clearAll()
+                    model.clearTripHistory()
                     confirmClear = false
                 }) { Text(SettingsText.pick("Smazat vše", "Clear all", lang)) }
             },
@@ -1884,11 +2272,6 @@ private fun WazeSettings() {
             ),
         ) {
             ToggleRow(SettingsText.pick("Zobrazovat hlášení na mapě", "Show reports on the map", lang), FeatureRole.ROAD_ALERTS, s.wazeOnMap) { s.wazeOnMap = it }
-            RowDivider()
-            ToggleRow(
-                SettingsText.pick("Zvuk a hlas během navigace", "Chime and say them while navigating", lang),
-                FeatureRole.VOICE, s.wazeVoice,
-            ) { s.wazeVoice = it }
             RowDivider()
             PickRow(
                 SettingsText.pick("Ignorovat hlášení starší než", "Ignore reports older than", lang),

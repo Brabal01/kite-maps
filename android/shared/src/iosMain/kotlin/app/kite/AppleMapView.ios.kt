@@ -507,6 +507,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.measureFirst
             s.traffic
             s.satellite
+            s.locationMarkerStyle
             s.satelliteLabels
             s.appleTerrain
             s.applePointsOfInterest

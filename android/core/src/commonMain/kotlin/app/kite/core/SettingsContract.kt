@@ -173,7 +173,9 @@ enum class SettingsSection(val title: LocalizedText, val role: FeatureRole) {
     OFFLINE_STORAGE(LocalizedText("Offline a úložiště", "Offline & storage"), FeatureRole.DIAGNOSTICS),
     ABOUT(LocalizedText("O aplikaci", "About"), FeatureRole.ABOUT),
     DIAGNOSTICS(LocalizedText("Diagnostika", "Diagnostics"), FeatureRole.DIAGNOSTICS),
-    CREDITS(LocalizedText("Zdroje a licence", "Credits and licences"), FeatureRole.CREDITS);
+    CREDITS(LocalizedText("Zdroje a licence", "Credits and licences"), FeatureRole.CREDITS),
+    APPEARANCE(LocalizedText("Vzhled", "Appearance"), FeatureRole.THEME),
+    VOICE_SOUND(LocalizedText("Hlas a zvuk", "Voice & Sound"), FeatureRole.VOICE);
 
     val parent: SettingsSection
         get() = when (this) {
@@ -188,7 +190,11 @@ data class SettingsMenuGroup(val title: LocalizedText, val items: List<SettingsS
 object SettingsMenuModel {
     val groups: List<SettingsMenuGroup> = listOf(
         SettingsMenuGroup(
-            LocalizedText("Mapa a vzhled", "Map & appearance"),
+            LocalizedText("Vzhled", "Appearance"),
+            listOf(SettingsSection.APPEARANCE),
+        ),
+        SettingsMenuGroup(
+            LocalizedText("Mapa a vrstvy", "Map & Layers"),
             listOf(SettingsSection.MAP, SettingsSection.PLACES),
         ),
         SettingsMenuGroup(
@@ -196,19 +202,27 @@ object SettingsMenuModel {
             listOf(SettingsSection.DRIVING, SettingsSection.TRIP_HISTORY),
         ),
         SettingsMenuGroup(
-            LocalizedText("Veřejná doprava", "Public transit"),
-            listOf(SettingsSection.TRANSIT),
+            LocalizedText("Hlas a zvuk", "Voice & Sound"),
+            listOf(SettingsSection.VOICE_SOUND),
         ),
         SettingsMenuGroup(
-            LocalizedText("Radary a doprava", "Speed cameras & traffic"),
+            LocalizedText("Provoz a upozornění", "Traffic & Alerts"),
             listOf(SettingsSection.CAMERAS, SettingsSection.WAZE, SettingsSection.LIVECAMS),
         ),
         SettingsMenuGroup(
-            LocalizedText("Soukromí a data", "Privacy & data"),
-            listOf(SettingsSection.PRIVACY, SettingsSection.OFFLINE_STORAGE),
+            LocalizedText("Veřejná doprava", "Public Transport"),
+            listOf(SettingsSection.TRANSIT),
         ),
         SettingsMenuGroup(
-            LocalizedText("O aplikaci", "About"),
+            LocalizedText("Offline a úložiště", "Offline & Storage"),
+            listOf(SettingsSection.OFFLINE_STORAGE),
+        ),
+        SettingsMenuGroup(
+            LocalizedText("Soukromí", "Privacy"),
+            listOf(SettingsSection.PRIVACY),
+        ),
+        SettingsMenuGroup(
+            LocalizedText("O Kite Maps", "About Kite Maps"),
             listOf(SettingsSection.ABOUT),
         ),
     )
@@ -236,6 +250,14 @@ object SettingsCopy {
         SettingsSection.ABOUT -> LocalizedText("Verze, diagnostika a licence", "Version, diagnostics and licences").text(lang)
         SettingsSection.DIAGNOSTICS -> LocalizedText("Sestavit soubor pro hlášení chyby", "Build a file for a bug report").text(lang)
         SettingsSection.CREDITS -> LocalizedText("Mapy, data a zdrojový kód", "Maps, data and source code").text(lang)
+        SettingsSection.APPEARANCE -> LocalizedText(
+            "Motiv, jazyk, jednotky, cestovní režim a rychlé zkratky",
+            "Theme, language, units, travel mode and quick shortcuts",
+        ).text(lang)
+        SettingsSection.VOICE_SOUND -> LocalizedText(
+            "Hlasová navigace, četnost, hlasitost a Waze hlas",
+            "Voice guidance, frequency, volume and Waze voice",
+        ).text(lang)
         SettingsSection.MENU -> ""
     }
 }
@@ -264,6 +286,7 @@ data class SettingsSummaryInput(
     val offlineRegionCount: Int = 0,
     val offlineBytesLabel: String = "",
     val tripHistoryLabel: String = "",
+    val voiceLabel: String = "",
 )
 
 /** One place for every menu value, so every subpage entry shows a real current state. */
@@ -297,6 +320,11 @@ object SettingsSummaries {
             LocalizedText("Připraveno", "Ready").text(lang)
         }
         SettingsSection.CREDITS -> s.creditsLicense
+        SettingsSection.APPEARANCE -> listOf(s.themeLabel, s.unitsLabel)
+            .filter { it.isNotBlank() }.joinToString(" · ").ifBlank {
+                LocalizedText("Výchozí", "Default").text(lang)
+            }
+        SettingsSection.VOICE_SOUND -> s.voiceLabel.ifBlank { onOff(false, lang) }
         SettingsSection.MENU -> ""
     }
 
@@ -418,6 +446,9 @@ object SettingsPreferenceContract {
         // Stage G-6 optional additions (defaults keep collections empty / travel mode off).
         SettingsPreferenceSpec("placeCollections", "[]"),
         SettingsPreferenceSpec("travelMode", "off"),
+        // Stage H optional additions (defaults preserve the classic trip row / marker).
+        SettingsPreferenceSpec("navMetrics", "default"),
+        SettingsPreferenceSpec("locationMarkerStyle", "classic"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

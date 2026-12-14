@@ -60,10 +60,10 @@ object AppSettings {
         { e, v -> e.putString("theme", v.name) })
     /** Stage A-1 optional: high-contrast (dark-palette) navigation surfaces in daytime. Default off. */
     var highContrastDayNav by bool("highContrastDayNav")
-    /** Stage A-2/B2 optional: pinned home shortcut order (comma-separated ids). Default order. */
-    var quickShortcutOrder: List<QuickShortcutId> by Pref("quickShortcutOrder",
-        { p -> QuickShortcuts.parse(p.getString("quickShortcutOrder")) },
-        { e, v -> e.putString("quickShortcutOrder", QuickShortcuts.serialize(v)) })
+    /** Stage H4 optional: pinned order plus hidden shortcuts (same `quickShortcutOrder` key). */
+    var quickShortcutOrder: QuickShortcutConfig by Pref("quickShortcutOrder",
+        { p -> QuickShortcuts.parseConfig(p.getString("quickShortcutOrder")) },
+        { e, v -> e.putString("quickShortcutOrder", QuickShortcuts.serializeConfig(v)) })
     /**
      * Stage G: English is the default even on a Czech phone. An explicit saved choice, including
      * the legacy `language` key, survives; the system locale is not consulted unless both are absent.
@@ -168,6 +168,14 @@ object AppSettings {
     var routePreference: RoutePreference by Pref("routePreference",
         { p -> RoutePreference.of(p.getString("routePreference")) },
         { e, v -> e.putString("routePreference", v.key) })
+    /** Stage H2 optional: optional navigation metrics; "default" keeps time/distance/ETA. */
+    var navMetrics: Set<NavMetric> by Pref("navMetrics",
+        { p -> NavMetricsConfig.parse(p.getString("navMetrics")) },
+        { e, v -> e.putString("navMetrics", NavMetricsConfig.serialize(v)) })
+    /** Stage H3 optional: location marker artwork shared by both map engines. */
+    var locationMarkerStyle: LocationMarkerStyle by Pref("locationMarkerStyle",
+        { p -> LocationMarkerStyle.of(p.getString("locationMarkerStyle")) },
+        { e, v -> e.putString("locationMarkerStyle", v.key) })
     /** Automatic tries Valhalla first, then the existing OSRM/Google path; the other two are explicit. */
     var routeProvider: RouterChoice by Pref("routeProvider",
         { p -> RouterChoice.entries.firstOrNull { it.name == p.getString("routeProvider") } ?: RouterChoice.AUTO },

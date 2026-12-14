@@ -38,6 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import app.kite.core.GpsStatusRules
 import app.kite.core.KeyValue
 import app.kite.core.LatLng
+import app.kite.core.OnboardingPolicy
 import app.kite.core.Place
 import app.kite.core.RoadCache
 import app.kite.core.TransitLineFeedStatus
@@ -182,11 +183,16 @@ fun KiteScreen(model: AppModel = Kite.model) {
     LaunchedEffect(darkLook) { matchSystemLook(darkLook) }
     LaunchedEffect(s.wazeOn) { if (!s.wazeOn) WazeWeb.shutDown() }
 
-    val ready = s.welcomed && !s.needsWazeChoice
+    // H6: upgraded returning users are auto-marked welcomed and never see onboarding or lose data.
+    val returning = model.hasReturningUserData()
+    val showOnboarding = OnboardingPolicy.shouldShowOnboarding(s.welcomed, returning)
+    LaunchedEffect(showOnboarding, returning) { model.reconcileOnboarding() }
+    val ready = !showOnboarding && !s.needsWazeChoice
     LaunchedEffect(ready) {
         if (!ready) return@LaunchedEffect
         LocationService.refreshPermission()
-        if (!LocationService.authorized) LocationService.ask()
+        // The onboarding permission step owns the first ask (with a Continue-without path).
+        // Map actions still request location contextually later.
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -313,8 +319,10 @@ fun KiteScreen(model: AppModel = Kite.model) {
     if (model.pickingDestination) StopPicker(model, EndpointPickTarget.DESTINATION)
     model.picking?.let { PlacePicker(model, it) }
     model.streetView?.let { sv -> StreetViewScreen(sv) { model.streetView = null } }
-    if (!s.welcomed || s.needsWazeChoice) {
-        if (s.welcomed) WazeIntroScreen() else WelcomeScreen()
+    if (showOnboarding) {
+        WelcomeScreen()
+    } else if (s.needsWazeChoice) {
+        WazeIntroScreen()
     }
     if (DemoScript.step == "icons") DemoIcons()
 }
