@@ -14,6 +14,17 @@ data class RouteTrafficInterval(
 
 enum class RoutePaintKind { DONE, BLUE, TRAFFIC }
 
+/** E1: what the traffic layer can honestly claim about this route right now. */
+enum class TrafficCoverageStatus { LIVE_CONGESTED, LIVE_CLEAR, PARTIAL, UNAVAILABLE, STALE, DISABLED }
+
+/** E1 coverage snapshot: status + attribution + newest real observation + span count. */
+data class RouteTrafficCoverage(
+    val status: TrafficCoverageStatus,
+    val attribution: String?,
+    val newestObservedAtMs: Long?,
+    val intervalCount: Int,
+)
+
 /** A contiguous paint span; together these tile the whole route with no gap or overlap. */
 data class RoutePaintSlice(
     val kind: RoutePaintKind,
@@ -35,10 +46,15 @@ object RouteTraffic {
     const val BOUNDARY_EPSILON_METERS = 0.25
     const val JOIN_EPSILON_METERS = 0.5
 
-    /** Semantic palette used by both renderers; opaque cores, never translucent traffic paint. */
+    /**
+     * E1 four-tier semantic palette used by both renderers; opaque cores, never translucent
+     * traffic paint. 1 yellow slowdown, 2 orange heavy, 3 red queue, 4 deep red standstill.
+     * The cyan base route ([MapLineStyle.activeColor]) is separate and sits UNDER traffic.
+     */
     fun colorHex(level: Int): Long = when (level) {
         1 -> 0xF59E0BL
-        2 -> 0xEF4444L
+        2 -> 0xF97316L
+        3 -> 0xEF4444L
         else -> 0xB91C1CL
     }
 
@@ -60,7 +76,7 @@ object RouteTraffic {
             val start = max(floor, span.startMeters)
             val end = min(total, span.startMeters + span.lengthMeters)
             if (end - start < MIN_SPAN_METERS) return@mapNotNull null
-            Clamped(start, end, span.level.coerceIn(1, 3))
+            Clamped(start, end, span.level.coerceIn(1, 4))
         }
         if (valid.isEmpty()) return emptyList()
 
@@ -160,6 +176,46 @@ object RouteTraffic {
         if (!trafficOn) return "off"
         return "${route.id}:${trafficRevision(route)}:" +
             "${(fromMeters / 5.0).toInt()}:${route.effectiveTrafficSpans.size}"
+    }
+
+    /**
+     * E1 explicit coverage status, derived strictly from real observations and fetch
+     * outcomes. Unknown coverage is never dressed up as clear, and a whole-route ETA
+     * delta (`trafficSeconds` vs `typicalSeconds`) never becomes localized congestion:
+     * only measured spans (or a successful empty fetch) can claim LIVE_* states.
+     */
+    fun coverage(
+        route: Route,
+        fetch: TrafficFlowFetch? = null,
+        nowMillis: Long,
+        trafficOn: Boolean = true,
+    ): RouteTrafficCoverage {
+        if (!trafficOn) return RouteTrafficCoverage(TrafficCoverageStatus.DISABLED, null, null, 0)
+        val measured = route.measuredTrafficSpans
+        if (measured.isNotEmpty()) {
+            val newest = measured.maxOfOrNull { it.observedAtMillis }?.takeIf { it > 0L }
+            val fresh = measured.count { nowMillis - it.observedAtMillis in 0..BrnoWazeFlow.maxObservationAgeMs }
+            val status = when {
+                fresh > 0 && fresh < measured.size -> TrafficCoverageStatus.PARTIAL
+                fresh > 0 -> TrafficCoverageStatus.LIVE_CONGESTED
+                else -> TrafficCoverageStatus.STALE
+            }
+            return RouteTrafficCoverage(status, route.trafficAttribution, newest, measured.size)
+        }
+        // Provider-native spans carry no observation stamp of their own: real evidence,
+        // but of unknown age — partial coverage, never a live claim.
+        if (route.trafficSpans.isNotEmpty()) {
+            return RouteTrafficCoverage(
+                TrafficCoverageStatus.PARTIAL, route.trafficAttribution, null, route.trafficSpans.size,
+            )
+        }
+        return when (fetch?.state) {
+            TrafficFlowFetchState.FAILED, TrafficFlowFetchState.NOT_COVERED ->
+                RouteTrafficCoverage(TrafficCoverageStatus.UNAVAILABLE, fetch?.source?.attribution, null, 0)
+            TrafficFlowFetchState.OK, TrafficFlowFetchState.EMPTY ->
+                RouteTrafficCoverage(TrafficCoverageStatus.LIVE_CLEAR, fetch?.source?.attribution, null, 0)
+            null -> RouteTrafficCoverage(TrafficCoverageStatus.UNAVAILABLE, null, null, 0)
+        }
     }
 
     /** Stable native configuration. Passing the last measured jam must never

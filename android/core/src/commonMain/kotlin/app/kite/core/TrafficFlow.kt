@@ -12,7 +12,7 @@ data class TrafficFlowSegment(
     val id: String = "",
     val line: List<LatLng>,
     val bearingDegrees: Double? = null,
-    /** Explicit measured severity, 1 slow / 2 heavy / 3 stopped; 0 derives it from the speeds. */
+    /** Explicit measured severity, 1 slow / 2 heavy / 3 queue / 4 standstill; 0 derives it from the speeds. */
     val level: Int = 0,
     val speedKmh: Double? = null,
     val freeFlowKmh: Double? = null,
@@ -26,7 +26,7 @@ data class TrafficFlowSegment(
     val country: String? = null,
 ) {
     fun effectiveLevel(): Int? = when {
-        level in 1..3 -> level
+        level in 1..4 -> level
         else -> TrafficFlowMatcher.levelFor(speedKmh, freeFlowKmh)
     }
 }
@@ -63,12 +63,17 @@ data class TrafficFlowMatch(
  * flow data only paints measured intervals and never replaces geometry or maneuvers.
  */
 object TrafficFlowMatcher {
-    /** Speed relative to free flow, from a documented measured flow feed. */
+    /**
+     * Speed relative to free flow, from a documented measured flow feed.
+     * E1 tiers: ratio < 0.10 standstill (4), < 0.25 queue (3), < 0.50 heavy (2),
+     * < 0.75 slowdown (1), otherwise no congestion (null — neutral base, never invented).
+     */
     fun levelFor(speedKmh: Double?, freeFlowKmh: Double?): Int? {
         if (speedKmh == null || freeFlowKmh == null) return null
         if (!speedKmh.isFinite() || !freeFlowKmh.isFinite() || freeFlowKmh <= 0.0) return null
         val ratio = (speedKmh / freeFlowKmh).coerceIn(0.0, 2.0)
         return when {
+            ratio < 0.10 -> 4
             ratio < 0.25 -> 3
             ratio < 0.50 -> 2
             ratio < 0.75 -> 1
@@ -228,10 +233,17 @@ object TrafficFlowRoute {
         if (route.mode != TravelMode.DRIVE) return route
         val current = expire(route, now)
         val local = apply(current, regional, now).measuredTrafficSpans.filterNot { it.fromDirections }
-        val global = if (directions == null) current.measuredTrafficSpans.filter { it.fromDirections }
+        val existingGlobal = current.measuredTrafficSpans.filter { it.fromDirections }
+        val freshGlobal = if (directions == null) existingGlobal
         else TrafficFlowMatcher.match(route.polyline, directions, now,
             TrafficFlowPolicy(minCoveredFraction = 1.0, maxRouteStretchFactor = 1.3, minMatchedMeters = 10.0))
             .map { MeasuredTrafficSpan(it.span, it.observedAtMillis, fromDirections = true) }
+        // E1 out-of-order guard: a directions answer stamped older than the fresher global
+        // spans already on the route must never overwrite them.
+        val global = if (freshGlobal.isNotEmpty() && existingGlobal.isNotEmpty() &&
+            (freshGlobal.maxOfOrNull { it.observedAtMillis } ?: Long.MIN_VALUE) <
+            (existingGlobal.maxOfOrNull { it.observedAtMillis } ?: Long.MIN_VALUE)
+        ) existingGlobal else freshGlobal
         val labels = listOfNotNull(
             regional.source.attribution.takeIf { local.isNotEmpty() },
             "Google Maps".takeIf { global.isNotEmpty() },
@@ -254,7 +266,7 @@ object TrafficFlowRoute {
         // Google spans in Route.trafficSpans are never overwritten.
         if (fetch.state == TrafficFlowFetchState.FAILED) return current
         val segments = if (fetch.state == TrafficFlowFetchState.OK) fetch.segments else emptyList()
-        val measured = TrafficFlowMatcher.match(route.polyline, segments, nowMillis)
+        val incoming = TrafficFlowMatcher.match(route.polyline, segments, nowMillis)
             .map {
                 MeasuredTrafficSpan(
                     span = TrafficSpan(it.span.level, it.span.startMeters, it.span.lengthMeters),
@@ -262,6 +274,28 @@ object TrafficFlowRoute {
                 )
             }
             .sortedBy { it.span.startMeters }
+        // E1 out-of-order guard (per span): an incoming span that overlaps a still-valid
+        // regional span observed AFTER it must never overwrite the fresher evidence.
+        // Non-overlapping incoming spans still land; a successful empty answer above
+        // already returned the cleared layer, so this only protects fresher overlaps.
+        val existingRegional = current.measuredTrafficSpans.filterNot { it.fromDirections }
+        val measured = if (incoming.isEmpty() || existingRegional.isEmpty()) incoming else {
+            val accepted = incoming.filter { span ->
+                existingRegional.none { old ->
+                    old.observedAtMillis > span.observedAtMillis &&
+                        span.span.startMeters < old.span.startMeters + old.span.lengthMeters &&
+                        old.span.startMeters < span.span.startMeters + span.span.lengthMeters
+                }
+            }
+            val retained = existingRegional.filter { old ->
+                incoming.any { span ->
+                    span.observedAtMillis < old.observedAtMillis &&
+                        span.span.startMeters < old.span.startMeters + old.span.lengthMeters &&
+                        old.span.startMeters < span.span.startMeters + span.span.lengthMeters
+                }
+            }
+            (accepted + retained).sortedBy { it.span.startMeters }
+        }
         return current.copy(
             measuredTrafficSpans = measured,
             trafficAttribution = if (measured.isEmpty()) null else fetch.source.attribution,

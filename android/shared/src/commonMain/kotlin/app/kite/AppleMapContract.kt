@@ -165,6 +165,12 @@ data class MapPolylineItem(
     /** Fractional vertex positions, independent of geometry identity. Negative end = entire line. */
     val startVertex: Double = 0.0,
     val endVertex: Double = -1.0,
+    /**
+     * E1 geometry-only identity, separate from paint [revision]: when this is unchanged the
+     * native host may repaint in place (severity color/alpha) without detaching the polyline.
+     * 0 = not tracked (ordinary replacement rules apply).
+     */
+    val geometryRevision: Long = 0L,
 )
 
 /** Geometry cache: cumulative distances and a cheap full-geometry hash for one route revision. */
@@ -627,6 +633,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             intervals.forEach { interval ->
                 val piece = Geo.slice(mainRoute.polyline, interval.startMeters, interval.endMeters, geo.cum)
                 if (piece.size >= 2) {
+                    // E1: casing=true expands to a casing:traffic-* partner at rank 39 (above
+                    // the active route, below this core) via withNativeCasings; geometryRevision
+                    // is geometry-only so a severity-only refresh repaints in place.
                     polylines += MapPolylineItem(
                         id = "traffic-${interval.startMeters}-${interval.endMeters}",
                         startVertex = if (from <= interval.startMeters) 0.0 else
@@ -639,6 +648,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                         routeIndex = -1,
                         revision = RouteTraffic.intervalRevision(geo.hash, trafficRevision, interval),
                         alpha = 1.0,
+                        casing = true,
+                        geometryRevision = Geo.sliceRevision(geo.hash, interval.startMeters, interval.endMeters),
                     )
                 }
             }

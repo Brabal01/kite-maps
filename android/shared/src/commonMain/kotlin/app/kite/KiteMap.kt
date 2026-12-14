@@ -518,8 +518,14 @@ class KiteMap(private val model: AppModel) {
         val ride = line("vela-transit-ride", "vela-transit", c(0x1F6FEB), 7f).withProperties(lineColor(toColor(get("color"))))
         ride.setFilter(eq(get("walk"), literal(0)))
         listOf(walk, approx, rideEdge, ride).forEach { insert(it) }
-        for ((level, col) in listOf(1 to 0xF59E0BL, 2 to 0xEF4444L, 3 to 0xB91C1CL)) {
-            val l = line("vela-route-traffic-$level", "vela-route-traffic", c(col), 10f)
+        // E1 contrast casing sits below every traffic core (inserted first) and above the
+        // cyan base line, so live traffic always reads against a dark edge and never
+        // under the base paint. Levels 1..4 come from the shared RouteTraffic palette.
+        val trafficCasing = line("vela-route-traffic-casing", "vela-route-traffic", c(0x0B1526), 13f)
+            .withProperties(lineWidth(routeWidth(13f)), lineOpacity(0.85f))
+        insert(trafficCasing)
+        for (level in 1..4) {
+            val l = line("vela-route-traffic-$level", "vela-route-traffic", c(RouteTraffic.colorHex(level)), 10f)
                 .withProperties(lineWidth(routeWidth(10f)))
             l.setFilter(eq(get("level"), literal(level)))
             insert(l)
@@ -2280,7 +2286,8 @@ class KiteMap(private val model: AppModel) {
         style.getLayer("vela-route-done")?.setProperties(lineWidth(routeWidth(activeBase)))
         // Full-width measured traffic must occupy exactly the same core as the selected route; the
         // existing wide edge remains its casing.
-        for (level in 1..3) style.getLayer("vela-route-traffic-$level")?.setProperties(lineWidth(routeWidth(activeBase)))
+        for (level in 1..4) style.getLayer("vela-route-traffic-$level")?.setProperties(lineWidth(routeWidth(activeBase)))
+        style.getLayer("vela-route-traffic-casing")?.setProperties(lineWidth(routeWidth(activeBase + 2.6f)))
         // The selected route keeps a contrast edge; while choosing, the picked route is stronger.
         // Satellite imagery gets a wider casing from the shared basemap policy.
         val casingWiden = (RouteAlternativeStyle.casingExtra(backdrop) - 2.2).coerceAtLeast(0.0).toFloat()
@@ -2350,7 +2357,7 @@ class KiteMap(private val model: AppModel) {
         } ?: emptyList())
         val r = main
         if (r == null) {
-            for (id in listOf("vela-route", "vela-route-traffic", "vela-route-done", "vela-turn-arrow", "vela-turn-head", "vela-next-road")) setShape(style, id, emptyList())
+            for (id in listOf("vela-route", "vela-route-traffic", "vela-route-traffic-casing", "vela-route-done", "vela-turn-arrow", "vela-turn-head", "vela-next-road")) setShape(style, id, emptyList())
             lastHeadKey = ""; lastNextRoadKey = ""
             return
         }
@@ -2363,10 +2370,12 @@ class KiteMap(private val model: AppModel) {
         val traffic = if (model.settings.traffic && r.mode == TravelMode.DRIVE && r.colorHex == null) {
             RouteTraffic.intervals(r, from)
         } else emptyList()
-        setShape(style, "vela-route-traffic", traffic.mapNotNull { interval ->
+        val trafficFeatures = traffic.mapNotNull { interval ->
             val piece = Geo.slice(r.polyline, interval.startMeters, interval.endMeters, cum)
             if (piece.size >= 2) polyline(piece, mapOf("level" to interval.level)) else null
-        })
+        }
+        setShape(style, "vela-route-traffic", trafficFeatures)
+        setShape(style, "vela-route-traffic-casing", trafficFeatures)
         // Turn arrow: 50 m of road before the next turn and 40 m into the new road.
         val m = n?.nextManeuver
         val p = n?.progress

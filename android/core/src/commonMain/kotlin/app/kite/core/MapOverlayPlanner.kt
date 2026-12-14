@@ -21,7 +21,9 @@ enum class MapOverlayRole(val rank: Int) {
     ACTIVE_ROUTE_CASING(29),
     /** Exactly one active route. */
     ACTIVE_ROUTE(30),
-    /** Traffic spans painted over the active route. */
+    /** Wide contrast casing immediately under traffic spans (E1), still above the active route. */
+    TRAFFIC_CASING(39),
+    /** Traffic spans painted over the active route (and over its casing). */
     TRAFFIC(40),
     /** Wide contrast casing immediately under the previewed maneuver. */
     MANEUVER_CASING(49),
@@ -93,6 +95,7 @@ object MapOverlayPlanner {
         id.startsWith("casing:route-main-") -> MapOverlayRole.ACTIVE_ROUTE_CASING
         id == "casing:route-done" -> MapOverlayRole.DRIVEN_CASING
         id == "casing:preview-highlight" -> MapOverlayRole.MANEUVER_CASING
+        id.startsWith("casing:traffic-") -> MapOverlayRole.TRAFFIC_CASING
         id.startsWith("casing:") -> MapOverlayRole.BASE_CASING
         id.startsWith("route-main-") -> MapOverlayRole.ACTIVE_ROUTE
         id == "preview-highlight" -> MapOverlayRole.MANEUVER

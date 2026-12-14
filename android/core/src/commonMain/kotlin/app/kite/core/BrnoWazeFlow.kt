@@ -219,13 +219,14 @@ object BrnoWazeFlow {
 
     /**
      * Only the documented Brno/Waze 0–5 jam levels are accepted. 0 means no jam and produces no
-     * paint; 1 slow, 2–3 heavy, 4–5 stopped. Arbitrary values above 5 are rejected, never guessed.
+     * paint; 1 slow, 2–3 heavy, 4 queue, 5 standstill (E1 tiers 1–4). Above 5 are rejected.
      */
     fun severity(wazeLevel: Int): Int? = when (wazeLevel) {
         0 -> null
         1 -> 1
         2, 3 -> 2
-        4, 5 -> 3
+        4 -> 3
+        5 -> 4
         else -> null
     }
 

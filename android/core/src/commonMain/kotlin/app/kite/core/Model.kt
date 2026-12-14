@@ -151,7 +151,7 @@ val Maneuver.usableLanes: List<Lane>
 /** The posted limit from [startMeters] on, in km/h; null where it isn't mapped. */
 data class SpeedLimit(val startMeters: Double, val kmh: Double?)
 
-/** A congested stretch of the route: level 1 slow, 2 heavy, 3 stopped. */
+/** A congested stretch of the route: level 1 slowdown, 2 heavy, 3 queue, 4 near standstill. */
 data class TrafficSpan(val level: Int, val startMeters: Double, val lengthMeters: Double)
 
 /** One measured regional span with the source observation time that owns its expiry. */

@@ -780,6 +780,9 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         }
         announce(p)
         updateLaneSplit(p)
+        // E1: expire stale measured spans proactively on every fix, so congestion clears
+        // cleanly to neutral cyan even in a tunnel/offline where no refresh succeeds.
+        expireTrafficIfStale()
         refreshMeasuredFlow()
         if (!p.offRoute && !adoptingRoute) refreshCrossings()
         maybeLoadTurnLanes()
@@ -1635,6 +1638,15 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             if (!Voice.onCall && VoicePromptPolicy.stageAllowed(frequency, 1) &&
                 promptDedup.tryMark(routeGeneration, i, PromptStage.CONTINUE)
             ) speak(continueWords(d))
+        }
+    }
+
+    /** E1: drop measured spans whose own observation aged out; geometry/route untouched. */
+    private fun expireTrafficIfStale() {
+        if (route.measuredTrafficSpans.isEmpty()) return
+        val expired = TrafficFlowRoute.expire(route, now())
+        if (expired.measuredTrafficSpans.size != route.measuredTrafficSpans.size) {
+            route = route.withFlowFrom(expired)
         }
     }
 

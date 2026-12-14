@@ -126,7 +126,7 @@ class AuroraStageBRouteFlowTests {
         assertEquals(2, BrnoWazeFlow.severity(2))
         assertEquals(2, BrnoWazeFlow.severity(3))
         assertEquals(3, BrnoWazeFlow.severity(4))
-        assertEquals(3, BrnoWazeFlow.severity(5))
+        assertEquals(4, BrnoWazeFlow.severity(5))
         assertNull(BrnoWazeFlow.severity(6))
         assertNull(BrnoWazeFlow.severity(9))
         assertNull(BrnoWazeFlow.severity(100))

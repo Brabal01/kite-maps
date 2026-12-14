@@ -63,6 +63,9 @@ private final class AuroraPolyline: MKPolyline {
     var isAlternative: Bool = false
     var routeIndex: Int32 = -1
     var revision: Int64 = 0
+    /// E1 geometry-only identity (separate from paint revision): equal values mean the
+    /// exact same vertices, so a severity-only change repaints in place without detaching.
+    var geometryRevision: Int64 = 0
     var trimStart: CGFloat = 0
     var trimEnd: CGFloat = 1
 
@@ -99,6 +102,7 @@ private enum AuroraLineRole: Int {
     case driven = 20
     case activeRouteCasing = 29
     case activeRoute = 30
+    case trafficCasing = 39
     case traffic = 40
     case maneuverCasing = 49
     case maneuver = 50
@@ -109,6 +113,7 @@ private func auroraLineRole(_ id: String) -> AuroraLineRole {
     if id.hasPrefix("casing:route-main-") { return .activeRouteCasing }
     if id == "casing:route-done" { return .drivenCasing }
     if id == "casing:preview-highlight" { return .maneuverCasing }
+    if id.hasPrefix("casing:traffic-") { return .trafficCasing }
     if id.hasPrefix("casing:") { return .baseCasing }
     if id.hasPrefix("route-main-") { return .activeRoute }
     if id == "preview-highlight" { return .maneuver }
@@ -613,6 +618,25 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 previousDesired = existing
                 continue
             }
+            // E1 paint-only change on identical geometry (e.g. traffic severity moved):
+            // repaint the attached overlay in place — never detach/recreate the MKPolyline,
+            // so there is no blank frame and unchanged neighbors are untouched.
+            if count >= 2, let existing, stillOnMap, existing.pointCount == count,
+               item.geometryRevision != 0, existing.geometryRevision == item.geometryRevision {
+                existing.colorHex = item.colorHex
+                existing.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
+                existing.revision = item.revision
+                existing.baseWidth = CGFloat(item.width)
+                let renderer = mapView.renderer(for: existing) as? MKPolylineRenderer
+                existing.trim(to: item, renderer: renderer)
+                applyRouteWidths(existing, zoom: routeZoom(), renderer: renderer)
+                renderer?.strokeColor = uiColor(existing.colorHex).withAlphaComponent(existing.lineAlpha)
+                renderer?.lineWidth = existing.lineWidth
+                renderer?.setNeedsDisplay()
+                renderedPolylineStyle[item.id] = styleKey
+                previousDesired = existing
+                continue
+            }
 
             overlayMembershipChanged = true
             let old = renderedPolylines[item.id]
@@ -642,6 +666,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             poly.isAlternative = item.isAlternative
             poly.routeIndex = item.routeIndex
             poly.revision = item.revision
+            poly.geometryRevision = item.geometryRevision
             // Attach the replacement first, then detach the old object. A changed traveled/active
             // slice must never leave an unattached frame for MapKit to render; the old and new
             // strokes overlap inside this same main-thread transaction. The old object stays in

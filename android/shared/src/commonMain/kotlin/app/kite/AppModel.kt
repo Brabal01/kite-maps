@@ -278,6 +278,8 @@ class AppModel {
     /** A long-open preview must refresh its measured flow without waiting for a new route request. */
     private var previewFlowJob: Job? = null
     private var flowUpdate: Job? = null
+    /** E1: monotonic plan-flow token — a late reply from a previous plan can never paint. */
+    private var planFlowRequest = 0L
     /** Bounded pedestrian-geometry cache for preview walk legs; never a second planner. */
     private class CachedWalk(val at: Long, val path: List<LatLng>)
     private val walkGeometryCache = LinkedHashMap<String, CachedWalk>()
@@ -1264,12 +1266,19 @@ class AppModel {
     private fun updatePlanFlow(routes: List<Route>, plan: RouteEndpoints?) {
         flowUpdate?.cancel()
         if (!settings.traffic || routes.isEmpty() || nav != null) return
+        // E1: token + route-id + geometry-revision guard. A late traffic reply computed
+        // for a previous trip/plan (or for geometry a same-id route no longer has) is
+        // dropped whole instead of painting congestion onto the new route.
+        val req = ++planFlowRequest
+        val expectedIds = routes.map { it.id }
+        val expectedRevisions = routes.associate { it.id to Geo.revision(it.polyline) }
         flowUpdate = scope.launch {
             val result = routes.withLiveFlow(plan).associateBy { it.id }
-            if (!settings.traffic || nav != null || !isActive) return@launch
+            if (!settings.traffic || nav != null || !isActive || req != planFlowRequest) return@launch
             edit { state ->
                 val current = state.routes[TravelMode.DRIVE].orEmpty()
-                if (current.map { it.id } != routes.map { it.id }) return@edit state
+                if (current.map { it.id } != expectedIds) return@edit state
+                if (current.any { Geo.revision(it.polyline) != expectedRevisions[it.id] }) return@edit state
                 state.copy(routes = state.routes + (TravelMode.DRIVE to current.map { route ->
                     result[route.id]?.let { route.withFlowFrom(it) } ?: route
                 }))
