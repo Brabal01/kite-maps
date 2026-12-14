@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,6 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import app.kite.core.GpsStatusRules
 import app.kite.core.KeyValue
 import app.kite.core.LatLng
+import app.kite.core.Place
 import app.kite.core.RoadCache
 import app.kite.core.TransitLineFeedStatus
 import app.kite.core.WazeCameraStore
@@ -242,6 +245,50 @@ fun KiteScreen(model: AppModel = Kite.model) {
             confirmButton = { TextButton({ model.surveillanceInfo = null }) { Text("OK") } },
             title = { Text(if (cam.isALPR) "Plate reader" else "Surveillance camera") },
             text = { Text(details.ifEmpty { "Details not mapped in OpenStreetMap." }) })
+    }
+    // B7 long-press menu lives HERE (not in BrowseOverlay) so it also works while the route
+    // planner is composed over the map. Every action uses the exact pressed coordinate
+    // captured at press time, even if the camera has since moved.
+    model.pressedPoint?.let { pressed ->
+        val point = pressed.point
+        val place = Place(
+            id = "pin:${point.lat},${point.lng}", name = "Dropped pin", location = point,
+            source = "osm", category = pressed.coordinateLabel,
+        )
+        val saved = AppSettings.isSaved(place)
+        AlertDialog(
+            onDismissRequest = { model.pressedPoint = null },
+            title = { Text(pressed.coordinateLabel, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    IconRow(Icons.Filled.Navigation, "Navigate here") {
+                        model.pressedPoint = null; model.openDirections(place)
+                    }
+                    if (model.directions != null) {
+                        IconRow(Icons.Filled.Add, "Add stop") {
+                            model.pressedPoint = null; model.addStop(place)
+                        }
+                    }
+                    IconRow(
+                        if (saved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        if (saved) "Remove saved place" else "Save place",
+                    ) {
+                        AppSettings.toggleSaved(place); model.pressedPoint = null
+                    }
+                    IconRow(Icons.Filled.Share, "Share location") {
+                        model.pressedPoint = null; Phone.share(place.shareUrl)
+                    }
+                    IconRow(Icons.Filled.ContentCopy, "Copy coordinates") {
+                        Phone.copy(pressed.coordinateLabel); model.pressedPoint = null
+                    }
+                    IconRow(Icons.Filled.Search, "Search nearby") { model.searchNearPoint(point) }
+                    IconRow(Icons.Filled.Straighten, "Measure distance") {
+                        model.pressedPoint = null; model.beginMeasureFrom(point)
+                    }
+                }
+            },
+            confirmButton = { TextButton({ model.pressedPoint = null }) { Text("Close") } },
+        )
     }
     if (model.showLayers) LayersSheet(
         model,

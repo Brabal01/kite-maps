@@ -772,16 +772,24 @@ fun Shortcuts(model: AppModel, done: () -> Unit) {
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KSpace.sm)) {
-            Text(
-                if (editing) "Done" else "Edit shortcuts",
-                fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
-                modifier = Modifier.heightIn(min = 44.dp).tap { editing = !editing }.padding(horizontal = KSpace.xs),
-            )
-            if (editing) {
+            Box(
+                Modifier.heightIn(min = 44.dp).clip(CircleShape).tap { editing = !editing }.padding(horizontal = KSpace.sm),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
-                    "Reset", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
-                    modifier = Modifier.heightIn(min = 44.dp).tap { s.quickShortcutOrder = QuickShortcuts.reset() }.padding(horizontal = KSpace.xs),
+                    if (editing) "Done" else "Edit shortcuts",
+                    fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
                 )
+            }
+            if (editing) {
+                Box(
+                    Modifier.heightIn(min = 44.dp).clip(CircleShape).tap { s.quickShortcutOrder = QuickShortcuts.reset() }.padding(horizontal = KSpace.sm),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "Reset", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
+                    )
+                }
             }
         }
         if (editing) {

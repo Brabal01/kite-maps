@@ -148,6 +148,16 @@ class KiteMap(private val model: AppModel) {
     private val transitVehicleBackoff = mutableMapOf<String, VehicleCellBackoff>()
     private var transitVehicleCells = 0
     var transitVehicles by mutableStateOf<List<TransitVehicle>>(emptyList()); private set
+
+    // B3 genuine feed inputs for the transit control status line (real store state, no guessing).
+    val transitVehicleLiveCount: Int get() = transitVehicles.count { it.isLive }
+    val transitVehicleStaleCount: Int get() = transitVehicles.count { it.stale }
+    val transitVehicleLoading: Boolean get() =
+        transitVehicleFetch != null || transitVehicleTick != null
+    /** Age of the freshest upstream fix currently held, or null when no vehicle carries a time. */
+    val transitVehicleFreshestAgeMs: Long?
+        get() = transitVehicles.mapNotNull { it.positionAt ?: it.lastSeen }.maxOrNull()
+            ?.let { (nowMillis() - it).coerceAtLeast(0L) }
     private var transitVehicleFetch: Job? = null
     private val transitVehicleGate = TransitResponseGate()
     private var transitVehicleRetryAt = 0L

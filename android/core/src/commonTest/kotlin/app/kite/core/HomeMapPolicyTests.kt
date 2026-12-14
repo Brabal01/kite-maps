@@ -56,6 +56,31 @@ class HomeMapPolicyTests {
         assertEquals(TransitControlStatus.EMPTY, resolve(count = 0))
     }
 
+    @Test
+    fun transitFeedStateMatrixCoversZoomStaleEmptyNoFeedUnavailable() {
+        fun resolve(
+            enabled: Boolean = true, loading: Boolean = false, count: Int = 0,
+            staleOnly: Boolean = false, source: Boolean = true, failed: Boolean = false, zoomTooLow: Boolean = false,
+        ) = TransitControl.resolve(enabled, loading, count, staleOnly, source, failed, zoomTooLow)
+
+        // Zoom floor is its own state — not EMPTY, not NO_FEED (Carbon review fix 3).
+        assertEquals(TransitControlStatus.ZOOM_IN, resolve(zoomTooLow = true))
+        assertEquals(TransitControlStatus.ZOOM_IN, resolve(zoomTooLow = true, count = 2),
+            "below the cell zoom no count can be trusted as live")
+        // Failed fetch outranks zoom; no-feed outranks failure (Transitous has no live feed at all).
+        assertEquals(TransitControlStatus.UNAVAILABLE, resolve(failed = true, zoomTooLow = true))
+        assertEquals(TransitControlStatus.NO_FEED, resolve(source = false, failed = true))
+        assertEquals(TransitControlStatus.NO_FEED, resolve(source = false, count = 0),
+            "successful-but-empty with a usable source is EMPTY (below), without one is NO_FEED")
+        assertEquals(TransitControlStatus.EMPTY, resolve(count = 0, source = true, failed = false))
+        // Stale-only requires held-but-stale rows; fresh count wins over stale rows.
+        assertEquals(TransitControlStatus.STALE, resolve(count = 0, staleOnly = true))
+        assertEquals(TransitControlStatus.LIVE, resolve(count = 2, staleOnly = false))
+        assertEquals(TransitControlStatus.LOADING, resolve(loading = true, zoomTooLow = true),
+            "an in-flight fetch outranks the zoom state")
+        assertEquals(TransitControlStatus.OFF, resolve(enabled = false, loading = true, count = 9))
+    }
+
     // B4 ---------------------------------------------------------------------------
 
     @Test

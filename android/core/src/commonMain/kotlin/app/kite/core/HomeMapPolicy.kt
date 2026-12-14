@@ -41,9 +41,14 @@ object QuickShortcuts {
  * B3 — transit control status, kept distinct so loading / unavailable / stale / zero are never
  * conflated in the UI. Providers and filters are unchanged; this only labels their real state.
  */
-enum class TransitControlStatus { OFF, LOADING, LIVE, STALE, EMPTY, UNAVAILABLE, NO_FEED }
+enum class TransitControlStatus { OFF, LOADING, LIVE, STALE, EMPTY, UNAVAILABLE, NO_FEED, ZOOM_IN }
 
 object TransitControl {
+    /**
+     * @param staleOnly every held vehicle is stale (fresh count is zero but stale rows remain)
+     * @param hasUsableSource a real feed exists for this place (false = Transitous/no coverage)
+     * @param zoomTooLow viewport below the live-cell zoom floor (distinct from EMPTY/NO_FEED)
+     */
     fun resolve(
         enabled: Boolean,
         loading: Boolean,
@@ -51,12 +56,14 @@ object TransitControl {
         staleOnly: Boolean,
         hasUsableSource: Boolean,
         failed: Boolean,
+        zoomTooLow: Boolean = false,
     ): TransitControlStatus = when {
         !enabled -> TransitControlStatus.OFF
         loading -> TransitControlStatus.LOADING
         !hasUsableSource -> TransitControlStatus.NO_FEED
         failed -> TransitControlStatus.UNAVAILABLE
-        liveCount > 0 && staleOnly -> TransitControlStatus.STALE
+        zoomTooLow -> TransitControlStatus.ZOOM_IN
+        staleOnly -> TransitControlStatus.STALE
         liveCount > 0 -> TransitControlStatus.LIVE
         else -> TransitControlStatus.EMPTY
     }

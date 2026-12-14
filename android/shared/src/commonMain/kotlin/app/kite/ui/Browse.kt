@@ -272,6 +272,18 @@ fun BrowseOverlay(model: AppModel) {
                 onFocus = { model.searchFocused = it },
                 unfocus = { focus.clearFocus(); model.searchFocused = false },
             )
+            // B4 restore BELOW the SearchBar (never overlapping it): one tap, 44dp target.
+            if (chromeHidden && idle && !focused) {
+                Row(Modifier.fillMaxWidth().padding(end = KSpace.sm), horizontalArrangement = Arrangement.End) {
+                    Box(
+                        Modifier.size(44.dp).glass(CircleShape).tap { chromeHidden = false }
+                            .semantics { contentDescription = "Show map controls" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.Visibility, "Show map controls", tint = primaryText, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
             if ((s.transitLines || s.transitVehicles || s.transitStops) && model.transitFilterOpen && !focused && !chromeHidden) {
                 TransitModeFilterBar(model)
             }
@@ -298,61 +310,6 @@ fun BrowseOverlay(model: AppModel) {
             if (idle && trip != null) ResumeCard(trip, onGo = { model.resumeTrip() }, onClose = { model.dismissResume() })
         }
 
-        // B4 restore: one tap brings the secondary chrome back (44dp target, map stays pannable).
-        if (chromeHidden && idle && !focused) {
-            Box(
-                Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = KSpace.xs, end = KSpace.sm)
-                    .size(44.dp).glass(CircleShape).tap { chromeHidden = false }
-                    .semantics { contentDescription = "Show map controls" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.Visibility, "Show map controls", tint = primaryText, modifier = Modifier.size(22.dp))
-            }
-        }
-    }
-
-    // B7 long-press menu: every action uses the exact pressed coordinate captured above,
-    // even if the camera has since moved.
-    model.pressedPoint?.let { pressed ->
-        val point = pressed.point
-        val place = Place(
-            id = "pin:${point.lat},${point.lng}", name = "Dropped pin", location = point,
-            source = "osm", category = pressed.coordinateLabel,
-        )
-        val saved = AppSettings.isSaved(place)
-        AlertDialog(
-            onDismissRequest = { model.pressedPoint = null },
-            title = { Text(pressed.coordinateLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column {
-                    IconRow(Icons.Filled.Navigation, "Navigate here") {
-                        model.pressedPoint = null; model.openDirections(place)
-                    }
-                    if (model.directions != null) {
-                        IconRow(Icons.Filled.Add, "Add stop") {
-                            model.pressedPoint = null; model.addStop(place)
-                        }
-                    }
-                    IconRow(
-                        if (saved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        if (saved) "Remove saved place" else "Save place",
-                    ) {
-                        AppSettings.toggleSaved(place); model.pressedPoint = null
-                    }
-                    IconRow(Icons.Filled.Share, "Share location") {
-                        model.pressedPoint = null; Phone.share(place.shareUrl)
-                    }
-                    IconRow(Icons.Filled.ContentCopy, "Copy coordinates") {
-                        Phone.copy(pressed.coordinateLabel); model.pressedPoint = null
-                    }
-                    IconRow(Icons.Filled.Search, "Search nearby") { model.searchNearPoint(point) }
-                    IconRow(Icons.Filled.Straighten, "Measure distance") {
-                        model.pressedPoint = null; model.beginMeasureFrom(point)
-                    }
-                }
-            },
-            confirmButton = { TextButton({ model.pressedPoint = null }) { Text("Close") } },
-        )
     }
 
     if (DemoScript.step == "searchfocus") LaunchedEffect(Unit) { kotlinx.coroutines.delay(8000); model.searchFocused = true }
@@ -586,23 +543,34 @@ private fun TransitModeFilterBar(model: AppModel) {
                     fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
             }
         }
-        // Genuine live state (B3): count/freshness from the real vehicle store, distinct states.
+        // Genuine live state (B3): every input comes from the real vehicle store/feed state —
+        // fetch jobs, fresh/stale counts, provider coverage and the zoom floor — classified by
+        // the pure core resolver so loading/stale/empty/zoom/no-feed/unavailable stay distinct.
         if (vehicles) {
-            val count = model.kiteMap?.transitVehicles?.size ?: 0
-            val note = model.kiteMap?.transitVehicleNote
+            val kiteMap = model.kiteMap
+            val liveCount = kiteMap?.transitVehicleLiveCount ?: 0
+            val staleCount = kiteMap?.transitVehicleStaleCount ?: 0
+            val note = kiteMap?.transitVehicleNote
+            val ageSec = kiteMap?.transitVehicleFreshestAgeMs?.let { it / 1000 }
+            val zoomTooLow = (model.map?.cameraPosition?.zoom?.let { it < 10 } == true) ||
+                note?.startsWith("Zoom in") == true
             val status = TransitControl.resolve(
                 enabled = s.transitVehicles,
-                loading = note == null && count == 0,
-                liveCount = count,
-                staleOnly = false,
-                hasUsableSource = note == null || count > 0,
-                failed = note?.contains("not available") == true,
+                loading = kiteMap?.transitVehicleLoading == true,
+                liveCount = liveCount,
+                staleOnly = liveCount == 0 && staleCount > 0,
+                hasUsableSource = s.transitSource != TransitProvider.TRANSITOUS &&
+                    note?.contains("Outside Oběhy") != true,
+                failed = note?.contains("unavailable") == true || note?.contains("rate limited") == true,
+                zoomTooLow = zoomTooLow,
             )
+            val freshSuffix = if (ageSec != null && ageSec < 120) " · ${ageSec}s" else ""
             val statusText = when (status) {
                 TransitControlStatus.OFF -> SettingsText.pick("Živá vozidla vypnuta", "Live vehicles off", lang)
                 TransitControlStatus.LOADING -> SettingsText.pick("Načítám živá vozidla…", "Loading live vehicles…", lang)
-                TransitControlStatus.LIVE -> SettingsText.pick("Živě: $count vozidel", "$count live vehicles", lang)
-                TransitControlStatus.STALE -> SettingsText.pick("Živá vozidla jsou zastaralá", "Live vehicles are stale", lang)
+                TransitControlStatus.LIVE -> SettingsText.pick("Živě: $liveCount vozidel$freshSuffix", "$liveCount live vehicles$freshSuffix", lang)
+                TransitControlStatus.STALE -> SettingsText.pick("Jen zastaralá vozidla ($staleCount)", "Stale vehicles only ($staleCount)", lang)
+                TransitControlStatus.ZOOM_IN -> note ?: SettingsText.pick("Přibližte pro živá vozidla", "Zoom in for live vehicles", lang)
                 TransitControlStatus.EMPTY -> note ?: SettingsText.pick("V tomto pohledu žádná živá vozidla", "No live vehicles in this view", lang)
                 TransitControlStatus.UNAVAILABLE -> note ?: SettingsText.pick("Živá vozidla nejsou dostupná", "Live vehicles unavailable", lang)
                 TransitControlStatus.NO_FEED -> note ?: SettingsText.pick("Živý zdroj není k dispozici", "No live vehicle feed", lang)
@@ -976,22 +944,40 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
 @Composable
 fun MapMeasurePanel(model: AppModel, m: MapMeasure) {    val dark = LocalDark.current
     Box(Modifier.fillMaxSize().padding(bottom = 92.dp), contentAlignment = Alignment.BottomCenter) {
-        Row(Modifier.padding(horizontal = KSpace.sm).fillMaxWidth().glass(KRadius.card).padding(horizontal = 14.dp, vertical = KSpace.sm),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KSpace.sm)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Air distance · ${m.points.size} points", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = secondaryText)
-                Text(Fmt.distance(m.meters), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
-                Text("Tap map to add a point · no routing", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1)
+        // Two-row card (B8/320pt): the total and its actions never compete for one row's width.
+        Column(
+            Modifier.padding(horizontal = KSpace.sm).fillMaxWidth().glass(KRadius.card)
+                .padding(horizontal = 14.dp, vertical = KSpace.sm),
+            verticalArrangement = Arrangement.spacedBy(KSpace.xs),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KSpace.sm)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Air distance · ${m.points.size} points", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = secondaryText)
+                    Text(Fmt.distance(m.meters), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
+                    Text("Tap map to add a point · no routing", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1)
+                }
+                Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { Phone.copy(Fmt.distance(m.meters)) }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.ContentCopy, "Copy distance", tint = primaryText, modifier = Modifier.size(20.dp))
+                }
+                Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.cancelMeasure() }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Close, "End measurement", tint = primaryText, modifier = Modifier.size(22.dp))
+                }
             }
-            Text("Undo", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark),
-                modifier = Modifier.heightIn(min = 44.dp).tap { model.undoMeasure() }.padding(6.dp))
-            Text("Clear", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark),
-                modifier = Modifier.heightIn(min = 44.dp).tap { model.clearMeasure() }.padding(6.dp))
-            Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { Phone.copy(Fmt.distance(m.meters)) }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.ContentCopy, "Copy distance", tint = primaryText, modifier = Modifier.size(20.dp))
-            }
-            Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.cancelMeasure() }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Close, "End measurement", tint = primaryText, modifier = Modifier.size(22.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KSpace.sm)) {
+                Box(
+                    Modifier.weight(1f).heightIn(min = 44.dp).clip(KRadius.chip).background(Vela.chip(dark))
+                        .tap { model.undoMeasure() }.padding(horizontal = KSpace.sm),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Undo", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark))
+                }
+                Box(
+                    Modifier.weight(1f).heightIn(min = 44.dp).clip(KRadius.chip).background(Vela.chip(dark))
+                        .tap { model.clearMeasure() }.padding(horizontal = KSpace.sm),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Clear", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark))
+                }
             }
         }
     }
