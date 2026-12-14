@@ -84,10 +84,35 @@ class NavGlide {
     private var shownAcross = 600.0
     private var shownPitch = 50.0
     private var cameraSeeded = false
-    private val flight = FollowReturn()
+    /**
+     * D4: the return flight is a core chase from the actually displayed camera, so every
+     * return path (Back to navigation, recenter, overview/manual-pan return) moves the
+     * same smooth way, a mid-flight fix only retargets it, and a touch cancels it in place.
+     */
+    private val flight = ReturnFlight()
+    private var flightRouteKey: String? = null
+
+    private fun ReturnFlight.Sig.toCameraSig(): CameraSig =
+        CameraSig(coord, zoom, bearing, tilt, topPadding, bottomPadding)
+
+    private fun ReturnFlight.Sig.toSharedCamera(): CameraPosition =
+        CameraPosition.Builder().target(coord).zoom(zoom).bearing(bearing).tilt(tilt)
+            .padding(0.0, topPadding.toDouble(), 0.0, bottomPadding.toDouble()).build()
+
+    /** The camera as currently displayed (renderer truth first, else our last applied sig). */
+    private fun currentReturnSig(): ReturnFlight.Sig? {
+        map?.cameraPosition?.let { p ->
+            return ReturnFlight.Sig(
+                p.target, p.zoom, p.bearing, p.tilt,
+                p.padding.getOrElse(1) { 0.0 }.toFloat(), p.padding.getOrElse(3) { 0.0 }.toFloat(),
+            )
+        }
+        return lastCamera?.let { ReturnFlight.Sig(it.coord, it.zoom, it.bearing, it.tilt, it.topPadding, it.bottomPadding) }
+    }
 
     fun returnToLocation(reduceMotion: Boolean) {
-        flight.request(reduceMotion)
+        flight.begin(reduceMotion, from = currentReturnSig())
+        flightRouteKey = nav?.let { "${it.route.id}:${it.routeGeneration}" }
         lastCamera = null
     }
 
@@ -108,6 +133,11 @@ class NavGlide {
     /** Called on every GPS fix while navigating. */
     fun fix(n: Navigator, loc: Fix, across: Double, pitch: Double = 50.0, jump: Boolean) {
         nav = n
+        // D4 reroute handoff: a new adopted route/generation mid-flight retargets the chase
+        // from the displayed camera — atomic, with no second snap to the new route.
+        val routeKey = "${n.route.id}:${n.routeGeneration}"
+        if (flightRouteKey != null && flightRouteKey != routeKey) flight.onRouteChanged()
+        flightRouteKey = routeKey
         if (n.following && RecenterFix(loc.lat, loc.lng, loc.ageMs, loc.accuracy).fresh) flight.freshFix()
         val p = n.progress
         // A single unconfirmed route jump must not use its raw speed to coast the arrow.
@@ -155,6 +185,7 @@ class NavGlide {
         puckPushed = null
         wasFollowing = false
         flight.cancel()
+        flightRouteKey = null
         lastPuckCoord = null
         lastCamera = null
     }
@@ -163,6 +194,9 @@ class NavGlide {
     fun restart() {
         loop?.cancel(); loop = null
         running = false
+        // The displayed-camera anchor belongs to the old renderer; never chase from it.
+        flight.cancel()
+        flightRouteKey = null
         lastPuckCoord = null
         lastCamera = null
         if (nav != null) start()
@@ -226,8 +260,7 @@ class NavGlide {
         val style = m.style
         val ownPuck = m.drawsOwnNavPuck
         if (!n.following) flight.cancel()
-        val returnFrame = flight.frame(elapsedRealtime())
-        if (n.following && (ownPuck || returnFrame == FollowReturn.Frame.FOLLOW)) {
+        if (n.following && (ownPuck || flight.state == ReturnFlight.State.IDLE)) {
             // Apple Maps draws its own arrow at the real projected coordinate. Compose draws the
             // MapLibre arrow at the fixed follow anchor. Never both: that is the duplicate puck.
             if (!ownPuck && !carOnScreen) carOnScreen = true
@@ -278,11 +311,17 @@ class NavGlide {
             // is in this signature, so a drag changes both in the same frame; an unchanged camera
             // at a stop is not submitted again.
             val anchor = NavHudLayout.anchor(heightDp, bottomInsetDp, northBlend.toFloat(), headerHeightDp = headerHeightDp)
-            val camera = CameraSig(
+            val target = ReturnFlight.Sig(
                 coord = coordNow, zoom = zoom, bearing = heading,
                 tilt = shownPitch, topPadding = anchor.topPadding, bottomPadding = anchor.bottomPadding,
             )
-            if (returnFrame == FollowReturn.Frame.HOLD) return
+            // D4: while WAITING for a fresh fix the manual/overview camera stands untouched.
+            // While CHASING, each frame applies the eased signature from the displayed camera
+            // toward the *current* target — a mid-flight fix or reroute retargets smoothly
+            // with no second snap, and Reduce Motion settles on the first chasing frame.
+            if (flight.state == ReturnFlight.State.WAITING) return
+            val apply = flight.step(target, dt) ?: target
+            val camera = apply.toCameraSig()
             val previous = lastCamera
             val unchanged = previous != null &&
                 previous.coord.distanceTo(camera.coord) < 0.02 &&
@@ -292,17 +331,8 @@ class NavGlide {
                 abs(previous.topPadding - camera.topPadding) < 0.05 &&
                 abs(previous.bottomPadding - camera.bottomPadding) < 0.05
             if (!unchanged) {
-                val change = CameraUpdateFactory.newCameraPosition(
-                    CameraPosition.Builder().target(coordNow).zoom(zoom).tilt(shownPitch).bearing(heading)
-                        .padding(0.0, anchor.topPadding.toDouble(), 0.0, anchor.bottomPadding.toDouble()).build())
-                if (returnFrame == FollowReturn.Frame.ANIMATE) {
-                    m.animateCamera(change, FollowReturn.DURATION_MS)
-                    // Apply the final, current position and any updated panel padding after the flight.
-                    lastCamera = null
-                } else {
-                    m.moveCamera(change)
-                    lastCamera = camera
-                }
+                m.moveCamera(CameraUpdateFactory.newCameraPosition(apply.toSharedCamera()))
+                lastCamera = camera
             }
         }
     }

@@ -2219,22 +2219,29 @@ class KiteMap(private val model: AppModel) {
         val d = model.directions
         if (n != null) {
             main = n.route
-            // Same atomic seam as Apple Maps: held+quantized cut keyed by route id and
-            // geometry revision, so GPS jitter/stop-start creep cannot move the gray/active
-            // boundary or rebuild the route sources between quantum crossings.
-            val r0 = n.route
-            if (r0.id != routeHoldCacheId) {
-                routeHoldCacheId = r0.id
-                routeHoldCacheHash = Geo.revision(r0.polyline)
-                routeHoldCacheTotal = Geo.length(r0.polyline)
-            }
-            from = routeProgressHold.update(
-                "${r0.id}:$routeHoldCacheHash", n.progress?.alongMeters ?: 0.0, routeHoldCacheTotal,
-            )
         } else {
             routeProgressHold.reset()
             routeHoldCacheId = ""
             if (d != null) { main = d.route; alts = d.current.filter { it.id != main?.id } }
+        }
+        // D5 atomic revision swap (same rule as the Apple contract's geometryFor): the
+        // geometry revision is recomputed every render, so a same-id geometry change —
+        // reroute, accepted alternative, flow replan — rebases the hold anchor and the
+        // render key together instead of repainting stale geometry with a stale cut.
+        val mainRevision = main?.let { Geo.revision(it.polyline) } ?: 0L
+        if (n != null) {
+            val r0 = n.route
+            if (r0.id != routeHoldCacheId || mainRevision != routeHoldCacheHash) {
+                routeHoldCacheId = r0.id
+                routeHoldCacheHash = mainRevision
+                routeHoldCacheTotal = Geo.length(r0.polyline)
+            }
+            // Same atomic seam as Apple Maps: held+quantized cut keyed by route id and
+            // geometry revision, so GPS jitter/stop-start creep cannot move the gray/active
+            // boundary or rebuild the route sources between quantum crossings.
+            from = routeProgressHold.update(
+                "${r0.id}:$routeHoldCacheHash", n.progress?.alongMeters ?: 0.0, routeHoldCacheTotal,
+            )
         }
         val lineTrip = if (n == null) model.transitLine?.shownTrip else null
         val trip = if (n == null) d?.pickedTrip ?: lineTrip else null
@@ -2253,7 +2260,7 @@ class KiteMap(private val model: AppModel) {
         alts = alts.filter { RouteOwnership.canRenderOnMapLibre(it) }
         val backdrop = RouteAlternativeStyle.backdrop(dark, model.settings.satellite)
         val trafficKey = main?.let { RouteTraffic.paintKey(it, from, model.settings.traffic) } ?: "none"
-        val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
+        val key = (if (n == null) "" else "nav") + (trip?.serviceKey ?: "") + (main?.id ?: "") + mainRevision + alts.joinToString("") { it.id } + "${(from / 5).toInt()}" +
             (n?.nextManeuver?.alongMeters ?: "") + trafficKey +
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
             (if (n?.alternativesOpen == true) n.alternativeCandidates.joinToString("|") { it.signature } else "") +

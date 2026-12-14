@@ -183,6 +183,22 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
             hasGps = gpsStatus.visible,
             dark = dark,
         )
+        // D1: one pure-core priority for every notice row in the top stack. Maneuver, lanes,
+        // the urgent alert and the GPS notice always survive; secondary notices (Then, risk,
+        // jam, also-ahead, rerouting, voice-missing) shed together on a tight view so the
+        // measured header stays short enough for the puck anchor to clear it.
+        val hudNotices = NavHudPriority.notices(
+            heightDp = h.value,
+            fontScale = density.fontScale,
+            hasLanes = DrivingHudItem.LANES in hud,
+            hasUrgentAlert = mainAlert != null,
+            hasGpsNotice = nav.estimating || nav.gpsLost || gpsStatus.visible,
+            hasRisk = showRiskChip,
+            hasJam = nav.wazeAhead?.alert?.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd,
+            hasAlsoAhead = others.isNotEmpty(),
+            hasRerouting = nav.rerouting,
+            hasVoiceMissing = Voice.missing && nav.voiceMode != VoiceMode.OFF && !nav.arrived,
+        )
         val navInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val statusInset = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
         val fontScale = density.fontScale
@@ -341,13 +357,13 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
                         model.endNavigation()
                     }
-                } else InstructionBanner(model, nav, showThen = DrivingHudItem.THEN in hud,
+                } else InstructionBanner(model, nav, showThen = HudNotice.THEN in hudNotices,
                     maxStepsHeight = minOf(h * 0.24f, 210.dp))
                 if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
                 // On a short phone with a warning card up, the standstill line gives way like the other notes.
-                if (jam != null && !(mainAlert != null && h < 700.dp)) TrafficLine(jam, Modifier.align(Alignment.CenterHorizontally).tap { nav.dismissWaze() })
+                if (jam != null && HudNotice.JAM in hudNotices) TrafficLine(jam, Modifier.align(Alignment.CenterHorizontally).tap { nav.dismissWaze() })
                 // One warning at a time; the others wait in the pill under it.
                 when (mainAlert) {
                     NavAlert.CAMERA -> nav.cameraAhead?.let { CameraCard(it, nav.speedMps * 3.6, nav.speedLimitKmh) }
@@ -356,14 +372,14 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                     NavAlert.AIRCRAFT -> nav.aircraftNear?.let { AircraftCard(it.aircraft, it.meters) }
                     null -> {}
                 }
-                if (others.isNotEmpty()) AlsoAheadPill(nav, others) { peek = others.first() }
+                if (others.isNotEmpty() && HudNotice.ALSO_AHEAD in hudNotices) AlsoAheadPill(nav, others) { peek = others.first() }
                 // The police risk sits up here with the other warnings, so it never covers the car, the next
                 // turn or the road's name on the map. On a short phone with a warning card or the next limit
                 // up there's no room: it gives way, and comes back once they've gone.
-                if (showRiskChip && risk != null && !((mainAlert != null || nav.limitChangeAhead != null) && h < 700.dp)) PoliceRiskChip(risk)
+                if (showRiskChip && risk != null && HudNotice.RISK in hudNotices) PoliceRiskChip(risk)
                 // On a short phone with a warning card and lane arrows up there's no room for a third
                 // row: the card matters more, and the GPS and rerouting notes come back once it's gone.
-                if (Voice.missing && nav.voiceMode != VoiceMode.OFF && !nav.arrived && mainAlert == null) {
+                if (HudNotice.VOICE_MISSING in hudNotices) {
                     // No voice on this phone (GrapheneOS can come without one): say so, with the way to fix it.
                     Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(24.dp)).tap { Speech.openSettings() }.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -375,33 +391,41 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         }
                     }
                 }
-                if (mainAlert != null && h < 700.dp) {
-                } else if (nav.estimating && !nav.arrived) {
-                    // In a tunnel Kite carries on along the route at the speed you went in: say it's a best guess.
-                    Row(Modifier.align(Alignment.CenterHorizontally).heightIn(min = 38.dp).glass(CircleShape).padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.LocationOff, null, tint = primaryText)
-                        Text(NavText.noGpsEstimated, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                // D1: the GPS notice is urgent trust state — it renders alongside (never
+                // instead of) an urgent alert, at any height. Rerouting is secondary and
+                // only shows when the priority set kept it (roomy view).
+                if (!nav.arrived && HudNotice.GPS_NOTICE in hudNotices) {
+                    when {
+                        nav.estimating -> {
+                            // In a tunnel Kite carries on along the route at the speed you went in: say it's a best guess.
+                            Row(Modifier.align(Alignment.CenterHorizontally).heightIn(min = 38.dp).glass(CircleShape).padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Filled.LocationOff, null, tint = primaryText)
+                                Text(NavText.noGpsEstimated, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                            }
+                        }
+                        nav.gpsLost -> {
+                            // In a tunnel the speed and the next turn stop moving: say why, so it doesn't look live.
+                            Row(Modifier.align(Alignment.CenterHorizontally).heightIn(min = 38.dp).glass(CircleShape).padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Filled.LocationOff, null, tint = primaryText)
+                                Text(NavText.gpsSignalLost, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                            }
+                        }
+                        gpsStatus.kind == GpsStatusKind.OFF || gpsStatus.kind == GpsStatusKind.SYSTEM_OFF ->
+                            GpsNavPill(Icons.Filled.LocationOff, NavText.offTitle)
+                        gpsStatus.kind == GpsStatusKind.PRECISE_OFF ->
+                            GpsNavPill(Icons.Filled.MyLocation, NavText.preciseOffTitle)
+                        gpsStatus.kind == GpsStatusKind.LAST_KNOWN ->
+                            GpsNavPill(Icons.Filled.History, NavText.lastKnownNav(gpsStatus.waitingForFreshFix))
+                        gpsStatus.kind == GpsStatusKind.UNCERTAIN ->
+                            GpsNavPill(Icons.Filled.MyLocation,
+                                NavText.uncertainNav(gpsStatus.accuracyMeters?.toInt() ?: 0, gpsStatus.waitingForFreshFix))
+                        gpsStatus.kind == GpsStatusKind.WAITING ->
+                            GpsNavPill(Icons.Filled.MyLocation, NavText.navWaiting)
+                        else -> Unit
                     }
-                } else if (nav.gpsLost && !nav.arrived) {
-                    // In a tunnel the speed and the next turn stop moving: say why, so it doesn't look live.
-                    Row(Modifier.align(Alignment.CenterHorizontally).heightIn(min = 38.dp).glass(CircleShape).padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.LocationOff, null, tint = primaryText)
-                        Text(NavText.gpsSignalLost, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText)
-                    }
-                } else if (gpsStatus.kind == GpsStatusKind.OFF || gpsStatus.kind == GpsStatusKind.SYSTEM_OFF) {
-                    GpsNavPill(Icons.Filled.LocationOff, NavText.offTitle)
-                } else if (gpsStatus.kind == GpsStatusKind.PRECISE_OFF) {
-                    GpsNavPill(Icons.Filled.MyLocation, NavText.preciseOffTitle)
-                } else if (gpsStatus.kind == GpsStatusKind.LAST_KNOWN) {
-                    GpsNavPill(Icons.Filled.History, NavText.lastKnownNav(gpsStatus.waitingForFreshFix))
-                } else if (gpsStatus.kind == GpsStatusKind.UNCERTAIN) {
-                    GpsNavPill(Icons.Filled.MyLocation,
-                        NavText.uncertainNav(gpsStatus.accuracyMeters?.toInt() ?: 0, gpsStatus.waitingForFreshFix))
-                } else if (gpsStatus.kind == GpsStatusKind.WAITING) {
-                    GpsNavPill(Icons.Filled.MyLocation, NavText.navWaiting)
-                } else if (nav.rerouting) {
+                } else if (!nav.arrived && HudNotice.REROUTING in hudNotices) {
                     Row(Modifier.align(Alignment.CenterHorizontally).heightIn(min = 38.dp).glass(CircleShape).padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Sync, null, tint = primaryText)
@@ -1359,7 +1383,10 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
             ) {
                 if (m?.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(m.roundabout, m.exit ?: 1, leftTraffic, Modifier.size(32.dp), number = false)
                 else Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(28.dp))
-                Text(Fmt.distance(distance), fontSize = (22f * SpeedHudLayout.textScale(density.fontScale)).sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Fixed-width tabular distance: the pill never resizes as digits change.
+                Box(Modifier.width(88.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(Fmt.distance(distance), fontSize = (22f * SpeedHudLayout.textScale(density.fontScale)).sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
+                }
                 if (refs.isNotEmpty()) refs.take(2).forEach { RoadShield(it) }
                 else Text(
                     Banner.split(head)?.second ?: head,
@@ -1469,14 +1496,21 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
                     }
                     if (!stackDistance && distance != null) {
                         Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
-                        Text(
-                            Fmt.distance(distance),
-                            fontSize = (24f * SpeedHudLayout.textScale(density.fontScale)).sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        // Stable fixed-width tabular column (Nova monospaced digits): the
+                        // instruction column never shifts as the distance counts down.
+                        Box(Modifier.width(96.dp), contentAlignment = Alignment.CenterEnd) {
+                            Text(
+                                Fmt.distance(distance),
+                                fontSize = (24f * SpeedHudLayout.textScale(density.fontScale)).sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            )
+                        }
                         if (!preview && canExpand) Icon(
                             if (stepsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                             null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(19.dp),
