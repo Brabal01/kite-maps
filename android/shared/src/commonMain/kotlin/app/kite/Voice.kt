@@ -3,6 +3,8 @@ package app.kite
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.kite.core.AppLanguage
+import app.kite.core.AppLanguageChoice
 import app.kite.core.SpokenText
 
 /**
@@ -39,7 +41,7 @@ object Voice {
 
     /** Says [text]; [urgent] cuts off whatever is being said first. */
     fun say(text: String, urgent: Boolean = false) {
-        val said = SpokenText.forVoice(text)
+        val said = SpokenText.forVoice(text, czech = AppLanguageChoice.language == AppLanguage.CS)
         // Logged even when silent, so a test drive can be checked afterwards.
         klog("KiteVoice", "say: $said")
         if (silent) return

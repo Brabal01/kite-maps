@@ -247,7 +247,7 @@ class RoutingTests {
     }
 
     @Test fun roadNamesSaidInFull() {
-        val v = SpokenText::forVoice
+        val v: (String) -> String = { SpokenText.forVoice(it) }
         assertEquals("Take the exit toward Stoneham Way.", v("Take the exit toward Stoneham Wy."))
         assertEquals("Slight left onto the ramp to Southampton", v("Slight left onto the ramp to So'ton"))
         assertEquals("Turn right onto Burgess Road", v("Turn right onto Burgess Rd"))

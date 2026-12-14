@@ -308,6 +308,15 @@ object NavText {
         "Your saved car spot is kept — this stop didn't move it.",
     )
 
+    // D12 walking cues + compass confidence.
+    val compassWeak: String get() = pick("Slabý kompas — směr podle trasy", "Weak compass — using route heading")
+    fun walkCue(kind: app.kite.core.PedestrianCueKind, distance: String): String = when (kind) {
+        app.kite.core.PedestrianCueKind.CROSSING -> pick("Přechod za $distance", "Crossing in $distance")
+        app.kite.core.PedestrianCueKind.FOOTWAY -> pick("Pěšina za $distance", "Footway in $distance")
+        app.kite.core.PedestrianCueKind.STEPS -> pick("Schody za $distance", "Steps in $distance")
+        app.kite.core.PedestrianCueKind.PATH -> pick("Cesta za $distance", "Path in $distance")
+    }
+
     fun junctionKind(kind: app.kite.core.JunctionKind): String = when (kind) {
         app.kite.core.JunctionKind.ROUNDABOUT -> pick("Kruhový objezd", "Roundabout")
         app.kite.core.JunctionKind.RAMP -> pick("Sjezd/nájezd", "Ramp")

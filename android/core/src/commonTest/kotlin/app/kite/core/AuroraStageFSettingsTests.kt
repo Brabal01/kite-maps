@@ -153,6 +153,8 @@ class AuroraStageFSettingsTests {
             "quickShortcutOrder",
             // Stage C-2a optional additions (defaults keep the historical route).
             "avoidFerries", "avoidUnpaved", "avoidStairs", "routePreference",
+            // Stage D-2b optional additions (historical keys/defaults above unchanged).
+            "voiceFrequency", "voiceVolume", "speedLimitAlert",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
@@ -167,6 +169,9 @@ class AuroraStageFSettingsTests {
         assertEquals("false", SettingsPreferenceContract.spec("avoidUnpaved")?.defaultValue)
         assertEquals("false", SettingsPreferenceContract.spec("avoidStairs")?.defaultValue)
         assertEquals("fastest", SettingsPreferenceContract.spec("routePreference")?.defaultValue)
+        assertEquals("normal", SettingsPreferenceContract.spec("voiceFrequency")?.defaultValue)
+        assertEquals("normal", SettingsPreferenceContract.spec("voiceVolume")?.defaultValue)
+        assertEquals("true", SettingsPreferenceContract.spec("speedLimitAlert")?.defaultValue)
     }
 
     @Test

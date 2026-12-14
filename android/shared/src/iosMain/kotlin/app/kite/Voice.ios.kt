@@ -55,6 +55,7 @@ actual object Speech {
         speaking++
         val u = AVSpeechUtterance.speechUtteranceWithString(text)
         u.voice = voice()
+        u.volume = AppSettings.voiceVolume.volume
         u.rate = AVSpeechUtteranceDefaultSpeechRate * 0.97f
         synth.speakUtterance(u)
     }

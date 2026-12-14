@@ -22,9 +22,13 @@ class AuroraStageC2aRouteOptionsTests {
         assertEquals("false", SettingsPreferenceContract.spec("avoidHighways")?.defaultValue)
         assertEquals("AUTO", SettingsPreferenceContract.spec("routeProvider")?.defaultValue)
         // C5 additions are appended, not inserted into the historical block.
+        // (Stage D-2b appended three more after them; the historical block is untouched.)
         assertEquals(
-            listOf("avoidFerries", "avoidUnpaved", "avoidStairs", "routePreference"),
-            SettingsPreferenceContract.specs.takeLast(4).map { it.key },
+            listOf(
+                "avoidFerries", "avoidUnpaved", "avoidStairs", "routePreference",
+                "voiceFrequency", "voiceVolume", "speedLimitAlert",
+            ),
+            SettingsPreferenceContract.specs.takeLast(7).map { it.key },
         )
         assertEquals("false", SettingsPreferenceContract.spec("avoidFerries")?.defaultValue)
         assertEquals("false", SettingsPreferenceContract.spec("avoidUnpaved")?.defaultValue)

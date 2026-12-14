@@ -7,6 +7,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
@@ -117,7 +118,8 @@ actual object Speech {
         am.requestAudioFocus(focus)
         speaking++
         // Refused straight away (no callback will come): hand the music back now.
-        if (t.speak(said, if (urgent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "kite${System.nanoTime()}") == TextToSpeech.ERROR) finished()
+        val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, AppSettings.voiceVolume.volume) }
+        if (t.speak(said, if (urgent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, params, "kite${System.nanoTime()}") == TextToSpeech.ERROR) finished()
     }
 
     actual fun stop() {

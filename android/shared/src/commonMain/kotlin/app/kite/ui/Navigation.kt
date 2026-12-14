@@ -366,6 +366,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 if (!nav.arrived && nav.route.mode == TravelMode.DRIVE &&
                     (nav.destChanging || (mainAlert == null && !DrivingLayout.isTight(h.value, density.fontScale)))
                 ) ArrivalOfferRow(model, nav)
+                if (!nav.arrived && nav.route.mode == TravelMode.WALK) WalkingCueRow(nav)
                 if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
@@ -504,7 +505,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         // Speed is the one left-hand number, kept clear of the panel and the arrow. During a
         // preview/recentre state it yields the bottom cluster to the back-to-guidance pill.
         if (nav.route.mode == TravelMode.DRIVE && !nav.arrived && !tight && spaceAboveControls >= 100.dp &&
-            PreviewLayout.speedBadgeVisible(nav.following)
+            nav.speedKnownNow && PreviewLayout.speedBadgeVisible(nav.following)
         ) {
             Box(Modifier.align(Alignment.BottomStart).padding(start = 16.dp).padding(bottom = controlsLift)) {
                 SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitChangeAhead)
@@ -1234,6 +1235,42 @@ private fun RowScope.TripAction(icon: ImageVector, title: String, onClick: () ->
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
         Icon(icon, null, tint = primaryText, modifier = Modifier.size(26.dp))
         Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * D12 walking cue row: the next mapped crossing / footway / steps / path ahead (from real
+ * maneuver and signal evidence), plus an honest low-confidence compass note while the
+ * walker is stationary. Guidance itself (banner, remaining distance) is untouched.
+ */
+@Composable
+private fun ColumnScope.WalkingCueRow(nav: Navigator) {
+    val cue = nav.nextPedestrianCue
+    val heading = nav.walkingHeading
+    val stationary = WalkingCompassPolicy.isStationary(if (nav.speedKnownNow) nav.speedMps else null)
+    val showCompassWeak = heading.lowConfidence && stationary
+    if (cue == null && !showCompassWeak) return
+    Row(
+        Modifier.align(Alignment.CenterHorizontally).heightIn(min = 38.dp).glass(CircleShape)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (cue != null) {
+            val icon = when (cue.kind) {
+                PedestrianCueKind.STEPS -> Icons.Filled.Stairs
+                PedestrianCueKind.FOOTWAY, PedestrianCueKind.PATH,
+                PedestrianCueKind.CROSSING -> Icons.AutoMirrored.Filled.DirectionsWalk
+            }
+            Icon(icon, null, tint = primaryText, modifier = Modifier.size(19.dp))
+            Text(
+                NavText.walkCue(cue.kind, Fmt.distance(cue.distanceMeters)),
+                fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1,
+            )
+        } else {
+            Icon(Icons.Filled.Explore, null, tint = primaryText, modifier = Modifier.size(19.dp))
+            Text(NavText.compassWeak, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+        }
     }
 }
 

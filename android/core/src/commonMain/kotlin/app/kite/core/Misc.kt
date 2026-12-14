@@ -155,7 +155,18 @@ object SpokenText {
         "So'ton" to "Southampton", "Soton" to "Southampton", "Pompey" to "Portsmouth",
     ).map { (short, long) -> Regex("(?<![\\p{L}'])" + Regex.escape(short) + "(?![\\p{L}'])") to long }
 
-    fun forVoice(text: String): String {
+    private val czechWords = listOf(
+        "ul." to "ulice", "nám." to "náměstí", "tř." to "třída",
+    ).map { (short, long) -> Regex("(?<![\\p{L}'])" + Regex.escape(short) + "(?=[\\s,.]|$)") to long }
+
+    fun forVoice(text: String, czech: Boolean = false): String {
+        if (czech) {
+            // Czech road abbreviations expand to words a Czech voice can say; English
+            // suffix rules must never run over Czech text.
+            var s = text
+            for ((re, long) in czechWords) s = s.replace(re, Regex.escapeReplacement(long))
+            return compass(s)
+        }
         var s = text
         for ((re, long) in words) s = s.replace(re, Regex.escapeReplacement(long))
         s = s.replace(Regex("(?<=\\p{Lu}[\\p{L}']{1,30} )St(?![\\p{L}'])(?! \\p{Lu})"), "Street")

@@ -639,6 +639,36 @@ private fun DrivingSettings() {
             // Switched here it means everything or nothing: "Alerts only" is the drive screen's button.
             s.voice = it; s.voiceAlertsOnly = false
         }
+        RowDivider()
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingLabel(SettingsText.pick("Četnost hlasu", "Voice frequency", lang), FeatureRole.VOICE)
+            Segmented(
+                VoiceFrequency.entries,
+                s.voiceFrequency,
+                {
+                    when (it) {
+                        VoiceFrequency.BRIEF -> SettingsText.pick("Stručné", "Brief", lang)
+                        VoiceFrequency.NORMAL -> SettingsText.pick("Normální", "Normal", lang)
+                        VoiceFrequency.DETAILED -> SettingsText.pick("Podrobné", "Detailed", lang)
+                    }
+                },
+            ) { s.voiceFrequency = it }
+        }
+        RowDivider()
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingLabel(SettingsText.pick("Hlasitost", "Volume", lang), FeatureRole.VOICE)
+            Segmented(
+                VoiceVolume.entries,
+                s.voiceVolume,
+                {
+                    when (it) {
+                        VoiceVolume.QUIET -> SettingsText.pick("Tichá", "Quiet", lang)
+                        VoiceVolume.NORMAL -> SettingsText.pick("Normální", "Normal", lang)
+                        VoiceVolume.LOUD -> SettingsText.pick("Hlasitá", "Loud", lang)
+                    }
+                },
+            ) { s.voiceVolume = it }
+        }
     }
 }
 
@@ -723,8 +753,8 @@ private fun CameraSettings() {
         RowDivider()
         ToggleRow(
             SettingsText.pick("Říct, když překročím rychlost", "Say when I'm over the speed limit", lang),
-            FeatureRole.SPEED_LIMIT, s.speedingAlert,
-        ) { s.speedingAlert = it }
+            FeatureRole.SPEED_LIMIT, s.speedLimitAlert,
+        ) { s.speedLimitAlert = it }
     }
     SettingsGroup(
         SettingsText.pick("Zobrazit na mapě a trase", "Show on the map and route", lang),

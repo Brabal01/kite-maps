@@ -88,6 +88,14 @@ object AppSettings {
     var voice by bool("voice", true)
     /** The voice button's middle setting, "Alerts only": remembered with `voice`, so the next drive starts the same. */
     var voiceAlertsOnly by bool("voiceAlertsOnly")
+    /** D10: how many turn stages guidance speaks (brief = final cue only). */
+    var voiceFrequency: VoiceFrequency by Pref("voiceFrequency",
+        { p -> VoiceFrequency.of(p.getString("voiceFrequency")) },
+        { e, v -> e.putString("voiceFrequency", v.key) })
+    /** D10: spoken volume handed to the platform speech engines. */
+    var voiceVolume: VoiceVolume by Pref("voiceVolume",
+        { p -> VoiceVolume.of(p.getString("voiceVolume")) },
+        { e, v -> e.putString("voiceVolume", v.key) })
     var traffic by bool("traffic", true)
     var satellite by bool("satellite")
     // Existing imagery users keep their labels on upgrade.
@@ -165,6 +173,8 @@ object AppSettings {
     var cameraWarnings by bool("cameraWarnings") { !camerasRestricted }
     /** Say so when driving over the posted limit. Off by default, like Vela. */
     var speedingAlert by bool("speedingAlert")
+    /** D11: the canonical speed-limit alert toggle (default on); the legacy key above stays frozen. */
+    var speedLimitAlert by bool("speedLimitAlert", true)
     /** How close the driving map sits: Closer, Normal (as Kite always was) or Wider. */
     var mapZoom: MapZoom by Pref("mapZoom", { p -> MapZoom.of(p.getString("mapZoom")) }, { e, v -> e.putString("mapZoom", v.name) })
     /** The driving map's 3D, 2D or north-up choice from the map button, kept for the next drive. */

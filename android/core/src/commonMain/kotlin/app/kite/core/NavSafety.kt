@@ -73,6 +73,69 @@ object ReturnToRoutePolicy {
 }
 
 /**
+ * D11: posted-limit state with explicit unknown. A road/generation change clears the
+ * limit before anything new is verified (never showing the previous road's number), an
+ * unmapped stretch and off-route/unverified samples read as unknown (null), and only a
+ * verified limit for the current road key is ever displayed.
+ */
+class SpeedLimitTracker {
+    var limitKmh: Double? = null
+        private set
+    val reliable: Boolean get() = limitKmh != null
+    val isUnknown: Boolean get() = limitKmh == null
+
+    private var roadKey: String? = null
+    private var generation: Long = Long.MIN_VALUE
+
+    /**
+     * Feed the route's limit at the current position. A changed [roadKey]/[generation]
+     * clears first; [verified] false (off-route, unverified direction) forces unknown.
+     * Returns the currently displayable limit, or null when unknown.
+     */
+    fun update(limitKmh: Double?, roadKey: String, generation: Long, verified: Boolean = true): Double? {
+        // A sample stamped with an older route generation is stale by definition: it must
+        // never repopulate the tracker after a reroute cleared it.
+        if (generation < this.generation) return null
+        if (roadKey != this.roadKey || generation != this.generation) {
+            this.roadKey = roadKey
+            this.generation = generation
+            this.limitKmh = null
+        }
+        this.limitKmh = if (verified) limitKmh?.takeIf { it.isFinite() && it > 0.0 } else null
+        return this.limitKmh
+    }
+
+    /** Clear to unknown but keep the road identity, so the next verified sample repopulates. */
+    fun invalidate() {
+        limitKmh = null
+    }
+
+    /** Reroute/adoption: nothing survives; the new route must verify its own limits. */
+    fun onRouteChanged(generation: Long) {
+        this.generation = generation
+        roadKey = null
+        limitKmh = null
+    }
+
+    fun reset() {
+        roadKey = null
+        generation = Long.MIN_VALUE
+        limitKmh = null
+    }
+
+    companion object {
+        /** Unit-aware tolerance over the posted limit: 5 km/h metric, 3 mph imperial. */
+        fun toleranceKmh(yards: Boolean): Double = if (yards) 3.0 * 1.609344 else 5.0
+
+        fun overLimit(speedKmh: Double?, limitKmh: Double?, yards: Boolean): Boolean {
+            if (speedKmh == null || limitKmh == null) return false
+            if (!speedKmh.isFinite() || !limitKmh.isFinite() || limitKmh <= 0.0) return false
+            return speedKmh > limitKmh + toleranceKmh(yards)
+        }
+    }
+}
+
+/**
  * B.2.2: identity of one reroute response. A later waypoint edit, faster-route adoption or ended
  * navigation makes this token stale even when its request number is still the latest.
  */
