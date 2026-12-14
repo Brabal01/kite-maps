@@ -1384,7 +1384,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
                 if (m?.type == ManeuverType.ROUNDABOUT) RoundaboutDiagram(m.roundabout, m.exit ?: 1, leftTraffic, Modifier.size(32.dp), number = false)
                 else Icon(maneuverIcon(m?.type ?: ManeuverType.STRAIGHT), null, tint = Color.White, modifier = Modifier.size(28.dp))
                 // Fixed-width tabular distance: the pill never resizes as digits change.
-                Box(Modifier.width(88.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.widthIn(min = (88f * SpeedHudLayout.textScale(density.fontScale)).dp), contentAlignment = Alignment.CenterStart) {
                     Text(Fmt.distance(distance), fontSize = (22f * SpeedHudLayout.textScale(density.fontScale)).sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
                 }
                 if (refs.isNotEmpty()) refs.take(2).forEach { RoadShield(it) }
@@ -1498,7 +1498,7 @@ fun InstructionBanner(model: AppModel, nav: Navigator, showThen: Boolean = true,
                         Box(Modifier.width(1.dp).height(42.dp).background(Color.White.copy(alpha = 0.28f)))
                         // Stable fixed-width tabular column (Nova monospaced digits): the
                         // instruction column never shifts as the distance counts down.
-                        Box(Modifier.width(96.dp), contentAlignment = Alignment.CenterEnd) {
+                        Box(Modifier.widthIn(min = (96f * SpeedHudLayout.textScale(density.fontScale)).dp), contentAlignment = Alignment.CenterEnd) {
                             Text(
                                 Fmt.distance(distance),
                                 fontSize = (24f * SpeedHudLayout.textScale(density.fontScale)).sp,

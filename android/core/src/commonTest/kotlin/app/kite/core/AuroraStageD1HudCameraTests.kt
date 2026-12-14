@@ -61,17 +61,40 @@ class AuroraStageD1HudCameraTests {
     fun everyNoticeSurvivesWhenThereIsRoom() {
         val roomy = NavHudPriority.notices(
             heightDp = 844f, fontScale = 1f,
-            hasLanes = true, hasUrgentAlert = true, hasGpsNotice = true,
+            hasLanes = true, hasUrgentAlert = false, hasGpsNotice = true,
             hasRisk = true, hasJam = true, hasAlsoAhead = true,
             hasRerouting = true, hasVoiceMissing = true,
         )
-        assertEquals(HudNotice.entries.toSet(), roomy)
+        assertEquals(HudNotice.entries.toSet() - HudNotice.URGENT_ALERT, roomy)
         // Absent evidence never invents a notice, even with room.
         val bare = NavHudPriority.notices(
             heightDp = 844f, fontScale = 1f,
             hasLanes = false, hasUrgentAlert = false, hasGpsNotice = false,
         )
         assertEquals(setOf(HudNotice.MANEUVER, HudNotice.THEN), bare)
+    }
+
+    @Test
+    fun iPhone14UrgentAlertShedsLowestSecondariesEvenWhenRoomy() {
+        // 844pt is not tight, but an active camera/hazard alert must dominate: the
+        // voice-missing row, risk chip and congestion line yield even here, while
+        // Then / also-ahead / rerouting survive a roomy view.
+        val n = NavHudPriority.notices(
+            heightDp = 844f, fontScale = 1f,
+            hasLanes = true, hasUrgentAlert = true, hasGpsNotice = true,
+            hasRisk = true, hasJam = true, hasAlsoAhead = true,
+            hasRerouting = true, hasVoiceMissing = true,
+        )
+        assertTrue(HudNotice.MANEUVER in n)
+        assertTrue(HudNotice.LANES in n)
+        assertTrue(HudNotice.URGENT_ALERT in n)
+        assertTrue(HudNotice.GPS_NOTICE in n)
+        assertTrue(HudNotice.THEN in n, "Then survives a roomy urgent-alert view")
+        assertTrue(HudNotice.ALSO_AHEAD in n)
+        assertTrue(HudNotice.REROUTING in n)
+        assertFalse(HudNotice.VOICE_MISSING in n, "voice-missing yields to the urgent alert")
+        assertFalse(HudNotice.RISK in n, "risk chip yields to the urgent alert")
+        assertFalse(HudNotice.JAM in n, "congestion line yields to the urgent alert")
     }
 
     @Test
@@ -297,6 +320,74 @@ class AuroraStageD1HudCameraTests {
         touch.cancel()
         assertEquals(ReturnFlight.State.IDLE, touch.state)
         assertNull(touch.step(target, 1.0 / 60.0), "cancelled flight never snaps the camera back")
+    }
+
+    @Test
+    fun returnFlightFrom100KmPreviewSettlesWithinBoundWithoutASnap() {
+        val from = sig(0.0, 0.0, zoom = 11.0, bearing = 0.0, tilt = 0.0, top = 0f, bottom = 0f)
+        val target = sig(0.0, 0.9, zoom = 16.0, bearing = 90.0, tilt = 50.0, top = 120f, bottom = 190f)
+        val totalMeters = from.coord.distanceTo(target.coord)
+        assertTrue(totalMeters > 90_000.0, "fixture must be a ~100 km preview return, was $totalMeters")
+        val flight = ReturnFlight()
+        flight.begin(reduceMotion = false, from = from)
+        flight.freshFix()
+        var prev = from
+        var prevMove = Double.MAX_VALUE
+        var steps = 0
+        var last: ReturnFlight.Sig? = null
+        while (flight.state == ReturnFlight.State.CHASING && steps < 600) {
+            val s = flight.step(target, 1.0 / 60.0)!!
+            val move = prev.coord.distanceTo(s.coord)
+            assertTrue(
+                move <= prevMove * 1.05 + 1.0,
+                "step $steps move=$move must not spike after $prevMove (smooth tail, no settle snap)",
+            )
+            prevMove = move
+            prev = s
+            last = s
+            steps++
+        }
+        val elapsed = steps / 60.0
+        assertEquals(ReturnFlight.State.IDLE, flight.state)
+        assertEquals(target, last)
+        assertTrue(elapsed <= 0.8, "100 km return must settle within 0.8s, took ${elapsed}s ($steps steps)")
+        assertTrue(elapsed >= 0.3, "settle must still travel smoothly, not teleport: ${elapsed}s")
+    }
+
+    @Test
+    fun returnFlightSettlesOnPaddingConvergenceAlone() {
+        val target = sig(10.0, 20.0, zoom = 15.0, bearing = 90.0, tilt = 50.0, top = 300f, bottom = 400f)
+        // Padding-only gap: everything else already equals the target.
+        val from = target.copy(topPadding = 0f, bottomPadding = 0f)
+        val flight = ReturnFlight()
+        flight.begin(reduceMotion = false, from = from)
+        flight.freshFix()
+        var prevTop = from.topPadding
+        var prevBottom = from.bottomPadding
+        var steps = 0
+        var last: ReturnFlight.Sig? = null
+        while (flight.state == ReturnFlight.State.CHASING && steps < 600) {
+            val s = flight.step(target, 1.0 / 60.0)!!
+            assertTrue(s.topPadding >= prevTop && s.bottomPadding >= prevBottom, "padding eases monotonically")
+            if (steps == 0) {
+                assertTrue(s != target, "a 300dp padding gap must not settle in one frame")
+            }
+            prevTop = s.topPadding
+            prevBottom = s.bottomPadding
+            last = s
+            steps++
+        }
+        assertEquals(ReturnFlight.State.IDLE, flight.state)
+        assertEquals(target, last)
+        assertTrue(steps / 60.0 <= 0.8, "padding-only return settles within the flight bound: $steps steps")
+        // Already within settle tolerance on padding: the very next frame settles,
+        // judged on the *next* signature (not the stale starting one).
+        val near = ReturnFlight()
+        val nearFrom = target.copy(topPadding = target.topPadding - 0.4f, bottomPadding = target.bottomPadding - 0.4f)
+        near.begin(reduceMotion = false, from = nearFrom)
+        near.freshFix()
+        assertEquals(target, near.step(target, 1.0 / 60.0))
+        assertEquals(ReturnFlight.State.IDLE, near.state)
     }
 
     // ---- D5 traveled/upcoming replay ----

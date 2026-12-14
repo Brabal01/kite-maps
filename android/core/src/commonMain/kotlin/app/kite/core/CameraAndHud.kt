@@ -93,6 +93,8 @@ class ReturnFlight {
 
     private var reduceMotion = false
     private var displayed: Sig? = null
+    /** Seconds spent actually chasing (waiting for a fix never counts toward the bound). */
+    private var chaseElapsed = 0.0
 
     /** The signature currently being displayed toward (last applied chase frame), if any. */
     fun displayed(): Sig? = displayed
@@ -101,17 +103,22 @@ class ReturnFlight {
     fun begin(reduceMotion: Boolean, from: Sig?) {
         this.reduceMotion = reduceMotion
         displayed = from
+        chaseElapsed = 0.0
         state = State.WAITING
     }
 
     fun freshFix() {
-        if (state == State.WAITING) state = State.CHASING
+        if (state == State.WAITING) {
+            chaseElapsed = 0.0
+            state = State.CHASING
+        }
     }
 
     /** Touch/manual takeover: stop easing where the camera is — never snap anywhere. */
     fun cancel() {
         state = State.IDLE
         displayed = null
+        chaseElapsed = 0.0
     }
 
     /**
@@ -136,7 +143,17 @@ class ReturnFlight {
             state = State.IDLE
             return target
         }
-        val k = if (dtSeconds <= 0.0) 0.0 else 1.0 - exp(-dtSeconds / TAU_SECONDS)
+        val dt = dtSeconds.coerceAtLeast(0.0)
+        chaseElapsed += dt
+        // Deadline-aware gain: the time constant shrinks smoothly as the flight budget is
+        // spent (tau proportional to the time remaining), so the tail accelerates instead
+        // of crawling exponentially — a 100 km preview return still settles inside
+        // MAX_FLIGHT_SECONDS, with velocity decaying to zero at the deadline (no snap).
+        // The displayed signature remains the state, so mid-flight retargeting (fresh fix,
+        // reroute) stays continuous at every step.
+        val remaining = (MAX_FLIGHT_SECONDS - chaseElapsed).coerceAtLeast(0.0)
+        val tau = (TAU_SECONDS * (remaining / MAX_FLIGHT_SECONDS)).coerceIn(MIN_TAU_SECONDS, TAU_SECONDS)
+        val k = if (dt <= 0.0) 0.0 else 1.0 - exp(-dt / tau)
         val next = Sig(
             coord = LatLng(
                 from.coord.lat + (target.coord.lat - from.coord.lat) * k,
@@ -148,22 +165,33 @@ class ReturnFlight {
             topPadding = (from.topPadding + (target.topPadding - from.topPadding) * k).toFloat(),
             bottomPadding = (from.bottomPadding + (target.bottomPadding - from.bottomPadding) * k).toFloat(),
         )
-        val settled = from.coord.distanceTo(target.coord) < SETTLE_METERS &&
-            abs(next.zoom - target.zoom) < SETTLE_ZOOM &&
-            abs(Geo.signedGap(next.bearing, target.bearing)) < SETTLE_BEARING_DEG &&
-            abs(next.tilt - target.tilt) < SETTLE_TILT_DEG
+        // Settle is judged on the frame about to be displayed (`next`), every field —
+        // including both panel paddings — or when the flight budget is spent (by then the
+        // accelerated tail has converged to within the same thresholds for any start).
+        val settled = chaseElapsed >= MAX_FLIGHT_SECONDS ||
+            (next.coord.distanceTo(target.coord) < SETTLE_METERS &&
+                abs(next.zoom - target.zoom) < SETTLE_ZOOM &&
+                abs(Geo.signedGap(next.bearing, target.bearing)) < SETTLE_BEARING_DEG &&
+                abs(next.tilt - target.tilt) < SETTLE_TILT_DEG &&
+                abs(next.topPadding - target.topPadding) < SETTLE_PADDING_DP &&
+                abs(next.bottomPadding - target.bottomPadding) < SETTLE_PADDING_DP)
         displayed = if (settled) target else next
         if (settled) state = State.IDLE
         return displayed
     }
 
     companion object {
-        /** Chase time constant: ~98% settled in 600ms at 60fps, no jump at any frame. */
+        /** Chase time constant at flight start: ~98% settled in 600ms at 60fps, no jump at any frame. */
         const val TAU_SECONDS = 0.16
+        /** Floor for the deadline-shrunk time constant (tail acceleration limit). */
+        const val MIN_TAU_SECONDS = 0.01
+        /** Hard bound on total chase time, however far the preview/manual view was from follow. */
+        const val MAX_FLIGHT_SECONDS = 0.75
         const val SETTLE_METERS = 0.5
         const val SETTLE_ZOOM = 0.005
         const val SETTLE_BEARING_DEG = 0.05
         const val SETTLE_TILT_DEG = 0.05
+        const val SETTLE_PADDING_DP = 0.5f
     }
 }
 
@@ -174,6 +202,11 @@ class ReturnFlight {
  * voice-missing row) are shed together on a tight view (short height or large text, the
  * same [DrivingLayout] tightness rule) so the mandatory stack stays compact enough for
  * [NavHudLayout.anchor] to keep the puck clear of both the header and the panel.
+ *
+ * On top of tightness, an active urgent alert sheds the lowest-priority secondaries
+ * (voice-missing row, police-risk chip, congestion line) even on a roomy iPhone 14:
+ * maneuver + lanes + urgent alert + GPS notice dominate so the stack never crowds the
+ * puck, while Then/also-ahead/rerouting survive whenever the view itself is not tight.
  */
 enum class HudNotice { MANEUVER, LANES, URGENT_ALERT, GPS_NOTICE, THEN, RISK, JAM, ALSO_AHEAD, REROUTING, VOICE_MISSING }
 
@@ -196,11 +229,14 @@ object NavHudPriority {
         if (hasGpsNotice) out += HudNotice.GPS_NOTICE
         if (!DrivingLayout.isTight(heightDp, fontScale)) {
             out += HudNotice.THEN
-            if (hasRisk) out += HudNotice.RISK
-            if (hasJam) out += HudNotice.JAM
             if (hasAlsoAhead) out += HudNotice.ALSO_AHEAD
             if (hasRerouting) out += HudNotice.REROUTING
-            if (hasVoiceMissing) out += HudNotice.VOICE_MISSING
+            // Lowest-priority secondaries also yield to an active urgent alert, at any height.
+            if (!hasUrgentAlert) {
+                if (hasRisk) out += HudNotice.RISK
+                if (hasJam) out += HudNotice.JAM
+                if (hasVoiceMissing) out += HudNotice.VOICE_MISSING
+            }
         }
         return out
     }
