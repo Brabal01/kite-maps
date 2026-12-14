@@ -85,6 +85,15 @@ object RouteSignalPrefetch {
         }
     }
 
+    private fun takeEvidence(routeId: String): List<RoadSignal>? {
+        val hit = cacheLock.locked { recentEvidence.remove(routeId) } ?: return null
+        // Promote the hit to MRU before returning it.
+        cacheLock.locked { recentEvidence[routeId] = hit }
+        return hit
+    }
+
+    fun clearEvidenceCache() = cacheLock.locked { recentEvidence.clear() }
+
     fun cachedRouteCount(): Int = cacheLock.locked { recentEvidence.size }
     fun isCached(routeId: String): Boolean = cacheLock.locked { routeId in recentEvidence }
 
@@ -238,6 +247,33 @@ object RouteSignalPrefetch {
         if (key == route.id && loaded) {
             // Evidence is already here: hand it to the (possibly new) consumer now
             // instead of dropping the registration until the next progress tick.
+            onReady?.invoke()
+            return
+        }
+        // I3: switching back to a recently prefetched route reuses bounded LRU evidence instead
+        // of hitting Overpass again. The hit is promoted to most-recently-used.
+        val cached = takeEvidence(route.id)
+        if (cached != null) {
+            if (key != route.id) {
+                job?.cancel(); job = null
+                retryJob?.cancel(); retryJob = null
+                readyCallback = null
+                if (key != null && loaded) cacheEvidence(key!!, ready)
+            }
+            key = route.id
+            loaded = true
+            ready = cached
+            totalMeters = if (route.polyline.size >= 2) Geo.length(route.polyline) else 0.0
+            coveredUntil = totalMeters
+            plannedWindows = null
+            answered.clear()
+            retryAfterMeters = 0.0
+            retryAfterAtMs = 0L
+            retryAttempt = 0
+            pendingViewport = null
+            status = Status.READY_FROM_CACHE
+            lastUpdatedAtMs = nowMillis()
+            readyCallback = onReady
             onReady?.invoke()
             return
         }
@@ -466,7 +502,8 @@ object RouteSignalPrefetch {
      * Never mutates state, never cancels the in-flight job, on any key.
      */
     fun peek(routeId: String): List<RoadSignal>? =
-        if (key == routeId && loaded) ready else null
+        if (key == routeId && loaded) ready
+        else cacheLock.locked { recentEvidence[routeId] }
 
     /** Owner read (Navigator): a mismatched key explicitly invalidates the old work. */
     fun take(routeId: String): List<RoadSignal>? {
@@ -488,8 +525,6 @@ object RouteSignalPrefetch {
     }
 
     fun invalidate() {
-        val previousKey = key
-        if (previousKey != null && loaded) cacheEvidence(previousKey, ready)
         key = null
         loaded = false
         ready = emptyList()

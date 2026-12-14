@@ -684,7 +684,7 @@ class AppModel {
 
     private fun workState(): WorkState = when {
         nav != null -> WorkState.ACTIVE_GUIDANCE
-        location.visible -> WorkState.FOREGROUND_BROWSE
+        appVisible -> WorkState.FOREGROUND_BROWSE
         else -> WorkState.OFFSCREEN_OR_BACKGROUND
     }
 
@@ -823,6 +823,15 @@ class AppModel {
         val q = (text ?: query).trim()
         if (q.isEmpty()) return
         if (title == null && MapLinks.looksLikeLink(q)) { openLink(q); return }
+        // I2 review: compute the dedupe key BEFORE cancelling/invalidating the active request or
+        // setting searching=true, so an identical double-tap lets the running request finish.
+        val vp = viewport
+        val dedupeKey = "search:$q:${fmt("%.4f", vp.first.lat)},${fmt("%.4f", vp.first.lng)}:${vp.second?.toInt() ?: -1}"
+        if (networkDedupe.isInFlight(dedupeKey)) {
+            PerformanceProfiler.recordNetworkDeduplicated()
+            return
+        }
+        if (!networkDedupe.tryStart(dedupeKey)) return
         query = title ?: q
         confirmedQuery = q
         val resultCategory = categoryKey?.takeIf { it in PoiCategory.keys }
@@ -840,13 +849,10 @@ class AppModel {
         sort = SortMode.RELEVANCE
         resultsScrollIndex = 0
         resultsScrollOffset = 0
-        val vp = viewport
         searchAnchor = vp.first
         searchAnchorSpan = vp.second
         val useGoogle = !settings.noGoogle
         val user = userLatLng
-        val dedupeKey = "search:$q:${fmt("%.4f", vp.first.lat)},${fmt("%.4f", vp.first.lng)}:${vp.second?.toInt() ?: -1}"
-        if (!networkDedupe.tryStart(dedupeKey)) return
         searchTask = scope.launch {
             try {
             val r = PlaceSearch.search(q, vp.first, vp.second, useGoogle)
@@ -2257,16 +2263,6 @@ class AppModel {
             edit { it.copy(trips = null, tripsError = "Still finding your current location…", trip = 0) }
             return
         }
-        transitLoadedAt = nowMillis()
-        // A new request either way, so one still loading can't put back trips without the stops.
-        transitRequest++
-        walkGeometryJob?.cancel()
-        walkGeometryJob = null
-        // The planner can't go via stops: rather say so than show trains for a different trip.
-        if (d.stops.isNotEmpty()) {
-            edit { it.copy(trips = emptyList(), tripsError = "Public transport can't go via stops. Remove the stops to see trains and buses.") }
-            return
-        }
         val plan = RoutePlanning.endpoints(
             origin = d.origin?.location,
             destination = d.destination.location,
@@ -2277,9 +2273,25 @@ class AppModel {
         val from = plan.from
         val to = plan.to
         val destId = d.destination.id
-        val req = transitRequest
-        val dedupeKey = "transit:${d.destination.id}:${d.origin?.id}:${d.transitTime}:${d.arriveBy}"
+        // The planner can't go via stops: rather say so than show trains for a different trip.
+        if (d.stops.isNotEmpty()) {
+            transitLoadedAt = nowMillis()
+            transitRequest++
+            walkGeometryJob?.cancel()
+            walkGeometryJob = null
+            edit { it.copy(trips = emptyList(), tripsError = "Public transport can't go via stops. Remove the stops to see trains and buses.") }
+            return
+        }
+        // I2 review: check/acquire dedupe before invalidating the in-flight request or clearing trips.
+        val dedupeKey = "transit:${d.destination.id}:${d.origin?.id}:${d.transitTime}:${d.arriveBy}:${d.reversed}:" +
+            "${fmt("%.4f", from.lat)},${fmt("%.4f", from.lng)}-${fmt("%.4f", to.lat)},${fmt("%.4f", to.lng)}"
         if (!networkDedupe.tryStart(dedupeKey)) return
+        transitLoadedAt = nowMillis()
+        // A new request either way, so one still loading can't put back trips without the stops.
+        transitRequest++
+        walkGeometryJob?.cancel()
+        walkGeometryJob = null
+        val req = transitRequest
         edit { it.copy(trips = null, tripsError = null, trip = 0) }
         scope.launch {
             try {

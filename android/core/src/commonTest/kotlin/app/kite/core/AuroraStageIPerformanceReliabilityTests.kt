@@ -127,13 +127,16 @@ class AuroraStageIPerformanceReliabilityTests {
             val scope = CoroutineScope(Dispatchers.Unconfined)
             val originalFetcher = RouteSignalPrefetch.fetcher
             try {
+                RouteSignalPrefetch.clearEvidenceCache()
+                RouteSignalPrefetch.invalidate()
                 RouteSignalPrefetch.fetcher = { r ->
                     listOf(RoadSignal("sig-${r.id}", RoadSignalKind.TRAFFIC_SIGNALS, LatLng(50.0, 14.0)))
                 }
                 repeat(50) { i ->
                     RouteSignalPrefetch.warm(scope, route.copy(id = "stress-route-$i"))
                 }
-                RouteSignalPrefetch.invalidate()
+                // One more switch moves the 50th route into the bounded LRU.
+                RouteSignalPrefetch.warm(scope, route.copy(id = "stress-route-tail"))
             } finally {
                 RouteSignalPrefetch.fetcher = originalFetcher
                 RouteSignalPrefetch.invalidate()
@@ -144,6 +147,42 @@ class AuroraStageIPerformanceReliabilityTests {
         assertFalse(RouteSignalPrefetch.isCached("stress-route-0"))
         assertTrue(RouteSignalPrefetch.isCached("stress-route-49"))
         assertTrue(RouteSignalPrefetch.cachedRouteCount() <= 12)
+        RouteSignalPrefetch.clearEvidenceCache()
+    }
+
+    @Test
+    fun i3RoutePrefetchSwitchingABackToAReusesBoundedLruWithoutSecondFetch() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val originalFetcher = RouteSignalPrefetch.fetcher
+        var fetches = 0
+        var readyCallbacks = 0
+        try {
+            RouteSignalPrefetch.clearEvidenceCache()
+            RouteSignalPrefetch.invalidate()
+            RouteSignalPrefetch.fetcher = { r ->
+                fetches++
+                listOf(RoadSignal("lru-${r.id}", RoadSignalKind.TRAFFIC_SIGNALS, LatLng(50.0, 14.0)))
+            }
+            val a = route.copy(id = "lru-a")
+            val b = route.copy(id = "lru-b")
+            RouteSignalPrefetch.warm(scope, a) { readyCallbacks++ }
+            assertEquals(1, fetches)
+            assertEquals(1, RouteSignalPrefetch.peek(a.id)?.size)
+            RouteSignalPrefetch.warm(scope, b) { readyCallbacks++ }
+            assertEquals(2, fetches)
+            // A→B→A: A is still in the 12-route LRU, so it is restored without another fetch.
+            RouteSignalPrefetch.warm(scope, a) { readyCallbacks++ }
+            assertEquals(2, fetches, "A→B→A must hit the bounded LRU instead of Overpass")
+            assertEquals(RouteSignalPrefetch.Status.READY_FROM_CACHE, RouteSignalPrefetch.status)
+            assertEquals(1, RouteSignalPrefetch.peek(a.id)?.size)
+            assertEquals(1, RouteSignalPrefetch.peek(b.id)?.size, "peek reads the LRU for inactive routes")
+            assertTrue(readyCallbacks >= 3)
+        } finally {
+            RouteSignalPrefetch.fetcher = originalFetcher
+            RouteSignalPrefetch.clearEvidenceCache()
+            RouteSignalPrefetch.invalidate()
+            scope.cancel()
+        }
     }
 
     // ------------------------------------------------------------------ I4
@@ -203,7 +242,12 @@ class AuroraStageIPerformanceReliabilityTests {
         )
 
     private inner class Replay {
-        val intake = LocationIntake<GpsSample>(sampleOf = { s -> s }, nowElapsedMs = { 0L })
+        var clockMs = 0L
+        val intake = LocationIntake<GpsSample>(
+            sampleOf = { s -> s },
+            nowElapsedMs = { clockMs },
+            maxAgeMs = 30_000L,
+        )
         val tracker = RouteTracker(route = route)
         var accepted = 0
         var rerouteSignals = 0
@@ -236,6 +280,23 @@ class AuroraStageIPerformanceReliabilityTests {
         assertFalse(recovered.offRoute)
         assertTrue(recovered.alongMeters > 50.0)
         assertTrue(ReturnToRoutePolicy.confirmed(TravelMode.DRIVE, recovered, 8.0))
+    }
+
+    @Test
+    fun i5AgedFixIsRejectedAgainstTheLiveClockAndFreshFixRecovers() {
+        val r = Replay()
+        r.clockMs = 100_000L
+        // 60 s old relative to the running clock, even as the very first fix (maxAge 30 s).
+        assertNull(r.feed(sample(40_000, 0.0)))
+        assertEquals(GpsRejectReason.TOO_OLD, r.intake.lastRejection)
+        assertEquals(0, r.accepted)
+        assertEquals(0, r.rerouteSignals)
+        // A fresh fix immediately afterwards recovers cleanly with no permanent suppression.
+        val fresh = r.feed(sample(100_000, 10.0))
+        assertNotNull(fresh)
+        assertEquals(1, r.accepted)
+        assertFalse(fresh.offRoute)
+        assertTrue(fresh.alongMeters >= 9.0)
     }
 
     @Test
@@ -418,5 +479,48 @@ class AuroraStageIPerformanceReliabilityTests {
         // Without context, generic secrets still scrub while safe text stays intact.
         val plain = DiagnosticRedactor.redact("Nothing personal here")
         assertEquals("Nothing personal here", plain)
+    }
+
+    @Test
+    fun i7RedactorRespectsWordBoundariesShortNamesIsoDatesAndUnicodeMapping() {
+        // Short single-character names are ignored entirely; word boundaries keep diagnostics intact.
+        val short = RedactionContext(savedPlaceNames = listOf("Bar", "a"), customStrings = listOf("1"))
+        val shortRaw = listOf(
+            "Kite diagnostics",
+            "map render passes: 42",
+            "Barometer reading",
+            "Home: Bar",
+            "Home: a",
+            "data and 1 stays",
+        ).joinToString("\n")
+        val shortOut = DiagnosticRedactor.redact(shortRaw, short)
+        assertTrue(shortOut.contains("Kite diagnostics"), shortOut)
+        assertTrue(shortOut.contains("map render passes: 42"), shortOut)
+        assertTrue(shortOut.contains("Barometer reading"), shortOut)
+        assertTrue(shortOut.contains("Home: [REDACTED_PLACE]"), shortOut)
+        assertTrue(shortOut.contains("Home: a"), "single-char place names must not mangle text: $shortOut")
+        assertTrue(shortOut.contains("data and 1 stays"), shortOut)
+
+        val map = RedactionContext(savedPlaceNames = listOf("Map"))
+        val mapOut = DiagnosticRedactor.redact("MapRender\nHome: Map", map)
+        assertTrue(mapOut.contains("MapRender"), "inside-a-word name must not mangle text: $mapOut")
+        assertTrue(mapOut.contains("Home: [REDACTED_PLACE]"), mapOut)
+
+        // ISO dates and short numeric counters are never mistaken for phone numbers.
+        val dates = DiagnosticRedactor.redact("Created: 2026-12-14\nShort counter 12345678\nPhone +420 123 456 789")
+        assertTrue(dates.contains("2026-12-14"), dates)
+        assertTrue(dates.contains("Short counter 12345678"), dates)
+        assertTrue(dates.contains("[REDACTED_ID]"), dates)
+        assertFalse(dates.contains("123 456 789"), dates)
+
+        // Combining marks and casing expansion (İ -> i + combining dot) map back to exact indices.
+        val unicode = RedactionContext(savedPlaceNames = listOf("Café", "İstanbul"))
+        val unicodeRaw = "Saved: Cafe\u0301\nTrip: İstanbul\nDone"
+        val unicodeOut = DiagnosticRedactor.redact(unicodeRaw, unicode)
+        assertFalse(unicodeRaw.contains("Cafe\u0301") && unicodeOut.contains("Cafe\u0301"), unicodeOut)
+        assertFalse(unicodeOut.contains("İstanbul"), unicodeOut)
+        assertFalse(unicodeOut.contains("stanbul"), unicodeOut)
+        assertTrue(unicodeOut.contains("Done"), unicodeOut)
+        assertEquals(2, Regex("\\[REDACTED_PLACE]").findAll(unicodeOut).count())
     }
 }

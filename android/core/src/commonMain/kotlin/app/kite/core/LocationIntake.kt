@@ -47,8 +47,15 @@ class LocationIntake<T>(
 
     /** A live fix. Returns the accepted sample once, or null when the filter rejects it. */
     fun offer(f: T, fromGps: Boolean): T? {
+        val s = sampleOf(f)
+        // Age relative to the phone's running clock: a stale buffered/queued fix must never
+        // become live state even if nothing was accepted before it.
+        if (nowElapsedMs() - s.elapsedMs > maxAgeMs) {
+            lastRejection = GpsRejectReason.TOO_OLD
+            return null
+        }
         val prev = last?.let(sampleOf)
-        val reason = GpsFilter.rejection(prev, sampleOf(f), fromGps)
+        val reason = GpsFilter.rejection(prev, s, fromGps)
         lastRejection = reason
         if (reason != null) return null
         last = f

@@ -13,7 +13,7 @@ data class RedactionContext(
         addAll(savedPlaceNames)
         addAll(tripHistoryPlaceNames)
         addAll(customStrings)
-    }.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { foldAccents(it.lowercase()) }
+    }.map { it.trim() }.filter { it.length >= 2 }.distinctBy { foldAccents(it.lowercase()) }
         .sortedByDescending { it.length }
 }
 
@@ -31,6 +31,7 @@ object DiagnosticRedactor {
     private val coordinatePair = Regex("""-?\d{1,3}\.\d{2,}\s*,\s*-?\d{1,3}\.\d{2,}""")
     private val latLngTagged = Regex("""\b(?:lat|latitude|lng|lon|longitude)\s*[=:]\s*-?\d+(?:\.\d+)?""", RegexOption.IGNORE_CASE)
     private val phone = Regex("""(?<![\w.])\+?\d[\d\s().-]{8,}\d(?![\w.])""")
+    private val isoDate = Regex("""^\d{4}-\d{2}-\d{2}$""")
     private val deviceId = Regex("""\b(?:device|installation|install|udid|idfa|idfv)\s*[=:]\s*[A-Za-z0-9_-]{8,}""", RegexOption.IGNORE_CASE)
     private val tripLine = Regex("""^.*\b(?:trip history|recorded trips?|historie cest|zaznamenan[ée] cest[ay])\b.*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
 
@@ -45,27 +46,81 @@ object DiagnosticRedactor {
         text = text.replace(deviceId, "[REDACTED_ID]")
         text = text.replace(coordinatePair, "[REDACTED_COORD]")
         text = text.replace(latLngTagged, "[REDACTED_COORD]")
-        text = text.replace(phone, "[REDACTED_ID]")
+        text = phone.replace(text) { m ->
+            val value = m.value
+            // ISO dates and short counters are not phone numbers/identifiers.
+            if (isoDate.matches(value) || value.count { it.isDigit() } < 9) value else "[REDACTED_ID]"
+        }
         text = text.replace(tripLine) { "[REDACTED_TRIP]" }
         for (name in context.allStrings()) text = replaceAccentAware(text, name)
         return text
     }
 
+    private class FoldedText(
+        val folded: String,
+        /** For each folded UTF-16 char, its inclusive start in the original text. */
+        val origStart: IntArray,
+        /** For each folded UTF-16 char, its exclusive end in the original text. */
+        val origEnd: IntArray,
+    )
+
+    private fun foldWithMap(text: String): FoldedText {
+        val sb = StringBuilder()
+        val starts = ArrayList<Int>()
+        val ends = ArrayList<Int>()
+        var i = 0
+        while (i < text.length) {
+            val start = i
+            var end = i + 1
+            while (end < text.length && isCombiningMark(text[end])) end++
+            val cluster = text.substring(start, end)
+            val folded = foldAccents(cluster.lowercase())
+            for (c in folded) {
+                sb.append(c)
+                starts += start
+                ends += end
+            }
+            i = end
+        }
+        return FoldedText(sb.toString(), starts.toIntArray(), ends.toIntArray())
+    }
+
+    private fun isCombiningMark(c: Char): Boolean =
+        c in '\u0300'..'\u036F' || c in '\u1AB0'..'\u1AFF' || c in '\u1DC0'..'\u1DFF' ||
+            c in '\u20D0'..'\u20FF' || c in '\uFE20'..'\uFE2F'
+
     /**
-     * Case- and accent-insensitive replacement. Folding Czech letters preserves one character per
-     * letter in the platform implementation, so indices remain aligned with the original text.
+     * Case- and accent-insensitive whole-word replacement. The per-character folded->original
+     * index map keeps slices exact even when lowercasing/folding expands or contracts text.
      */
     private fun replaceAccentAware(text: String, needle: String): String {
         val foldedNeedle = foldAccents(needle.lowercase())
-        if (foldedNeedle.isEmpty()) return text
+        if (foldedNeedle.isEmpty() || needle.length < 2) return text
+        val hay = foldWithMap(text)
+        if (hay.folded.isEmpty()) return text
+        val ranges = mutableListOf<IntRange>()
+        var from = 0
+        while (from <= hay.folded.length - foldedNeedle.length) {
+            val at = hay.folded.indexOf(foldedNeedle, from)
+            if (at < 0) break
+            val endIdx = at + foldedNeedle.length - 1
+            val origStart = hay.origStart[at]
+            val origEnd = hay.origEnd[endIdx]
+            val before = text.getOrNull(origStart - 1)
+            val after = text.getOrNull(origEnd)
+            val boundaryStart = before == null || !before.isLetterOrDigit()
+            val boundaryEnd = after == null || !after.isLetterOrDigit()
+            if (boundaryStart && boundaryEnd) {
+                ranges += origStart until origEnd
+                from = at + foldedNeedle.length
+            } else {
+                from = at + 1
+            }
+        }
+        if (ranges.isEmpty()) return text
         var out = text
-        var searchFrom = 0
-        while (true) {
-            val hay = foldAccents(out.lowercase())
-            val at = hay.indexOf(foldedNeedle, searchFrom)
-            if (at < 0 || at + foldedNeedle.length > out.length) break
-            out = out.replaceRange(at, at + foldedNeedle.length, "[REDACTED_PLACE]")
-            searchFrom = at + "[REDACTED_PLACE]".length
+        for (range in ranges.asReversed()) {
+            out = out.replaceRange(range.first, range.last + 1, "[REDACTED_PLACE]")
         }
         return out
     }
