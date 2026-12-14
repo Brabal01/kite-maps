@@ -137,7 +137,7 @@ fun LiveCamCard(model: AppModel, cam: LiveCam) {
     val list = model.liveCamRoute
     val index = list.indexOfFirst { it.id == cam.id }.takeIf { it >= 0 }
     Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 58.dp), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 520.dp).padding(horizontal = 12.dp).fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(14.dp),
+        Column(Modifier.widthIn(max = 520.dp).padding(horizontal = 12.dp).fillMaxWidth().glass(KRadius.card).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.size(32.dp).clip(CircleShape).background(if (cam.source.isRoad) roadBlue else webViolet), contentAlignment = Alignment.Center) {

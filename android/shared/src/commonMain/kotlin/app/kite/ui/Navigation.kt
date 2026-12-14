@@ -92,8 +92,19 @@ private fun hex(v: Long) = Color(0xFF000000 or v)
 fun NavigationOverlay(model: AppModel, nav: Navigator) {
     // High-contrast daytime navigation (A6 opt-in): in light appearance the whole navigation
     // stack renders with the dark palette for maximum sunlight readability. Default off.
+    // The dark Material scheme + text style come along so AlertDialog/TextButton/Divider
+    // never leak light-theme dark ink onto the dark surfaces.
     if (AppSettings.highContrastDayNav && !LocalDark.current) {
-        CompositionLocalProvider(LocalDark provides true) { NavigationOverlayContent(model, nav) }
+        CompositionLocalProvider(LocalDark provides true) {
+            MaterialTheme(colorScheme = auroraDarkColorScheme()) {
+                CompositionLocalProvider(
+                    LocalTextStyle provides androidx.compose.ui.text.TextStyle(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Default,
+                        fontSize = KType.body, color = Aurora.darkTextPrimary,
+                    )
+                ) { NavigationOverlayContent(model, nav) }
+            }
+        }
     } else {
         NavigationOverlayContent(model, nav)
     }

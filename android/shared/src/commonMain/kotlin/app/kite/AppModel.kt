@@ -155,10 +155,28 @@ class AppModel {
     var previewRouteGeneration by mutableStateOf(0L); private set
     /** A hand-moved preview stays put until the next explicit step swipe or "Recentre preview". */
     var previewManual by mutableStateOf(false); private set
-    /** Two-point distance measurement (browse map), independent of routing and GPS. */
+    /** Multi-point distance measurement (browse map), independent of routing and GPS. */
     var measure by mutableStateOf<MapMeasure?>(null)
-    /** Sequential measurement: the first place picked from a detail, waiting for a map tap. */
+    /** Sequential measurement: the latest point, waiting for the next tap to extend the path. */
     var measureFirst by mutableStateOf<LatLng?>(null); private set
+    /** Exact long-pressed coordinate awaiting its action menu; camera moves never rewrite it. */
+    var pressedPoint by mutableStateOf<PressedPoint?>(null)
+    /** Bump on every manual browse-map pan: Browse chrome auto-hide listens to this. */
+    var browsePanTick by mutableStateOf(0); private set
+
+    fun noteBrowsePan() { browsePanTick++ }
+
+    fun openPressedMenu(at: LatLng) { pressedPoint = PressedPoint(at) }
+
+    /** B7 "Search nearby": centre that exact pressed point, then search the new viewport. */
+    fun searchNearPoint(point: LatLng) {
+        pressedPoint = null
+        frame(listOf(point))
+        scope.launch {
+            delay(700)
+            searchCurrentArea()
+        }
+    }
     /** One-shot camera request waiting for a fresh fix: separate from GPS, routes and style. */
     private val recenterIntent = RecenterIntent()
     /** The full-service detail opened from a transit leg, line chip or departure. */
@@ -2845,25 +2863,52 @@ class AppModel {
         measureFirst = p
     }
 
-    /** A map tap while measuring. Returns true when the tap belonged to the measurement. */
+    /**
+     * A map tap while measuring: adds a point to the path (B8 multi-point). Returns true when
+     * the tap belonged to the measurement, including sub-metre jitter taps (ignored points).
+     */
     fun completeMeasureWith(p: LatLng): Boolean {
-        val a = measureFirst ?: return false
+        val current = measure
+        val start = measureFirst
+        if (current == null && start == null) return false
         if (nav != null || directions != null) { measureFirst = null; return false }
-        measureFirst = null
-        if (a.distanceTo(p) >= 1.0) measure = MapMeasure(a, p)
+        if (current != null) {
+            val path = MeasurePath(current.points)
+            if (path.addPoint(p)) {
+                measure = current.copy(points = path.points.toList())
+                measureFirst = p
+            }
+            return true
+        }
+        val a = start ?: return false
+        if (a.distanceTo(p) < 1.0) return true
+        measure = MapMeasure(listOf(a, p))
+        measureFirst = p
         return true
+    }
+
+    /** Drop the last measured point; below two points the measurement ends. */
+    fun undoMeasure() {
+        val current = measure
+        if (current != null) {
+            val path = MeasurePath(current.points)
+            path.undo()
+            measure = if (path.points.size >= 2) current.copy(points = path.points.toList()) else null
+            measureFirst = path.points.lastOrNull()
+        } else {
+            measureFirst = null
+        }
+    }
+
+    /** Remove every measured point (measurement session ends). */
+    fun clearMeasure() {
+        measure = null
+        measureFirst = null
     }
 
     fun cancelMeasure() {
         measureFirst = null
         measure = null
-    }
-
-    /** Keep A, pick another B on the map. */
-    fun changeMeasureB() {
-        val m = measure ?: return
-        measure = null
-        measureFirst = m.a
     }
 
     fun centerOnUser() {
@@ -2997,12 +3042,22 @@ class AppModel {
         }
         val b = LatLngBounds.Builder().apply { points.forEach { include(it) } }.build()
         val bottomPad = bottom ?: (mapHeightDp * bottomFraction + 20).toInt()
+        // B9: fit inside the actually visible rect (measured top/bottom/side obstructions),
+        // and never steal a camera the user/nav currently owns.
+        val fit = VisibleRectFit.padding(
+            viewportWidthDp = mapWidthDp,
+            viewportHeightDp = mapHeightDp,
+            topObstructionDp = top.toFloat(),
+            bottomObstructionDp = bottomPad.toFloat(),
+            sideInsetDp = minOf(left, right).toFloat(),
+            manualCameraOwned = nav?.following == true,
+        ) ?: return
         // The result is only valid for the map instance, route revision and previewed instruction
         // that asked for it. A quick swipe, reroute, renderer switch or a new selected route voids
         // the old animation before it can steal the camera.
         val expectedRouteId = nav?.route?.id
         val expectedPreview = previewIndex
-        MapCam.fit(m, scope, b, intArrayOf(left, top, right, bottomPad), ms = 600,
+        MapCam.fit(m, scope, b, intArrayOf(fit.left.toInt(), fit.top.toInt(), fit.right.toInt(), fit.bottom.toInt()), ms = 600,
             widthDp = mapWidthDp, heightDp = mapHeightDp, valid = {
                 m === map && generation == fitGeneration && cameraIntents.isCurrent(cameraTicket) &&
                     nav?.following != true &&
@@ -3016,10 +3071,14 @@ class AppModel {
     }
 }
 
-/** Two points measured on the map: A, B and the great-circle distance. Never routing, GPS or saved data. */
-data class MapMeasure(val a: LatLng, val b: LatLng) {
-    val meters: Double get() = a.distanceTo(b)
-    val id: String get() = "measure:${a.lat},${a.lng}:${b.lat},${b.lng}"
+/** Points measured on the map and their cumulative great-circle length. Never routing/GPS/saved data. */
+data class MapMeasure(val points: List<LatLng>) {
+    constructor(a: LatLng, b: LatLng) : this(listOf(a, b))
+
+    val a: LatLng get() = points.first()
+    val b: LatLng get() = points.last()
+    val meters: Double get() = MeasurePath(points).meters
+    val id: String get() = points.joinToString(":") { "${it.lat},${it.lng}" }.let { "measure:$it" }
 }
 
 /** Full-line state: fallback data from the plan stays visible while the detailed service loads. */

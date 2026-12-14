@@ -656,10 +656,10 @@ fun MapLookButton(look: MapLook, heading: Double = 0.0, size: Dp = 52.dp, onClic
     }
 }
 
-/** Home or Work: one tap for directions, or to set it. */
+/** Home, Work or Parking: one tap for directions, or to set it. */
 @Composable
 fun PlaceTile(model: AppModel, icon: ImageVector, color: Color, title: String, place: Place?, modifier: Modifier = Modifier,
-              unset: () -> Unit, go: () -> Unit = {}) {
+              unset: () -> Unit, go: () -> Unit = {}, pick: PickKind? = null) {
     val dark = LocalDark.current
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -681,20 +681,126 @@ fun PlaceTile(model: AppModel, icon: ImageVector, color: Color, title: String, p
             }
         }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem(text = { Text("Change ${title.lowercase()}") }, leadingIcon = { Icon(Icons.Filled.Edit, null) },
-                onClick = { menu = false; model.picking = if (title == "Home") PickKind.HOME else PickKind.WORK })
+            if (title == "Parking") {
+                DropdownMenuItem(text = { Text("Clear parking") }, leadingIcon = { Icon(Icons.Filled.Clear, null) },
+                    onClick = { menu = false; model.clearParking() })
+            } else {
+                DropdownMenuItem(text = { Text("Change ${title.lowercase()}") }, leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                    onClick = {
+                        menu = false
+                        model.picking = pick ?: if (title == "Home") PickKind.HOME else PickKind.WORK
+                    })
+            }
         }
     }
 }
 
-/** Home and Work at the top of the search panel. */
+/**
+ * B2 pinned shortcuts at the top of the search panel: Home, Work, Parking, Fuel, Food, More.
+ * Order persists in `quickShortcutOrder`; Edit reveals move controls + Reset. Collapsed shows
+ * the first three plus More; expanded shows all in the saved order. Addresses are untouched.
+ */
 @Composable
 fun Shortcuts(model: AppModel, done: () -> Unit) {
-    Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PlaceTile(model, Icons.Filled.Home, Vela.routeBlue, "Home", AppSettings.home, Modifier.weight(1f),
-            unset = { done(); model.picking = PickKind.HOME }, go = done)
-        PlaceTile(model, Icons.Filled.Work, Color(0xFF8B5CF6), "Work", AppSettings.work, Modifier.weight(1f),
-            unset = { done(); model.picking = PickKind.WORK }, go = done)
+    val s = AppSettings
+    var expanded by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val order = s.quickShortcutOrder
+    fun label(id: QuickShortcutId): String = when (id) {
+        QuickShortcutId.HOME -> "Home"
+        QuickShortcutId.WORK -> "Work"
+        QuickShortcutId.PARKING -> "Parking"
+        QuickShortcutId.FUEL -> "Fuel"
+        QuickShortcutId.FOOD -> "Food"
+        QuickShortcutId.MORE -> "More"
+    }
+    @Composable
+    fun SimpleTile(id: QuickShortcutId, modifier: Modifier = Modifier) {
+        val (icon, color, sub) = when (id) {
+            QuickShortcutId.FUEL -> Triple(Icons.Filled.LocalGasStation, Color(0xFFB45309), "Fuel nearby")
+            QuickShortcutId.FOOD -> Triple(Icons.Filled.Restaurant, Color(0xFFBE185D), "Food nearby")
+            QuickShortcutId.MORE -> Triple(
+                if (expanded) Icons.Filled.UnfoldLess else Icons.Filled.MoreHoriz,
+                Color(0xFF475569),
+                if (expanded) "Show fewer" else "All shortcuts",
+            )
+            else -> Triple(Icons.Filled.Home, Color.Gray, "")
+        }
+        Row(
+            modifier.heightIn(min = 74.dp).glass(KRadius.card)
+                .tap {
+                    when (id) {
+                        QuickShortcutId.FUEL -> { done(); model.search("fuel") }
+                        QuickShortcutId.FOOD -> { done(); model.search("restaurants") }
+                        QuickShortcutId.MORE -> expanded = !expanded
+                        else -> Unit
+                    }
+                }
+                .padding(horizontal = KSpace.sm),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KSpace.sm),
+        ) {
+            Box(Modifier.size(46.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(label(id), fontSize = 19.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                Text(sub, fontSize = 15.sp, color = secondaryText, maxLines = 1)
+            }
+        }
+    }
+    @Composable
+    fun Tile(id: QuickShortcutId, modifier: Modifier = Modifier) {
+        when (id) {
+            QuickShortcutId.HOME -> PlaceTile(model, Icons.Filled.Home, Vela.routeBlue, "Home", s.home, modifier,
+                unset = { done(); model.picking = PickKind.HOME }, go = done, pick = PickKind.HOME)
+            QuickShortcutId.WORK -> PlaceTile(model, Icons.Filled.Work, Color(0xFF8B5CF6), "Work", s.work, modifier,
+                unset = { done(); model.picking = PickKind.WORK }, go = done, pick = PickKind.WORK)
+            QuickShortcutId.PARKING -> PlaceTile(model, Icons.Filled.LocalParking, Color(0xFF0F766E), "Parking", s.parking, modifier,
+                unset = { done(); model.saveParking() }, go = done)
+            else -> SimpleTile(id, modifier)
+        }
+    }
+    val shown = if (expanded) order else {
+        val first = order.take(3)
+        if (QuickShortcutId.MORE in first) first else first + QuickShortcutId.MORE
+    }
+    Column(Modifier.padding(horizontal = 14.dp, vertical = KSpace.xs), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        shown.chunked(2).forEach { rowIds ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowIds.forEach { id -> Tile(id, Modifier.weight(1f)) }
+                if (rowIds.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KSpace.sm)) {
+            Text(
+                if (editing) "Done" else "Edit shortcuts",
+                fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
+                modifier = Modifier.heightIn(min = 44.dp).tap { editing = !editing }.padding(horizontal = KSpace.xs),
+            )
+            if (editing) {
+                Text(
+                    "Reset", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Aurora.accent(LocalDark.current),
+                    modifier = Modifier.heightIn(min = 44.dp).tap { s.quickShortcutOrder = QuickShortcuts.reset() }.padding(horizontal = KSpace.xs),
+                )
+            }
+        }
+        if (editing) {
+            order.forEach { id ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(label(id), color = primaryText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                        s.quickShortcutOrder = QuickShortcuts.move(order, id, -1)
+                    }.semantics { contentDescription = "Move ${label(id)} earlier" }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowUp, null, tint = primaryText, modifier = Modifier.size(22.dp))
+                    }
+                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                        s.quickShortcutOrder = QuickShortcuts.move(order, id, 1)
+                    }.semantics { contentDescription = "Move ${label(id)} later" }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.KeyboardArrowDown, null, tint = primaryText, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -251,6 +251,18 @@ private fun computeSolarDaytime(): Boolean? {
     return SolarTimes.isDaytime(fix.lat, fix.lng, (utc.hour * 60 + utc.minute).toDouble(), utc.dayOfYear)
 }
 
+/** The dark Material scheme, shared by KiteTheme and the high-contrast daytime navigation stack. */
+fun auroraDarkColorScheme(): ColorScheme = darkColorScheme(
+    primary = Aurora.darkAccent, onPrimary = Aurora.mintOnFill, background = Aurora.darkCanvas,
+    surface = Aurora.darkPanel, onSurface = Aurora.darkTextPrimary, onBackground = Aurora.darkTextPrimary,
+    surfaceVariant = Aurora.darkCard, onSurfaceVariant = Aurora.darkTextSecondary,
+    secondaryContainer = Vela.tonal(true), onSecondaryContainer = Vela.onTonal(true),
+    outline = Aurora.border(true), outlineVariant = Aurora.border(true),
+    secondary = Aurora.mintDark, onSecondary = Aurora.mintOnFill,
+    surfaceContainer = Aurora.darkCard, surfaceContainerHigh = Aurora.darkCardElevated,
+    surfaceContainerLow = Aurora.darkPanel, error = Color(0xFFFF8892),
+)
+
 @Composable
 fun KiteTheme(content: @Composable () -> Unit) {
     val systemDark = isSystemInDarkTheme()
@@ -258,7 +270,7 @@ fun KiteTheme(content: @Composable () -> Unit) {
     // Sunrise/Sunset: recompute on a slow tick so the switch lands without a relaunch;
     // any unavailable location/time falls back to the system appearance (AppearancePolicy).
     var solarDaytime by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(themeMode) {
+    LaunchedEffect(themeMode, LocationService.last != null) {
         if (themeMode == ThemeMode.SUNRISE_SUNSET) {
             while (true) {
                 solarDaytime = computeSolarDaytime()
@@ -271,16 +283,7 @@ fun KiteTheme(content: @Composable () -> Unit) {
     val dark = AppearancePolicy.isDark(
         AppearancePolicy.modeNamed(themeMode.name), systemDark, solarDaytime,
     )
-    val scheme = if (dark) darkColorScheme(
-        primary = Aurora.darkAccent, onPrimary = Aurora.mintOnFill, background = Aurora.darkCanvas,
-        surface = Aurora.darkPanel, onSurface = Aurora.darkTextPrimary, onBackground = Aurora.darkTextPrimary,
-        surfaceVariant = Aurora.darkCard, onSurfaceVariant = Aurora.darkTextSecondary,
-        secondaryContainer = Vela.tonal(true), onSecondaryContainer = Vela.onTonal(true),
-        outline = Aurora.border(true), outlineVariant = Aurora.border(true),
-        secondary = Aurora.mintDark, onSecondary = Aurora.mintOnFill,
-        surfaceContainer = Aurora.darkCard, surfaceContainerHigh = Aurora.darkCardElevated,
-        surfaceContainerLow = Aurora.darkPanel, error = Color(0xFFFF8892),
-    ) else lightColorScheme(
+    val scheme = if (dark) auroraDarkColorScheme() else lightColorScheme(
         primary = Aurora.lightAccent, onPrimary = Color.White, background = Aurora.lightCanvas,
         surface = Aurora.lightPanel, onSurface = Aurora.lightTextPrimary, onBackground = Aurora.lightTextPrimary,
         surfaceVariant = Aurora.lightCard, onSurfaceVariant = Aurora.lightTextSecondary,

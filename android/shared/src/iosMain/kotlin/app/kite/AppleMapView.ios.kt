@@ -318,12 +318,11 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
             override fun onMapLongPressed(lat: Double, lng: Double) {
                 // During a real drive the first valid long press opens the explicit stop context.
-                // A route preview (no active navigator) keeps the baseline behaviour: no pin there.
-                if (model.nav == null && model.directions != null) return
+                // In browse/planning the pressed-point menu opens (B7) with the exact coordinate.
                 if (!pressGate.longPress(LatLng(lat, lng), elapsedRealtime())) return
                 haptic(long = true)
                 if (model.nav != null) model.openNavPlaceAt(LatLng(lat, lng))
-                else model.dropPin(LatLng(lat, lng))
+                else model.openPressedMenu(LatLng(lat, lng))
             }
 
             override fun onApplePlaceSelected(

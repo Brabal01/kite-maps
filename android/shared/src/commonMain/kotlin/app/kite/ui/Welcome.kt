@@ -36,7 +36,7 @@ private fun IntroPage(button: String, onButton: () -> Unit, content: @Composable
     Box(Modifier.fillMaxSize().background(Aurora.canvas(dark)).pointerInput(Unit) { }) {
         AuroraTopVeil(height = 192.dp)
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = KSpace.md),
                 verticalArrangement = Arrangement.spacedBy(20.dp)) { content() }
             AuroraPrimaryButton(title = button, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp).fillMaxWidth(),
                 height = 54.dp, onClick = onButton)

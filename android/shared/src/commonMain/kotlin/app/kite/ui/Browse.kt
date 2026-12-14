@@ -86,6 +86,13 @@ fun BrowseOverlay(model: AppModel) {
         filterWasLines = s.transitLines
         filterWasVehicles = s.transitVehicles
     }
+    // B4: panning the exploration map hides secondary chrome (brand/category/transit strip);
+    // SearchBar, attribution and the restore pill stay. Sheets/search always bring it back.
+    var chromeHidden by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(model.browsePanTick) {
+        if (model.browsePanTick > 0 && ChromePolicy.shouldAutoHide(hasSheet, focused, model.nav != null)) chromeHidden = true
+    }
+    LaunchedEffect(hasSheet, focused) { if (hasSheet || focused) chromeHidden = false }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val full = maxHeight
@@ -101,7 +108,7 @@ fun BrowseOverlay(model: AppModel) {
         var sheetMeasuredDp by remember { mutableStateOf(0.dp) }
         var homeStackDp by remember { mutableStateOf(0.dp) }
         var topChromeDp by remember { mutableStateOf(0.dp) }
-        val showBrand = !focused && full >= 680.dp && !wide && !hasSheet && density.fontScale <= 1.35f
+        val showBrand = !focused && !chromeHidden && full >= 680.dp && !wide && !hasSheet && density.fontScale <= 1.35f
         val tallSheet = hasSheet && sheetMeasuredDp >= full * 0.65f
         val bottomObstruction = when {
             hasSheet -> sheetMeasuredDp + 14.dp
@@ -257,7 +264,7 @@ fun BrowseOverlay(model: AppModel) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (showBrand) {
-                KiteBrandHeader(Modifier.padding(horizontal = 16.dp), trailing = { MoreMapControls(model) })
+                KiteBrandHeader(Modifier.padding(horizontal = KSpace.md), trailing = { MoreMapControls(model) })
             }
             SearchBar(
                 model = model,
@@ -265,10 +272,10 @@ fun BrowseOverlay(model: AppModel) {
                 onFocus = { model.searchFocused = it },
                 unfocus = { focus.clearFocus(); model.searchFocused = false },
             )
-            if ((s.transitLines || s.transitVehicles) && model.transitFilterOpen && !focused) {
+            if ((s.transitLines || s.transitVehicles || s.transitStops) && model.transitFilterOpen && !focused && !chromeHidden) {
                 TransitModeFilterBar(model)
             }
-            if (hasSheet && !focused) {
+            if (hasSheet && !focused && !chromeHidden) {
                 QuickCategoryChipRow(model)
             }
             if (focused) {
@@ -290,6 +297,62 @@ fun BrowseOverlay(model: AppModel) {
             val trip = model.resumeOffer
             if (idle && trip != null) ResumeCard(trip, onGo = { model.resumeTrip() }, onClose = { model.dismissResume() })
         }
+
+        // B4 restore: one tap brings the secondary chrome back (44dp target, map stays pannable).
+        if (chromeHidden && idle && !focused) {
+            Box(
+                Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = KSpace.xs, end = KSpace.sm)
+                    .size(44.dp).glass(CircleShape).tap { chromeHidden = false }
+                    .semantics { contentDescription = "Show map controls" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Visibility, "Show map controls", tint = primaryText, modifier = Modifier.size(22.dp))
+            }
+        }
+    }
+
+    // B7 long-press menu: every action uses the exact pressed coordinate captured above,
+    // even if the camera has since moved.
+    model.pressedPoint?.let { pressed ->
+        val point = pressed.point
+        val place = Place(
+            id = "pin:${point.lat},${point.lng}", name = "Dropped pin", location = point,
+            source = "osm", category = pressed.coordinateLabel,
+        )
+        val saved = AppSettings.isSaved(place)
+        AlertDialog(
+            onDismissRequest = { model.pressedPoint = null },
+            title = { Text(pressed.coordinateLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    IconRow(Icons.Filled.Navigation, "Navigate here") {
+                        model.pressedPoint = null; model.openDirections(place)
+                    }
+                    if (model.directions != null) {
+                        IconRow(Icons.Filled.Add, "Add stop") {
+                            model.pressedPoint = null; model.addStop(place)
+                        }
+                    }
+                    IconRow(
+                        if (saved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        if (saved) "Remove saved place" else "Save place",
+                    ) {
+                        AppSettings.toggleSaved(place); model.pressedPoint = null
+                    }
+                    IconRow(Icons.Filled.Share, "Share location") {
+                        model.pressedPoint = null; Phone.share(place.shareUrl)
+                    }
+                    IconRow(Icons.Filled.ContentCopy, "Copy coordinates") {
+                        Phone.copy(pressed.coordinateLabel); model.pressedPoint = null
+                    }
+                    IconRow(Icons.Filled.Search, "Search nearby") { model.searchNearPoint(point) }
+                    IconRow(Icons.Filled.Straighten, "Measure distance") {
+                        model.pressedPoint = null; model.beginMeasureFrom(point)
+                    }
+                }
+            },
+            confirmButton = { TextButton({ model.pressedPoint = null }) { Text("Close") } },
+        )
     }
 
     if (DemoScript.step == "searchfocus") LaunchedEffect(Unit) { kotlinx.coroutines.delay(8000); model.searchFocused = true }
@@ -459,7 +522,7 @@ private fun TransitModeFilterBar(model: AppModel) {
     val closeLabel = if (vehicles) SettingsText.pick("Vypnout živá vozidla", "Turn off live vehicles", lang)
         else SettingsText.pick("Zavřít filtr", "Close filter", lang)
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-        .glass(RoundedCornerShape(24.dp)).padding(8.dp),
+        .glass(KRadius.panel).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -493,6 +556,59 @@ private fun TransitModeFilterBar(model: AppModel) {
                     closeLabel, tint = primaryText, modifier = Modifier.size(20.dp))
             }
         }
+        // B3: Stops and Departures join Lines/Live vehicles in one legible transit control.
+        // Stops is its own layer switch; Departures arms the stop layer and points at a stop
+        // (boards still open from the stop itself — no fake data, filters preserved).
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
+                .background(if (s.transitStops) Color(0xFF2456CE) else Vela.chip(dark))
+                .tap { s.transitStops = !s.transitStops }
+                .semantics { this.selected = s.transitStops }
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+                Icon(Icons.Filled.Place, null, tint = if (s.transitStops) Color.White else primaryText, modifier = Modifier.size(18.dp))
+                Text(SettingsText.pick("Zastávky", "Stops", lang), color = if (s.transitStops) Color.White else primaryText,
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                if (s.transitStops) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+            Row(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
+                .background(Vela.chip(dark))
+                .tap {
+                    s.transitStops = true
+                    model.notice = SettingsText.pick("Klepněte na zastávku pro odjezdy", "Tap a stop to see departures", lang)
+                }
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+                Icon(Icons.Filled.Schedule, null, tint = primaryText, modifier = Modifier.size(18.dp))
+                Text(SettingsText.pick("Odjezdy", "Departures", lang), color = primaryText,
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+            }
+        }
+        // Genuine live state (B3): count/freshness from the real vehicle store, distinct states.
+        if (vehicles) {
+            val count = model.kiteMap?.transitVehicles?.size ?: 0
+            val note = model.kiteMap?.transitVehicleNote
+            val status = TransitControl.resolve(
+                enabled = s.transitVehicles,
+                loading = note == null && count == 0,
+                liveCount = count,
+                staleOnly = false,
+                hasUsableSource = note == null || count > 0,
+                failed = note?.contains("not available") == true,
+            )
+            val statusText = when (status) {
+                TransitControlStatus.OFF -> SettingsText.pick("Živá vozidla vypnuta", "Live vehicles off", lang)
+                TransitControlStatus.LOADING -> SettingsText.pick("Načítám živá vozidla…", "Loading live vehicles…", lang)
+                TransitControlStatus.LIVE -> SettingsText.pick("Živě: $count vozidel", "$count live vehicles", lang)
+                TransitControlStatus.STALE -> SettingsText.pick("Živá vozidla jsou zastaralá", "Live vehicles are stale", lang)
+                TransitControlStatus.EMPTY -> note ?: SettingsText.pick("V tomto pohledu žádná živá vozidla", "No live vehicles in this view", lang)
+                TransitControlStatus.UNAVAILABLE -> note ?: SettingsText.pick("Živá vozidla nejsou dostupná", "Live vehicles unavailable", lang)
+                TransitControlStatus.NO_FEED -> note ?: SettingsText.pick("Živý zdroj není k dispozici", "No live vehicle feed", lang)
+            }
+            Text(statusText, fontSize = KType.caption, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         key(target) {
             TransitModeChipRow(selected) {
                 if (vehicles) s.transitVehicleModes = it else s.transitFilterModes = it
@@ -519,7 +635,7 @@ private fun QuickCategoryChipRow(model: AppModel) {
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = KSpace.md),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Category.all.take(6).forEach { cat ->
@@ -637,7 +753,7 @@ fun SearchBar(model: AppModel, focused: Boolean, onFocus: (Boolean) -> Unit, unf
 
     Row(
         Modifier
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = KSpace.md)
             .fillMaxWidth()
             .heightIn(min = 54.dp)
             .shadow(if (gradientLook) 10.dp else 6.dp, CircleShape, ambientColor = Aurora.ctaMid.copy(alpha = 0.28f))
@@ -741,7 +857,7 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
         Modifier
             .padding(horizontal = 14.dp)
             .heightIn(max = 520.dp)
-            .auroraPanel(RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState())
+            .auroraPanel(KRadius.panel).verticalScroll(rememberScrollState())
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -795,7 +911,7 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
             } else {
                 if (copiedLink) {
                     Row(
-                        Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 16.dp),
+                        Modifier.fillMaxWidth().height(50.dp).padding(horizontal = KSpace.md),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -818,7 +934,7 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
                 }
                 Shortcuts(model, done)
                 if (s.recentPlaces.isNotEmpty() || s.recents.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = KSpace.md).padding(top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Schedule, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Recent searches", fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
@@ -854,40 +970,45 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
 }
 
 /**
- * The two-finger distance result: A, B, air distance. It owns its overlay and never changes a
- * route, an alert, a saved place or the GPS. Kept after the fingers lift, until closed.
+ * The multi-point measurement result (B8): tap adds points, the total is their cumulative
+ * air distance. It owns its overlay and never changes a route, an alert, a saved place or GPS.
  */
 @Composable
 fun MapMeasurePanel(model: AppModel, m: MapMeasure) {    val dark = LocalDark.current
     Box(Modifier.fillMaxSize().padding(bottom = 92.dp), contentAlignment = Alignment.BottomCenter) {
-        Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.padding(horizontal = KSpace.sm).fillMaxWidth().glass(KRadius.card).padding(horizontal = 14.dp, vertical = KSpace.sm),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KSpace.sm)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Air distance", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = secondaryText)
+                Text("Air distance · ${m.points.size} points", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = secondaryText)
                 Text(Fmt.distance(m.meters), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1)
-                Text("A → B · straight line, no routing", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1)
+                Text("Tap map to add a point · no routing", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText, maxLines = 1)
             }
-            Text("Change B", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark),
-                modifier = Modifier.tap { model.changeMeasureB() }.padding(6.dp))
+            Text("Undo", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark),
+                modifier = Modifier.heightIn(min = 44.dp).tap { model.undoMeasure() }.padding(6.dp))
+            Text("Clear", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark),
+                modifier = Modifier.heightIn(min = 44.dp).tap { model.clearMeasure() }.padding(6.dp))
             Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { Phone.copy(Fmt.distance(m.meters)) }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.ContentCopy, "Copy distance", tint = primaryText, modifier = Modifier.size(20.dp))
             }
-            Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.measure = null }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.cancelMeasure() }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.Close, "End measurement", tint = primaryText, modifier = Modifier.size(22.dp))
             }
         }
     }
 }
 
-/** Sequential measurement: A came from a place, now tap B on the map. */
+/** Sequential measurement hint: A came from a place (or the pressed point); each tap adds a point. */
 @Composable
 fun MapMeasureHint(model: AppModel) {
     val dark = LocalDark.current
     Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
-        Row(Modifier.padding(top = 74.dp, start = 12.dp, end = 12.dp).glass(RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+        Row(Modifier.padding(top = 74.dp, start = KSpace.sm, end = KSpace.sm).glass(RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(Icons.Filled.Straighten, null, tint = Aurora.accent(dark), modifier = Modifier.size(22.dp))
-            Text("Tap the second point to measure", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
+            Text(
+                if (model.measure != null) "Tap the map to add a point" else "Tap the second point to measure",
+                fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f),
+            )
             Text("Cancel", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Vela.accentText(dark), modifier = Modifier.tap { model.cancelMeasure() }.padding(6.dp))
         }
     }

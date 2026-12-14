@@ -56,7 +56,7 @@ fun StreetViewScreen(req: StreetViewRequest, close: () -> Unit) {
         Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp).heightIn(min = 44.dp).clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.5f)).border(0.75.dp, Color.White.copy(alpha = 0.25f), CircleShape)
             .tap { Phone.open("https://www.google.com/maps/@?api=1&map_action=pano&pano=${req.pano.id}&heading=${req.heading.toInt()}") }
-            .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            .padding(horizontal = KSpace.md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(Icons.AutoMirrored.Filled.DirectionsWalk, null, tint = Color.White, modifier = Modifier.size(18.dp))
             Text("Walk around in Google Maps", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = Color.White)
         }

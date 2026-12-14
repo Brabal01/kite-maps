@@ -77,7 +77,7 @@ fun SavedPage(model: AppModel) {
 
     Box(Modifier.fillMaxSize().background(Aurora.canvas(dark))) {
         AuroraTopVeil(height = 156.dp)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 140.dp),
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = KSpace.md).padding(top = 8.dp, bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             KiteBrandHeader(compact = true)
             Text("Saved places", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, modifier = Modifier.padding(horizontal = 2.dp))
@@ -92,7 +92,7 @@ fun SavedPage(model: AppModel) {
                 }
             }
             s.parking?.let { car ->
-                Box(Modifier.clip(RoundedCornerShape(24.dp)).background(Vela.surface(dark))) {
+                Box(Modifier.clip(KRadius.panel).background(Vela.surface(dark))) {
                     SavedRow(car, Icons.Filled.LocalParking, Vela.routeBlue, distance(car), null, ::show, ::go)
                 }
             }
@@ -113,7 +113,7 @@ fun SavedPage(model: AppModel) {
                     Text("Open any place and tap Save to keep it here.", fontSize = KType.body, color = Vela.muted(dark), textAlign = TextAlign.Center)
                 }
             } else {
-                Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Vela.surface(dark))) {
+                Column(Modifier.clip(KRadius.panel).background(Vela.surface(dark))) {
                     savedPlaces.forEachIndexed { i, p ->
                         if (i > 0) HorizontalDivider(Modifier.padding(start = 78.dp))
                         SavedRow(p, if (p.isTransitStopSheet) Icons.Filled.Tram else Icons.Filled.Bookmark, if (p.isTransitStopSheet) Aurora.accent(dark) else hex(0xF59E0B), distance(p), { action ->
@@ -131,7 +131,7 @@ fun SavedPage(model: AppModel) {
             if (needle.isEmpty() && s.recentPlaces.isNotEmpty()) {
                 Text("Recent places", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
                     modifier = Modifier.padding(horizontal = 2.dp))
-                Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Vela.surface(dark))) {
+                Column(Modifier.clip(KRadius.panel).background(Vela.surface(dark))) {
                     s.recentPlaces.take(8).forEachIndexed { i, p ->
                         if (i > 0) HorizontalDivider(Modifier.padding(start = 78.dp))
                         SavedRow(p, Icons.Filled.Schedule, hex(0x64748B), distance(p), null, { recent ->
@@ -146,7 +146,7 @@ fun SavedPage(model: AppModel) {
             }
         }
         undo?.let { (text, restore) ->
-            Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp).padding(horizontal = 16.dp)
+            Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp).padding(horizontal = KSpace.md)
                 .clip(CircleShape).background(if (dark) Color(0xFFE2E8F0) else Color(0xFF1E293B)).padding(start = 20.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (dark) Color(0xFF0F172A) else Color.White)
@@ -172,7 +172,7 @@ private fun RowScope.MineTile(model: AppModel, icon: ImageVector, color: Color, 
     val dark = LocalDark.current
     var menu by remember { mutableStateOf(false) }
     Box(Modifier.weight(1f)) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight().heightIn(min = 118.dp).auroraCard(RoundedCornerShape(22.dp))
+        Column(Modifier.fillMaxWidth().fillMaxHeight().heightIn(min = 118.dp).auroraCard(KRadius.card)
             .combinedClickable(onClick = { if (place != null) go(place) else model.picking = kind }, onLongClick = { if (place != null) menu = true })
             .padding(16.dp), verticalArrangement = Arrangement.SpaceBetween) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -254,7 +254,7 @@ fun SettingsPage(model: AppModel) {
             KiteBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             if (screen == SettingsSection.MENU) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = KSpace.md).padding(top = 2.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -270,7 +270,7 @@ fun SettingsPage(model: AppModel) {
                 }
             } else {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 8.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = KSpace.md).padding(top = 2.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -288,7 +288,7 @@ fun SettingsPage(model: AppModel) {
             }
             Column(
                 Modifier.fillMaxSize().verticalScroll(scroll)
-                    .padding(horizontal = 16.dp).padding(bottom = 120.dp),
+                    .padding(horizontal = KSpace.md).padding(bottom = 120.dp),
                 verticalArrangement = Arrangement.spacedBy(AuroraSettings.groupGap),
             ) {
                 when (screen) {
@@ -1334,17 +1334,28 @@ fun LayersSheet(
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Vela.sheet(dark),
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
         dragHandle = { Box(Modifier.padding(vertical = 10.dp)) { AuroraSheetGrabber() } }) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = KSpace.md).padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text("Map layers", fontSize = 23.sp, fontWeight = FontWeight.Bold,
                 color = primaryText, modifier = Modifier.weight(1f))
             SheetDoneButton("Close", close)
         }
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = KSpace.md)
             .navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (appleMapsAvailable) {
                 Segmented(MapEngineKind.entries.toList(), s.mapEngine, { it.label }) { model.selectMapEngine(it) }
             }
+            // B5 capability/status summary: what THIS renderer can actually show right now.
+            Text(
+                when {
+                    apple && s.satellite -> "Apple Maps · Satellite" + if (s.satelliteLabels) " + labels" else "" +
+                        (if (s.appleTerrain) " · Terrain on" else " · Terrain available")
+                    apple -> "Apple Maps · Standard" + if (s.appleTerrain) " · Terrain available" else ""
+                    s.satellite -> "MapLibre · Satellite tiles" + if (s.terrain) " · Terrain on" else ""
+                    else -> "MapLibre · Standard" + if (s.terrain) " · Terrain on" else ""
+                } + " · Zoom ${zoom?.let { fmt("%.0f", it) } ?: "—"}",
+                fontSize = KType.caption2, color = secondaryText,
+            )
             LayerHeading("Map style")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 LayerPreview("Standard", !s.satellite, imagery = false, roads = true) { s.satellite = false }
@@ -1521,6 +1532,30 @@ fun LayersSheet(
                 Text("Zoom in to see transit lines and live vehicles", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
             } else if (zoom != null && zoom < TransitLayers.STOP_MIN_ZOOM && s.transitStops) {
                 Text("Zoom in to see transit stops", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+            }
+            // B5 Reset: restore the default layer switches (engine/theme/places untouched).
+            PillButton("Reset layers", Icons.Filled.Refresh) {
+                LayerReset.defaults.forEach { (key, value) ->
+                    when (key) {
+                        "satellite" -> s.satellite = value
+                        "satelliteLabels" -> s.satelliteLabels = value
+                        "terrain" -> s.terrain = value
+                        "appleTerrain" -> s.appleTerrain = value
+                        "applePointsOfInterest" -> s.applePointsOfInterest = value
+                        "mutedBasemap" -> s.mutedBasemap = value
+                        "traffic" -> s.traffic = value
+                        "speedCameras" -> s.speedCameras = value
+                        "plateCameras" -> s.plateCameras = value
+                        "surveillanceCameras" -> s.surveillanceCameras = value
+                        "liveCams" -> s.liveCams = value
+                        "liveRoadCams" -> s.liveRoadCams = value
+                        "liveWebcams" -> s.liveWebcams = value
+                        "transitLines" -> s.transitLines = value
+                        "transitStops" -> s.transitStops = value
+                        "transitVehicles" -> s.transitVehicles = value
+                    }
+                }
+                model.mapTick++
             }
             if (liveCount != null && s.wazeOn && (s.wazeOnMap || s.wazeHeatmap)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

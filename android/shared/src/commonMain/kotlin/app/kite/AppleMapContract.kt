@@ -920,10 +920,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         )
     }
 
-    // 9. Two-point distance measurement (browse only): its own overlay and ids, never a route.
+    // 9. Multi-point distance measurement (browse only): its own overlay and ids, never a route.
     if (nav == null && dir == null) {
         model.measure?.let { m ->
-            val coords = listOf(m.a, m.b)
+            val coords = m.points
             polylines += MapPolylineItem(
                 id = "measure-line",
                 coords = coords,
@@ -934,11 +934,13 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 routeIndex = -1,
                 revision = Geo.revision(coords),
             )
-            pins += MapPinItem("measure-a", m.a.lat, m.a.lng, "A", "Air distance", "measure-a", 0x0EA5E9L, false)
-            pins += MapPinItem("measure-b", m.b.lat, m.b.lng, "B", "Air distance", "measure-b", 0x0EA5E9L, false)
+            coords.forEachIndexed { i, p ->
+                val label = when (i) { 0 -> "A"; coords.lastIndex -> "B"; else -> "${i + 1}" }
+                pins += MapPinItem("measure-$i", p.lat, p.lng, label, "Air distance", "measure-$i", 0x0EA5E9L, false)
+            }
         }
-        model.measureFirst?.let { a ->
-            pins += MapPinItem("measure-a", a.lat, a.lng, "A", "Tap a second point", "measure-a", 0x0EA5E9L, true)
+        if (model.measure == null) model.measureFirst?.let { a ->
+            pins += MapPinItem("measure-a", a.lat, a.lng, "A", "Tap the second point", "measure-a", 0x0EA5E9L, true)
         }
     }
 
@@ -1011,7 +1013,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         hideAppleTransitPoi = hideAppleTransitPoi,
         navigating = navigating,
         polylines = normalizeOverlayPolylines(withNativeCasings(polylines)),
-        pins = pins,
+        // B6: stable ascending priority order — selected/route markers draw last (on top),
+        // passive POIs first. Core AnnotationPriority owns the ranks for both renderers.
+        pins = AnnotationPriority.sortedForDisplay(pins) { AnnotationPriority.rankFor(it.kind, it.selected) },
         signals = signalItems,
         signalsRevision = signalsRevision,
     )

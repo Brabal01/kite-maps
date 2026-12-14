@@ -278,6 +278,7 @@ class KiteMap(private val model: AppModel) {
     /** Any move of the map by hand while navigating stops following the car. */
     fun gestureMove() {
         model.nav?.let { if (it.following) it.following = false }
+        if (model.nav == null) model.noteBrowsePan()
         model.onPreviewGesture()
         model.onPlanningGesture()
     }
@@ -1004,11 +1005,10 @@ class KiteMap(private val model: AppModel) {
             setShape(style, "vela-measure", emptyList())
             return
         }
-        setShape(style, "vela-measure", if (m != null) listOf(
-            polyline(listOf(m.a, m.b)),
-            point(m.a, mapOf("end" to "a")),
-            point(m.b, mapOf("end" to "b")),
-        ) else listOf(point(first!!, mapOf("end" to "a"))))
+        setShape(style, "vela-measure", if (m != null) {
+            // Multi-point path (B8): full polyline, A/B end circles (intermediates ride the line).
+            listOf(polyline(m.points), point(m.a, mapOf("end" to "a")), point(m.b, mapOf("end" to "b")))
+        } else listOf(point(first!!, mapOf("end" to "a"))))
     }
 
     private fun renderTransitLines(style: Style) {
@@ -2536,12 +2536,12 @@ class KiteMap(private val model: AppModel) {
         return true
     }
 
-    /** A long press drops a pin; a duplicate callback and its release tap are ignored. */
+    /** A long press opens the pressed-point menu (B7); in navigation it opens the nav place context. */
     fun pressed(at: LatLng) {
-        if (model.nav != null || model.directions != null) return
         if (!pressGate.longPress(at, now())) return
         haptic(long = true)
-        model.dropPin(at)
+        if (model.nav != null) model.openNavPlaceAt(at)
+        else model.openPressedMenu(at)
     }
 
     private fun noteHeading(m: MapHandle) {

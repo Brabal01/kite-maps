@@ -149,6 +149,8 @@ class AuroraStageFSettingsTests {
             "liveCamsOnRoute", "home", "work", "parking", "welcomed", "defaultMode", "saved", "recents", "recentPlaces",
             // Stage A-1 optional addition (default off; every historical key/default above unchanged).
             "highContrastDayNav",
+            // Stage A-2/B optional addition (default order; historical keys/defaults unchanged).
+            "quickShortcutOrder",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)

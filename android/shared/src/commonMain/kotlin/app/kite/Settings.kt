@@ -60,6 +60,10 @@ object AppSettings {
         { e, v -> e.putString("theme", v.name) })
     /** Stage A-1 optional: high-contrast (dark-palette) navigation surfaces in daytime. Default off. */
     var highContrastDayNav by bool("highContrastDayNav")
+    /** Stage A-2/B2 optional: pinned home shortcut order (comma-separated ids). Default order. */
+    var quickShortcutOrder: List<QuickShortcutId> by Pref("quickShortcutOrder",
+        { p -> QuickShortcuts.parse(p.getString("quickShortcutOrder")) },
+        { e, v -> e.putString("quickShortcutOrder", QuickShortcuts.serialize(v)) })
     /**
      * Stage G: English is the default even on a Czech phone. An explicit saved choice, including
      * the legacy `language` key, survives; the system locale is not consulted unless both are absent.

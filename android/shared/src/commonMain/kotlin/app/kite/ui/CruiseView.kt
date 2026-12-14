@@ -44,7 +44,7 @@ fun CruiseOverlay(model: AppModel, cruise: Cruise) {
             else if (w != null) Box(Modifier.tap { cruise.dismissWaze() }) { WazeCard(w) }
         }
         Spacer(Modifier.weight(1f))
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.Bottom) {
+        Row(Modifier.padding(horizontal = KSpace.md), verticalAlignment = Alignment.Bottom) {
             SpeedBadge(cruise.speedMps, cruise.limitKmh)
             Spacer(Modifier.weight(1f))
         }

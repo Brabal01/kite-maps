@@ -70,7 +70,7 @@ fun PlaceHeader(model: AppModel, place: Place) {
     val distanceText = remember(place.location, place.distanceMeters, model.userLatLng) {
         (model.userLatLng?.distanceTo(place.location) ?: place.distanceMeters)?.let { Fmt.distance(it) }
     }
-    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(Modifier.padding(horizontal = KSpace.md).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
                 Copyable(place.name) {
@@ -140,7 +140,7 @@ fun PlaceBody(model: AppModel, place: Place) {
     if (place.isTransitStopSheet) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(bottom = 48.dp),
+                .padding(horizontal = KSpace.md).padding(bottom = 48.dp),
         ) {
             DepartureBoard(model, place)
         }
@@ -162,7 +162,7 @@ fun PlaceBody(model: AppModel, place: Place) {
         if (r.isNullOrEmpty()) r = runCatching { OSRM.route(from, place.location, mode) }.getOrNull()
         driveSeconds = r?.minOfOrNull { it.durationSeconds }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 80.dp),
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = KSpace.md).padding(bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PlaceActions(model, place, driveSeconds, mode)
         PhotoStrip(place.photoUrls, 140.dp, opensViewer = true, streetView = place, model = model)
@@ -231,7 +231,7 @@ private fun PlaceActions(model: AppModel, place: Place, driveSeconds: Double?, m
         webUrl(place.website)?.let { PillButton("Website", Icons.Filled.Language) { ctx.open(it) } }
         if (place.id == model.settings.parking?.id) PillButton("Clear spot", Icons.Outlined.Cancel) { model.clearParking() }
         Box {
-            Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.tonal(dark)).clickable { more = true }.padding(horizontal = 16.dp),
+            Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.tonal(dark)).clickable { more = true }.padding(horizontal = KSpace.md),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Filled.MoreHoriz, null, tint = Vela.onTonal(dark), modifier = Modifier.size(18.dp))
                 Text("More", fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = Vela.onTonal(dark))
@@ -541,7 +541,7 @@ fun DepartureBoard(model: AppModel, place: Place) {
                 if (visible.isNotEmpty()) Column(Modifier.fillMaxWidth().auroraCard(KRadius.card)) {
                     val shown = if (showMore) visible else visible.take(8)
                     shown.forEachIndexed { index, d ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Aurora.border(dark))
+                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = KSpace.md), color = Aurora.border(dark))
                         DepartureRow(d, stale = error != null, asOf = updated ?: nowMillis()) {
                             model.openTransitLine(d.tripId, boarding = TransitBoarding(
                                 tripId = d.tripId.orEmpty(), line = d.line, directionId = d.directionId,
