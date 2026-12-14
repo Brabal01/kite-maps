@@ -1975,7 +1975,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 colors.glyph.setFill()
                 body.fill()
                 colors.fill.setFill()
-                cg.fillRect(CGRect(x: mid - 4.5, y: mid - 5, width: 9, height: 4))
+                cg.fill(CGRect(x: mid - 4.5, y: mid - 5, width: 9, height: 4))
             case "walking_compass":
                 colors.rim.setFill()
                 cg.fillEllipse(in: CGRect(x: mid - 14, y: mid - 14, width: 28, height: 28))
@@ -2344,8 +2344,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                 colors.glyph.setFill()
                 body.fill()
                 colors.fill.setFill()
-                cg.fillRect(CGRect(x: 17, y: 15, width: 10, height: 5))
-                cg.fillRect(CGRect(x: 17, y: 25, width: 10, height: 4))
+                cg.fill(CGRect(x: 17, y: 15, width: 10, height: 5))
+                cg.fill(CGRect(x: 17, y: 25, width: 10, height: 4))
             case "walking_compass":
                 colors.rim.setFill()
                 cg.fillEllipse(in: CGRect(x: 3, y: 3, width: 38, height: 38))
