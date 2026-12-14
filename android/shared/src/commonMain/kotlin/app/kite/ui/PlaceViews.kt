@@ -579,7 +579,7 @@ fun DepartureBoard(model: AppModel, place: Place) {
                     }
                 }
                 if (nearbyHubs.isNotEmpty()) {
-                    Text(NavText.pick("Vzdálené uzly", "Nearby hubs"), fontSize = KType.caption, color = secondaryText)
+                    Text(NavText.pick("Blízké uzly", "Nearby hubs"), fontSize = KType.caption, color = secondaryText)
                     for (hub in nearbyHubs) {
                         TextButton(
                             onClick = { model.openTransitStopPlace(hub) },
@@ -642,12 +642,17 @@ private fun DepartureRow(d: Transitous.Departure, stale: Boolean, asOf: Long, on
             d.platform?.let { Text(NavText.platform(it), fontSize = 13.sp, color = secondaryText) }
         }
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.widthIn(max = 112.dp)) {
-            Text(assessment.agencyTime ?: Fmt.time(d.time), fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            Text(assessment.agencyClock ?: Fmt.time(d.time), fontSize = 18.sp, fontWeight = FontWeight.Bold,
                 color = if (live) Aurora.mint(dark) else primaryText)
+            assessment.agencyOffsetText?.let { offset ->
+                Text(offset, fontSize = 11.sp, color = secondaryText, maxLines = 1)
+            }
             // Status is never color alone (A4): icon shape + text label together.
+            // A scheduled-only ARRIVING row must never be tinted live-green.
             val statusColor = when (assessment.status) {
                 DepartureStatus.CANCELLED, DepartureStatus.DELAYED -> Aurora.danger(dark)
-                DepartureStatus.LIVE, DepartureStatus.ARRIVING -> Aurora.mint(dark)
+                DepartureStatus.LIVE -> Aurora.mint(dark)
+                DepartureStatus.ARRIVING -> if (live) Aurora.mint(dark) else primaryText
                 else -> secondaryText
             }
             val statusIcon = when (assessment.status) {

@@ -265,6 +265,22 @@ object TransferMarginPolicy {
 
     fun needsReplacement(margin: TransferMargin): Boolean =
         margin == TransferMargin.AT_RISK || margin == TransferMargin.MISSED
+
+    /**
+     * Arrival actually expected: the planned arrival shifted by the live vehicle's delay
+     * beyond whatever delay was already planned. No live delay -> the planned arrival;
+     * no planned arrival -> null (honestly UNKNOWN upstream).
+     */
+    fun effectiveArrival(
+        plannedArriveMs: Long?,
+        plannedDelayMin: Int?,
+        liveDelayMin: Int?,
+    ): Long? {
+        val planned = plannedArriveMs ?: return null
+        val live = liveDelayMin ?: return planned
+        val shiftMs = (live - (plannedDelayMin ?: 0)).toLong() * 60_000L
+        return planned + shiftMs
+    }
 }
 
 /** F5: prepare to alight — shown, never acted on automatically. */

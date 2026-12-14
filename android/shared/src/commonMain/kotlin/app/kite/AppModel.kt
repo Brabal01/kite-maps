@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import app.kite.core.*
+import app.kite.ui.NavText
 import kotlinx.coroutines.*
 import app.kite.map.*
 import kotlin.math.*
@@ -253,6 +254,7 @@ class AppModel {
 
     fun noteBrowsePan() {
         browsePanTick++
+        cancelVehicleEase()
         // F3: any manual pan/pinch exits vehicle-follow immediately (selection stays).
         if (followingVehicle) {
             vehicleFollow = VehicleFollowPolicy.onManualPan(vehicleFollow)
@@ -260,8 +262,15 @@ class AppModel {
         }
     }
 
+    private fun cancelVehicleEase() {
+        vehicleEaseToken++
+        vehicleEaseJob?.cancel()
+        vehicleEaseJob = null
+    }
+
     /** F3: tap a vehicle pin to inspect it; following starts only from the explicit toggle. */
     fun selectVehicle(vehicle: TransitVehicle) {
+        cancelVehicleEase()
         vehicleFollow = VehicleFollowPolicy.select(vehicle.id)
         selectedVehicle = vehicle
         followingVehicle = false
@@ -270,6 +279,7 @@ class AppModel {
     }
 
     fun clearSelectedVehicle() {
+        cancelVehicleEase()
         vehicleFollow = VehicleFollowPolicy.clear()
         selectedVehicle = null
         followingVehicle = false
@@ -291,17 +301,70 @@ class AppModel {
         vehicleFollow = VehicleFollowPolicy.onVehicleUpdated(vehicleFollow, fresh)
         followingVehicle = vehicleFollow.following
         if (fresh == null) {
+            cancelVehicleEase()
             selectedVehicle = null
             previousVehicleSample = null
         } else {
-            // F3: smooth between the last two observations, frozen at the newest (never past it).
+            // F3: a fresh sample inside the staleness band eases smoothly from the previous
+            // observation to the new one over a short bounded transition (still never past
+            // the newest fix); anything else snaps/froze at the newest observation.
+            val older = previousVehicleSample
             val sample = VehicleInterpolator.sample(fresh)
-            val interpolated = VehicleInterpolator.interpolate(previousVehicleSample, sample, nowMillis())
-            selectedVehicle = if (interpolated != null) fresh.copy(location = interpolated.location) else fresh
-            previousVehicleSample = sample ?: previousVehicleSample
+            previousVehicleSample = sample ?: older
+            val canEase = older != null && sample != null && sample.atMillis > older.atMillis &&
+                older.location != sample.location &&
+                nowMillis() - sample.atMillis <= VehicleInterpolator.STALE_THRESHOLD_MS
+            if (canEase) {
+                startVehicleEase(older, sample, fresh)
+            } else {
+                cancelVehicleEase()
+                selectedVehicle = fresh
+            }
         }
         if (fresh != null && followingVehicle) followSelectedVehicle()
         mapTick++
+    }
+
+    /**
+     * Bounded ease between two real observations: steps t 0→1 through
+     * [VehicleInterpolator.interpolate] over ~700 ms. Cancelled at once by a newer sample,
+     * staleness, a manual pan, or clearing the selection; never extrapolates past [newer].
+     */
+    private fun startVehicleEase(older: VehicleSample, newer: VehicleSample, fresh: TransitVehicle) {
+        cancelVehicleEase()
+        val token = vehicleEaseToken
+        val span = (newer.atMillis - older.atMillis).coerceAtLeast(1L)
+        selectedVehicle = fresh.copy(location = older.location)
+        vehicleEaseJob = scope.launch {
+            val steps = 14
+            var step = 0
+            while (step < steps) {
+                if (token != vehicleEaseToken) return@launch
+                val shown = selectedVehicle ?: return@launch
+                if (shown.provider != fresh.provider || shown.id != fresh.id) return@launch
+                if (nowMillis() - newer.atMillis > VehicleInterpolator.STALE_THRESHOLD_MS) {
+                    cancelVehicleEase()
+                    selectedVehicle = fresh.copy(location = newer.location)
+                    if (followingVehicle) followSelectedVehicle()
+                    mapTick++
+                    return@launch
+                }
+                step++
+                val t = step.toDouble() / steps.toDouble()
+                val at = older.atMillis + (span * t).toLong()
+                val interp = VehicleInterpolator.interpolate(older, newer, at)
+                if (interp != null) {
+                    selectedVehicle = fresh.copy(location = interp.location)
+                    if (followingVehicle) followSelectedVehicle()
+                    mapTick++
+                }
+                if (step < steps) delay(50)
+            }
+            if (token == vehicleEaseToken && selectedVehicle?.id == fresh.id) {
+                selectedVehicle = fresh.copy(location = newer.location)
+                mapTick++
+            }
+        }
     }
 
     private fun followSelectedVehicle() {
@@ -353,6 +416,8 @@ class AppModel {
     var followingVehicle by mutableStateOf(false); private set
     private var vehicleFollow = VehicleFollowState()
     private var previousVehicleSample: VehicleSample? = null
+    private var vehicleEaseJob: Job? = null
+    private var vehicleEaseToken = 0L
     /** The ride reached its alighting stop; only the rider can leave it. */
     var transitRideAtStop by mutableStateOf(false); private set
     private var transitStatusJob: Job? = null
@@ -1087,6 +1152,7 @@ class AppModel {
 
     fun openDirections(place: Place) {
         if (resumeOffer != null) dismissResume()
+        clearSelectedVehicle()
         closeTransitLine()
         cancelPendingRecenter()
         endpointPick = null
@@ -2614,7 +2680,12 @@ class AppModel {
         // estimate stays UNKNOWN instead of claiming a comfortable or missed transfer.
         val verifiedArrival = status.source == TransitPositionSource.LIVE ||
             status.source == TransitPositionSource.GPS || phase.realtime
-        val arrival = if (verifiedArrival) phase.arrive ?: status.nextStopAt else null
+        // F5: a live vehicle that slips mid-ride shifts the expected arrival by its delay
+        // beyond the planned delay — a +8 min slip can turn COMFORTABLE into MISSED.
+        val plannedArrival = phase.arrive ?: status.nextStopAt
+        val arrival = if (verifiedArrival) {
+            TransferMarginPolicy.effectiveArrival(plannedArrival, phase.delayMinutes, status.delayMinutes)
+        } else null
         val margin = TransferMarginPolicy.evaluate(arrival, nextTransitDepartureAfterRide(s)).margin
         val reminder = AlightingReminderPolicy.evaluate(phase, status)
         val changed = status != transitRideStatus || live?.id != transitLiveVehicle?.id ||
@@ -2656,14 +2727,23 @@ class AppModel {
         transitStartError = null
         mapTick++
         scope.launch {
-            val trips = runCatching { Transitous.plan(from, to, nowMillis()) }.getOrNull().orEmpty()
+            val planned = runCatching { Transitous.plan(from, to, nowMillis()) }.getOrNull().orEmpty()
+            // F5: keep Oběhy enrichment in Czechia, exactly as loadTransit does; a failure
+            // leaves the Transitous plan untouched.
+            val useObehy = settings.transitProviderAt(from, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY ||
+                settings.transitProviderAt(to, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY
+            val trips = if (useObehy && planned.isNotEmpty()) {
+                try { Obehy.enrich(planned) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { planned }
+            } else planned
             transitFindingReplacement = false
             val current = transitJourney ?: return@launch
             if (current.startedAt != s.startedAt || current.phaseIndex != s.phaseIndex) return@launch
             val trip = trips.firstOrNull { it.rides.isNotEmpty() }
             val plan = trip?.let { TransitPhases.build(it, destination = destination) }
             if (trip == null || plan == null) {
-                transitStartError = "No replacement connection found right now. Your current trip is unchanged."
+                transitStartError = NavText.replacementNotFound
                 mapTick++
                 return@launch
             }
@@ -2830,6 +2910,7 @@ class AppModel {
             return
         }
         if (transitJourney != null) endTransitJourney()
+        clearSelectedVehicle()
         closeTransitLine()
         cancelPendingRecenter()
         navPlace = null

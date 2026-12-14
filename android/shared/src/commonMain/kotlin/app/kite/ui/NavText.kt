@@ -417,6 +417,11 @@ object NavText {
     val findingReplacement: String get() = pick("Hledám náhradní spoj…", "Finding a replacement…")
     val favoriteStops: String get() = pick("Oblíbené zastávky", "Favorite stops")
     val favoriteStopsEmpty: String get() = pick("Žádné oblíbené zastávky.", "No favorite stops yet.")
+    val noUpcomingDepartures: String get() = pick("Žádné blízké odjezdy", "No upcoming departures")
+    val replacementNotFound: String get() = pick(
+        "Teď jsem nenašel náhradní spoj. Současná cesta zůstává beze změny.",
+        "No replacement connection found right now. Your current trip is unchanged.",
+    )
 
     // D12 walking cues + compass confidence.
     val compassWeak: String get() = pick("Slabý kompas — směr podle trasy", "Weak compass — using route heading")

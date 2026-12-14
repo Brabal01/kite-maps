@@ -13,6 +13,9 @@ data class DepartureAssessment(
     val delayMinutes: Int?,
     val realtime: Boolean,
     val agencyTime: String? = null,
+    /** Split agency clock (`HH:mm`) for the large time; the offset badge renders separately. */
+    val agencyClock: String? = null,
+    val agencyOffsetText: String? = null,
 ) {
     /** True only for a provider realtime row that is neither cancelled nor stale. */
     val isLive: Boolean get() = realtime && status != DepartureStatus.CANCELLED && status != DepartureStatus.STALE
@@ -109,6 +112,8 @@ object DepartureClassifier {
                 derivedDelay,
                 realtime = false,
                 agencyTime = timeMillis?.let { TransitClock.agencyTime(it, agencyOffsetMinutes) },
+                agencyClock = timeMillis?.let { t -> agencyOffsetMinutes?.let { o -> TransitClock.formatTime(t, o) } },
+                agencyOffsetText = agencyOffsetMinutes?.let { TransitClock.formatOffset(it) },
             )
         }
         if (timeMillis == null || timeMillis <= 0L) {
@@ -134,6 +139,8 @@ object DepartureClassifier {
             delayMinutes = derivedDelay,
             realtime = realtime && !stale,
             agencyTime = TransitClock.agencyTime(timeMillis, agencyOffsetMinutes),
+            agencyClock = agencyOffsetMinutes?.let { TransitClock.formatTime(timeMillis, it) },
+            agencyOffsetText = agencyOffsetMinutes?.let { TransitClock.formatOffset(it) },
         )
     }
 }

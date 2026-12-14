@@ -222,6 +222,8 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             override fun onGestureStarted() {
                 if (model.nav?.following == true) model.nav?.following = false
                 if (model.nav == null && model.browseFollowing) model.browseFollowing = false
+                // F3: manual pan/pinch on Apple Maps exits vehicle-follow immediately too.
+                if (model.nav == null) model.noteBrowsePan()
                 model.onPreviewGesture()
                 model.onPlanningGesture()
             }
@@ -288,7 +290,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                     }
                     pinId.startsWith("transit-vehicle:") -> {
                         model.kiteMap?.transitVehicleByPin(pinId)?.let { vehicle ->
-                            haptic(); model.notice = model.kiteMap?.transitVehicleNotice(vehicle)
+                            haptic(); model.selectVehicle(vehicle); model.notice = model.kiteMap?.transitVehicleNotice(vehicle)
                         }
                     }
                 }

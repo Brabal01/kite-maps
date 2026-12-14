@@ -83,6 +83,8 @@ fun BrowseOverlay(model: AppModel) {
         if (transitFilterShouldOpen(filterWasLines, filterWasVehicles, s.transitLines, s.transitVehicles)) {
             model.transitFilterOpen = true
         }
+        // F3: turning the Vehicles layer off clears the inspected/followed vehicle.
+        if (!s.transitVehicles) model.clearSelectedVehicle()
         filterWasLines = s.transitLines
         filterWasVehicles = s.transitVehicles
     }
@@ -387,7 +389,7 @@ private fun FavoriteStopsHomeCard(model: AppModel, homeVisible: Boolean) {
         FavoriteDepartureBoardPolicy.cappedStops(s.saved.filter { it.isTransitStopSheet })
     }
     if (stops.isEmpty()) return
-    var expanded by remember { mutableStateOf(true) }
+    var expanded by remember { mutableStateOf(false) }
     var boards by remember(stops.map { it.id }) { mutableStateOf<Map<String, List<Transitous.Departure>>>(emptyMap()) }
     var lastFetchAt by remember(stops.map { it.id }) { mutableStateOf<Long?>(null) }
     LaunchedEffect(stops.map { it.id }, homeVisible, model.appVisible) {
@@ -439,7 +441,7 @@ private fun FavoriteStopsHomeCard(model: AppModel, homeVisible: Boolean) {
                     Text(place.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (rows.isEmpty()) {
-                        Text(NavText.favoriteStopsEmpty, fontSize = 12.sp, color = secondaryText)
+                        Text(NavText.noUpcomingDepartures, fontSize = 12.sp, color = secondaryText)
                     } else {
                         rows.forEach { d ->
                             val assessment = DepartureClassifier.classify(d, nowMillis())

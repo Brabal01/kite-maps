@@ -141,6 +141,8 @@ class AuroraStageF1TransitCoreTests {
             departure(time = 0L + 3_600_000L, agencyOffsetMinutes = 60), 0L,
         )
         assertEquals("02:00 UTC+01:00", withAgency.agencyTime)
+        assertEquals("02:00", withAgency.agencyClock, "large clock stays separate from the offset badge")
+        assertEquals("UTC+01:00", withAgency.agencyOffsetText)
     }
 
     // ---- F3 bounded interpolation + follow/manual-exit ----
@@ -322,6 +324,55 @@ class AuroraStageF1TransitCoreTests {
         assertEquals(TransferMargin.UNKNOWN, unknown.margin)
         assertFalse(unknown.needsReplacement)
         assertEquals(TransferMargin.UNKNOWN, TransferMarginPolicy.evaluate(arrival, null).margin)
+    }
+
+    @Test
+    fun liveVehicleDelayShiftsTransferFromComfortableToMissed() {
+        val plannedArrive = 2_000_000L
+        val departure = plannedArrive + 400_000L
+        // On the planned delay the transfer is comfortable…
+        val planned = TransferMarginPolicy.effectiveArrival(plannedArrive, plannedDelayMin = 0, liveDelayMin = null)
+        assertEquals(plannedArrive, planned)
+        assertEquals(TransferMargin.COMFORTABLE, TransferMarginPolicy.evaluate(planned, departure).margin)
+        // …the same train slipping +8 min live mid-ride shifts arrival past the departure.
+        val slipped = TransferMarginPolicy.effectiveArrival(plannedArrive, plannedDelayMin = 0, liveDelayMin = 8)
+        assertEquals(plannedArrive + 480_000L, slipped)
+        val missed = TransferMarginPolicy.evaluate(slipped, departure)
+        assertEquals(TransferMargin.MISSED, missed.margin)
+        assertTrue(missed.needsReplacement)
+        // Only the delay beyond what was already planned shifts the arrival.
+        assertEquals(
+            plannedArrive + 180_000L,
+            TransferMarginPolicy.effectiveArrival(plannedArrive, plannedDelayMin = 2, liveDelayMin = 5),
+        )
+        assertEquals(
+            TransferMargin.AT_RISK,
+            TransferMarginPolicy.evaluate(
+                TransferMarginPolicy.effectiveArrival(plannedArrive, 0, 5),
+                plannedArrive + 400_000L,
+            ).margin,
+        )
+        assertNull(TransferMarginPolicy.effectiveArrival(null, 0, 8))
+    }
+
+    @Test
+    fun easeSteppingStaysBetweenSamplesAndEndsAtNewest() {
+        val older = VehicleSample(LatLng(49.59, 17.25), 10_000L)
+        val newer = VehicleSample(LatLng(49.60, 17.26), 20_000L)
+        val span = newer.atMillis - older.atMillis
+        var lastLat = older.location.lat
+        for (step in 1..14) {
+            val t = step / 14.0
+            val at = older.atMillis + (span * t).toLong()
+            val shown = VehicleInterpolator.interpolate(older, newer, at)!!
+            assertTrue(shown.location.lat in older.location.lat..newer.location.lat, "step $step within older..newer")
+            assertTrue(shown.location.lng in older.location.lng..newer.location.lng, "step $step within older..newer")
+            assertTrue(shown.location.lat >= lastLat, "ease never jumps backwards")
+            lastLat = shown.location.lat
+        }
+        assertEquals(newer.location.lat, lastLat, 1e-9)
+        // And past the newest observation the ease target stays frozen there.
+        assertEquals(newer.location, VehicleInterpolator.interpolate(older, newer, newer.atMillis + 600_000L)?.location)
     }
 
     // ---- F6 favourite board caps + offscreen pause ----
