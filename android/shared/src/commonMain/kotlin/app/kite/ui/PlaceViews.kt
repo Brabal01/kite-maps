@@ -290,7 +290,9 @@ private fun isStop(p: Place): Boolean {
 private fun ParkingControls(model: AppModel) {
     val dark = LocalDark.current
     val timer = AppSettings.parkingTimer
-    var note by remember { mutableStateOf(AppSettings.parkingNote) }
+    var note by remember(AppSettings.parking?.id, AppSettings.parkingNote) {
+        mutableStateOf(AppSettings.parkingNote)
+    }
     var customMinutes by remember { mutableStateOf("") }
     var nowMs by remember { mutableLongStateOf(nowMillis()) }
     LaunchedEffect(timer?.expiresAtMillis) {
@@ -325,18 +327,28 @@ private fun ParkingControls(model: AppModel) {
             )
             PillButton(NavText.pick("Uložit", "Save"), Icons.Filled.Check) { model.updateParkingNote(note) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Row 1: presets (scrollable, only the matching duration reads as selected).
+        val selectedMinutes = timer?.let { ((it.expiresAtMillis - it.createdAtMillis) / 60_000L).toInt() }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             listOf(NavText.pick("30 min", "30m") to 30, NavText.pick("1 hod", "1h") to 60, NavText.pick("2 hod", "2h") to 120)
                 .forEach { (label, minutes) ->
+                    val active = selectedMinutes == minutes
                     Text(
                         label, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                        color = if (timer != null) Color.White else primaryText,
+                        color = if (active) Color.White else primaryText,
                         modifier = Modifier.heightIn(min = 44.dp).clip(CircleShape)
-                            .background(if (timer != null) Aurora.accent(dark) else Vela.chip(dark))
+                            .background(if (active) Aurora.accent(dark) else Vela.chip(dark))
                             .tap { model.setParkingTimer(minutes) }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                     )
                 }
+        }
+        // Row 2: custom minutes + Set, full width on compact phones.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = customMinutes,
                 onValueChange = { customMinutes = it.filter { ch -> ch.isDigit() }.take(4) },

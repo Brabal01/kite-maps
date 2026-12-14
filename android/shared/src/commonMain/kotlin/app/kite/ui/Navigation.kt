@@ -889,7 +889,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         label = { Text(NavText.pick("Příjemce", "Recipient")) },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(15, 30, 60).forEach { minutes ->
                             val active = !liveUntilArrival && liveMinutes == minutes
                             Text(
@@ -932,8 +932,8 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 // The things that used to be buttons on the map, out of the way until wanted.
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TripAction(Icons.Filled.Search, "Find on route") { showSteps = false; showAlong = true }
-                    TripAction(Icons.Filled.Share, "Share ETA") { ctx.share(etaText()) }
-                    TripAction(Icons.Filled.ZoomOutMap, "Overview") { showSteps = false; model.overviewNav() }
+                    TripAction(Icons.Filled.Share, NavText.shareEta) { ctx.share(etaText()) }
+                    TripAction(Icons.Filled.ZoomOutMap, NavText.routeOverviewAction) { showSteps = false; model.overviewNav() }
                 }
                 // G7: live trip sharing is opt-in and local-only in this build — the one-time
                 // ETA snapshot above works immediately; continuous tracking needs a relay.
@@ -948,7 +948,11 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         LiveTripShareCoordinator.backendExplanation(AppSettings.appLanguage == AppLanguage.CS),
                         fontSize = 13.sp, color = secondaryText,
                     )
-                    if (liveSession != null && liveSession.active) {
+                    if (liveSession != null &&
+                        LiveTripShareCoordinator.isEffectivelyActive(
+                            liveSession, nowMillis(), AppSettings.privateMode,
+                        )
+                    ) {
                         Text(
                             "${NavText.pick("Sdíleno s", "Sharing with")} ${liveSession.recipient} · " +
                                 if (liveSession.untilArrival) NavText.pick("do příjezdu", "until arrival")

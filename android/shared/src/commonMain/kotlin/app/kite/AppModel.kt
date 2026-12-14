@@ -1202,8 +1202,11 @@ class AppModel {
             val updated = timer.copy(note = note)
             settings.parkingTimer = updated
             ParkingReminder.schedule(updated) { status ->
-                settings.parkingTimer = settings.parkingTimer?.copy(notificationStatus = status)
-                mapTick++
+                // A late callback from a cancelled/replaced timer must never mutate the newer one.
+                if (settings.parkingTimer?.createdAtMillis == updated.createdAtMillis) {
+                    settings.parkingTimer = settings.parkingTimer?.copy(notificationStatus = status)
+                    mapTick++
+                }
             }
         }
         mapTick++
@@ -1221,8 +1224,10 @@ class AppModel {
         )
         settings.parkingTimer = state
         ParkingReminder.schedule(state) { status ->
-            settings.parkingTimer = settings.parkingTimer?.copy(notificationStatus = status)
-            mapTick++
+            if (settings.parkingTimer?.createdAtMillis == state.createdAtMillis) {
+                settings.parkingTimer = settings.parkingTimer?.copy(notificationStatus = status)
+                mapTick++
+            }
         }
         mapTick++
     }
@@ -3769,6 +3774,7 @@ class AppModel {
         location.setNavigating(false)
         DriveSession.stop()
         companionEnd()
+        navigationStartedAtMs = 0L
         directions = null
         showSteps = false
         browseLook = MapLook.NORTH

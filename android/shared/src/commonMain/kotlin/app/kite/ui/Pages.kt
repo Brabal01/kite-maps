@@ -1059,6 +1059,14 @@ private fun PrivacySettings(model: AppModel) {
     }
 }
 
+private fun tripModeLabel(mode: String, lang: AppLanguage): String = when (mode) {
+    "DRIVE" -> SettingsText.pick("Jízda", "Driving", lang)
+    "WALK" -> SettingsText.pick("Pěšky", "Walking", lang)
+    "BIKE" -> SettingsText.pick("Kolo", "Cycling", lang)
+    "TRANSIT" -> SettingsText.pick("MHD", "Public transport", lang)
+    else -> mode
+}
+
 /** G8/G9 local trip history + reconciled statistics (never recorded in private mode). */
 @Composable
 private fun TripHistorySettings(model: AppModel) {
@@ -1120,7 +1128,7 @@ private fun TripHistorySettings(model: AppModel) {
         stats.perMode.entries.sortedBy { it.key }.forEach { (mode, modeStats) ->
             RowDivider()
             SettingsValueRow(
-                mode,
+                tripModeLabel(mode, lang),
                 FeatureRole.NAVIGATION,
                 "${TripStatisticsCalculator.formatDistance(modeStats.distanceMeters, Fmt.metric)} · ${modeStats.tripCount}",
             )
@@ -1133,10 +1141,17 @@ private fun TripHistorySettings(model: AppModel) {
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             )
         }
+        var expandedTripId by remember { mutableStateOf<String?>(null) }
         s.tripHistory.forEach { entry ->
             HorizontalDivider()
+            Column(
+                Modifier.fillMaxWidth()
+                    .tap { expandedTripId = if (expandedTripId == entry.id) null else entry.id }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1152,7 +1167,7 @@ private fun TripHistorySettings(model: AppModel) {
                         listOfNotNull(
                             entry.destinationName.takeIf { it.isNotBlank() },
                             entry.routeSummary.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ").ifBlank { entry.mode },
+                        ).joinToString(" · ").ifBlank { tripModeLabel(entry.mode, lang) },
                         fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -1177,6 +1192,32 @@ private fun TripHistorySettings(model: AppModel) {
                     Icon(Icons.Filled.Delete, SettingsText.pick("Smazat cestu", "Delete trip", lang),
                         tint = secondaryText, modifier = Modifier.size(18.dp))
                 }
+            }
+            if (expandedTripId == entry.id) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        "${tripModeLabel(entry.mode, lang)} · ${entry.originName} → ${entry.destinationName}",
+                        fontSize = KType.caption, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${Fmt.time(entry.startedAtMillis)} → ${Fmt.time(entry.endedAtMillis)} · " +
+                            "${TripStatisticsCalculator.formatDistance(entry.distanceMeters, Fmt.metric)} · " +
+                            Fmt.duration(entry.durationSeconds),
+                        fontSize = KType.caption2, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (entry.routeSummary.isNotBlank()) {
+                        Text(entry.routeSummary, fontSize = KType.caption2, color = secondaryText, maxLines = 2)
+                    }
+                    Text(
+                        if (entry.excludedFromStats) {
+                            SettingsText.pick("Vyloučeno ze statistik", "Excluded from statistics", lang)
+                        } else {
+                            SettingsText.pick("Počítáno do statistik", "Counted in statistics", lang)
+                        },
+                        fontSize = KType.caption2, color = secondaryText,
+                    )
+                }
+            }
             }
         }
         if (s.tripHistory.isNotEmpty()) {

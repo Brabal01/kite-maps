@@ -9,7 +9,14 @@ import app.kite.core.ParkingTimerState
  * so no enum interop is needed; callbacks arrive on the main queue from Swift.
  */
 interface ParkingReminderBridge {
-    fun schedule(state: ParkingTimerState, onStatus: (String) -> Unit)
+    fun schedule(
+        state: ParkingTimerState,
+        title: String,
+        leadBody: String,
+        expiryBody: String,
+        onStatus: (String) -> Unit,
+    )
+
     fun cancel()
 }
 
@@ -25,7 +32,10 @@ actual object ParkingReminder {
             onStatus(ParkingNotificationStatus.UNKNOWN)
             return
         }
-        bridge.schedule(state) { key ->
+        val (title, leadBody, expiryBody) = app.kite.core.ParkingTimerPolicy.notificationCopy(
+            state.note, AppSettings.appLanguage == app.kite.core.AppLanguage.CS,
+        )
+        bridge.schedule(state, title, leadBody, expiryBody) { key ->
             onStatus(
                 when (key) {
                     "authorized" -> ParkingNotificationStatus.AUTHORIZED

@@ -8,12 +8,16 @@ import UserNotifications
  * ONLY when the user explicitly sets a timer; every completion callback is dispatched
  * onto the main queue before crossing back into Kotlin. DENIED is reported honestly
  * ("denied") so the UI shows its in-app countdown fallback.
+ *
+ * All trigger arithmetic uses the non-nullable `reminderTriggerSecondsOrZero`
+ * (Swift `Int64`): `Long?` would export as `KotlinLong?` (NSNumber) and cannot
+ * convert to `Double`. Notification copy arrives localized from Kotlin core.
  */
 final class LocalReminder: NSObject, ParkingReminderBridge {
     private let reminderId = "kite.parking.timer"
     private let expiryId = "kite.parking.expiry"
 
-    func schedule(state: ParkingTimerState, onStatus: @escaping (String) -> Void) {
+    func schedule(state: ParkingTimerState, title: String, leadBody: String, expiryBody: String, onStatus: @escaping (String) -> Void) {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             DispatchQueue.main.async {
@@ -23,13 +27,13 @@ final class LocalReminder: NSObject, ParkingReminderBridge {
                 }
                 center.removePendingNotificationRequests(withIdentifiers: [self.reminderId, self.expiryId])
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                let note = state.note.isEmpty ? nil : state.note
-                if let leadSeconds = state.reminderTriggerSeconds(nowMillis: nowMs) {
+                let leadSeconds = state.reminderTriggerSecondsOrZero(nowMillis: nowMs)
+                if leadSeconds > 0 {
                     self.scheduleNotification(
                         identifier: self.reminderId,
                         seconds: Double(leadSeconds),
-                        title: note ?? "Kite parking timer",
-                        body: "Your parking time is nearly up.",
+                        title: title,
+                        body: leadBody,
                     )
                 }
                 let expirySeconds = Double(state.expiresAtMillis - nowMs) / 1000.0
@@ -37,8 +41,8 @@ final class LocalReminder: NSObject, ParkingReminderBridge {
                     self.scheduleNotification(
                         identifier: self.expiryId,
                         seconds: expirySeconds,
-                        title: note ?? "Kite parking timer",
-                        body: "Parking time has expired — head back to your car.",
+                        title: title,
+                        body: expiryBody,
                     )
                 }
                 onStatus("authorized")

@@ -27,6 +27,13 @@ data class ParkingTimerState(
         return if (seconds > 0L) seconds else null
     }
 
+    /**
+     * Non-nullable sentinel form for the Swift bridge: Kotlin `Long?` exports as
+     * `KotlinLong?` (NSNumber) in Swift, which cannot convert to `Double`; a plain
+     * `Long` exports as `Int64`, so `> 0` is the only check Swift needs.
+     */
+    fun reminderTriggerSecondsOrZero(nowMillis: Long): Long = reminderTriggerSeconds(nowMillis) ?: 0L
+
     /** Denied notifications → the in-app countdown badge is the fallback surface. */
     fun inAppFallbackActive(nowMillis: Long): Boolean =
         notificationStatus == ParkingNotificationStatus.DENIED && !isExpired(nowMillis)
@@ -71,6 +78,25 @@ object ParkingTimerPolicy {
         notificationStatus = notificationStatus,
         createdAtMillis = nowMillis,
     )
+
+    /**
+     * Localized notification copy built in core so Swift never hardcodes English:
+     * (title, lead body, expiry body). The note becomes the title when present.
+     */
+    fun notificationCopy(note: String, czech: Boolean): Triple<String, String, String> {
+        val title = note.trim().ifBlank { if (czech) "Časovač parkování Kite" else "Kite parking timer" }
+        val leadBody = if (czech) {
+            "Vaše parkovací doba brzy skončí."
+        } else {
+            "Your parking time is nearly up."
+        }
+        val expiryBody = if (czech) {
+            "Parkovací čas vypršel — vraťte se k autu."
+        } else {
+            "Parking time has expired — head back to your car."
+        }
+        return Triple(title, leadBody, expiryBody)
+    }
 
     fun edited(
         state: ParkingTimerState,

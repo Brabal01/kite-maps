@@ -206,6 +206,30 @@ class AuroraStageG4TripsParkingTests {
     }
 
     @Test
+    fun reminderTriggerSecondsOrZeroAndNotificationCopy() {
+        val now = 1_800_000_000_000L
+        val timer = ParkingTimerPolicy.create(now, durationMinutes = 60)
+        // Positive sentinel is the real lead trigger; past the lead point it is exactly 0
+        // (the non-nullable form Swift can convert to Double — Long? would not compile).
+        assertEquals(3000L, timer.reminderTriggerSecondsOrZero(now))
+        assertEquals(0L, timer.reminderTriggerSecondsOrZero(now + 55 * 60_000L))
+        assertEquals(timer.reminderTriggerSeconds(now), timer.reminderTriggerSecondsOrZero(now).let { if (it > 0L) it else null })
+
+        val (enTitle, enLead, enExpiry) = ParkingTimerPolicy.notificationCopy("", czech = false)
+        assertEquals("Kite parking timer", enTitle)
+        assertTrue(enLead.contains("nearly up"), enLead)
+        assertTrue(enExpiry.contains("head back to your car"), enExpiry)
+        val (czTitle, czLead, czExpiry) = ParkingTimerPolicy.notificationCopy("", czech = true)
+        assertEquals("Časovač parkování Kite", czTitle)
+        assertTrue(czLead.contains("brzy skončí"), czLead)
+        assertTrue(czExpiry.contains("vraťte se k autu"), czExpiry)
+        // A user note becomes the title in both languages; bodies stay localized.
+        val noted = ParkingTimerPolicy.notificationCopy("L2 bay 4", czech = true)
+        assertEquals("L2 bay 4", noted.first)
+        assertTrue(noted.second.contains("brzy skončí"), noted.second)
+    }
+
+    @Test
     fun parkingTimerJsonRoundTrip() {
         val timer = ParkingTimerPolicy.create(
             nowMillis = 42L, durationMinutes = 120, note = "Zone B",
