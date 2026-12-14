@@ -121,10 +121,15 @@ object ValhallaHeight {
         return (0..maxPoints).map { Geo.point(line, total * it / maxPoints, cum) }
     }
 
-    internal fun requestBody(line: List<LatLng>, costing: String): Map<String, Any?> = mapOf(
+    /**
+     * `/height` takes only `shape` + `range` here: `costing` is not a height parameter, and
+     * a fixed `resample_distance` would explode a long route into thousands of points
+     * (40 km at 25 m = 1,600+). [sampleShape] already bounds the shape to ~100 evenly
+     * spaced points; `range=true` is what makes the answer carry `range_height`.
+     */
+    internal fun requestBody(line: List<LatLng>): Map<String, Any?> = mapOf(
         "shape" to sampleShape(line).map { mapOf("lat" to it.lat, "lon" to it.lng) },
-        "costing" to costing,
-        "resample_distance" to 25.0,
+        "range" to true,
     )
 
     /**
@@ -132,12 +137,12 @@ object ValhallaHeight {
      * timeout); every other failure — offline, bad answer, no heights — is null so the UI
      * can say "unavailable" instead of inventing a profile.
      */
-    suspend fun fetch(line: List<LatLng>, costing: String = "auto"): ElevationSummary? {
+    suspend fun fetch(line: List<LatLng>): ElevationSummary? {
         if (line.size < 2) return null
         val response = try {
             Http.post(
                 endpoint(),
-                Json.write(requestBody(line, costing)).encodeToByteArray(),
+                Json.write(requestBody(line)).encodeToByteArray(),
                 "application/json",
                 headers = mapOf("User-Agent" to "KiteMaps/0.8.2"),
                 client = client,

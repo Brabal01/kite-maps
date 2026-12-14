@@ -243,6 +243,8 @@ object NavText {
     val previousStep: String get() = pick("Předchozí krok", "Previous step")
     val nextStep: String get() = pick("Další krok", "Next step")
     fun tollsOnRoute(names: String): String = pick("Mýtné: $names", "Tolls: $names")
+    fun cleanAirZoneOnRoute(name: String): String = pick("Čistá zóna: $name", "Clean air zone: $name")
+    fun chargeOnRoute(name: String): String = pick("Poplatek: $name", "Charge: $name")
     val tollsConfirmedNone: String get() = pick("Bez mýtného (potvrzeno)", "No tolls (confirmed)")
     fun avoidedRoads(names: String): String = pick("Vyhýbáním se: $names", "Avoiding: $names")
     fun requestedAvoidances(names: String): String = pick("Vyhnout se: $names", "Avoid: $names")

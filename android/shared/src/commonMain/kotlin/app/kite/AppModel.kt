@@ -207,6 +207,18 @@ class AppModel {
      */
     private val plannerPreviewSession = PlannerPreviewSession()
     var plannerPreviewIndex by mutableStateOf<Int?>(null); private set
+    /**
+     * Measured height (dp, capped at [PLANNER_PREVIEW_CARD_MAX_DP]) of the floating junction
+     * preview card. Framing reserves sheet + this height + gap so the framed junction sits
+     * in genuinely unobscured map space. Reset to the cap on every preview open/step: the
+     * next card (e.g. gaining a lane strip) may be taller than the last measured one.
+     */
+    var plannerPreviewCardHeightDp by mutableStateOf(PLANNER_PREVIEW_CARD_MAX_DP); private set
+
+    fun measurePlannerPreviewCard(heightDp: Float) {
+        val clean = heightDp.coerceIn(0f, PLANNER_PREVIEW_CARD_MAX_DP)
+        if (abs(clean - plannerPreviewCardHeightDp) > 1f) plannerPreviewCardHeightDp = clean
+    }
     /** C8 walking/cycling elevation for the planner route; null = not fetched / unavailable. */
     var routeElevation by mutableStateOf<ElevationSummary?>(null); private set
     var routeElevationLoading by mutableStateOf(false); private set
@@ -1000,6 +1012,8 @@ class AppModel {
     }
 
     fun setMode(m: TravelMode) {
+        // C8: a junction preview belongs to the old mode's route — never float it over the new one.
+        discardPlannerJunctionPreview()
         // For this trip only: the default stays as set in Settings (Matteo, 2026-11-22).
         val enteringDrive = m == TravelMode.DRIVE && (directions?.mode != m || directions?.transit == true)
         if (directions?.transit == true) detent = SheetDetent.PEEK
@@ -1144,6 +1158,8 @@ class AppModel {
     }
 
     fun showTransit() {
+        // C8: transit has no road-junction preview — clear any planner preview first.
+        discardPlannerJunctionPreview()
         flowUpdate?.cancel()
         if (nav == null) RouteSignalPrefetch.invalidate()
         cancelRouteFrameIntent()
@@ -1916,6 +1932,8 @@ class AppModel {
         }
         plannerPreviewIndex = maneuverIndex
         plannerFitAllowed = false
+        // Reserve the full card cap for this frame (see plannerPreviewCardHeightDp).
+        plannerPreviewCardHeightDp = PLANNER_PREVIEW_CARD_MAX_DP
         framePlannerJunctionPreview(r, maneuverIndex)
         mapTick++
     }
@@ -1986,13 +2004,22 @@ class AppModel {
         plannerPreviewIndex = null
     }
 
-    /** Same [PreviewCamera] framing as navigation preview, fitted to the planner insets. */
+    /**
+     * Same [PreviewCamera] framing as navigation preview, fitted to the planner insets.
+     * The bottom obstruction is sheet + preview card + 12dp gap, so the framed junction
+     * always lands in the unobscured strip between the endpoints card and the preview
+     * card — never underneath either on compact screens.
+     */
     private fun framePlannerJunctionPreview(route: Route, maneuverIndex: Int) {
         val m = map ?: return
         val top = directionsTopInsetDp.toInt()
             .coerceIn(96, (mapHeightDp * 0.45f).toInt().coerceAtLeast(96))
-        val bottom = (if (detent == SheetDetent.PEEK) directionsPeekInsetDp else directionsBottomInsetDp)
+        val sheetBottom = (if (detent == SheetDetent.PEEK) directionsPeekInsetDp else directionsBottomInsetDp)
             .toInt().coerceIn(150, (mapHeightDp * 0.62f).toInt().coerceAtLeast(150))
+        val cardReserve = plannerPreviewCardHeightDp.toInt()
+            .coerceIn(0, PLANNER_PREVIEW_CARD_MAX_DP.toInt())
+        val bottom = (sheetBottom + cardReserve + 12)
+            .coerceAtMost((mapHeightDp - top - 160f).toInt().coerceAtLeast(sheetBottom))
         val freeHeight = (mapHeightDp - top - bottom).coerceAtLeast(160f)
         val frame = RouteOverview.previewFrame(route, maneuverIndex, mapWidthDp, freeHeight) ?: return
         fitGeneration++
@@ -2029,19 +2056,17 @@ class AppModel {
         elevationRouteId = route.id
         routeElevation = null
         routeElevationLoading = true
-        val costing = when (route.mode) {
-            TravelMode.BIKE -> "bicycle"
-            TravelMode.WALK -> "pedestrian"
-            TravelMode.DRIVE -> "auto"
-        }
         elevationJob = scope.launch {
             val summary = try {
-                withTimeoutOrNull(8_000) { ValhallaHeight.fetch(route.polyline, costing) }
+                withTimeoutOrNull(8_000) { ValhallaHeight.fetch(route.polyline) }
             } catch (e: CancellationException) {
                 throw e
             }
+            // A superseded job for an older route must not touch the new route's loading
+            // state: guard BEFORE clearing it, or route B flashes "unavailable".
+            if (elevationRouteId != route.id) return@launch
             routeElevationLoading = false
-            if (summary != null && elevationRouteId == route.id) {
+            if (summary != null) {
                 elevationCache.put(key, summary)
                 routeElevation = summary
             }
@@ -3489,6 +3514,8 @@ class AppModel {
 
     companion object {
         const val LOCATION_OFF_TEXT = "Location is off for Kite. Turn it on in Settings to get directions from where you are."
+        /** C8 preview card max height; framing reserves this much (plus the sheet) below. */
+        const val PLANNER_PREVIEW_CARD_MAX_DP = 200f
     }
 }
 

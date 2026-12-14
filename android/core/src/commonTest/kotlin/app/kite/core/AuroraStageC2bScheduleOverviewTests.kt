@@ -454,10 +454,14 @@ class AuroraStageC2bScheduleOverviewTests {
     fun valhallaHeightRequestsAreBoundedAndShapedLikeTheEndpoint() {
         assertTrue(ValhallaHeight.endpoint().endsWith("/height"))
         val long = (0..500).map { LatLng(50.0 + it * 0.001, 14.0) }
-        val body = ValhallaHeight.requestBody(long, "bicycle")
+        val body = ValhallaHeight.requestBody(long)
         val shape = body["shape"] as List<*>
         assertTrue(shape.size <= 101, "shape must be sampled down, was ${shape.size}")
-        assertEquals("bicycle", body["costing"])
+        // `/height` contract: range=true yields range_height; costing is not a height
+        // parameter and a fixed resample would explode long routes past provider limits.
+        assertEquals(true, body["range"])
+        assertFalse(body.containsKey("costing"))
+        assertFalse(body.containsKey("resample_distance"))
         assertNull(ElevationSupport.parseHeightResponse(mapOf("range_height" to "nope")))
     }
 

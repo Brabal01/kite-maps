@@ -681,7 +681,7 @@ fun TripHeader(model: AppModel) {
         val saved = AppSettings.isSaved(d.destination)
         // C4: one comparison model for planning cards and live alternatives. Deltas are always
         // relative to the route picked now; toll evidence is copied, never inferred.
-        val comparisons = remember(d.current, d.selected, model.tollInfoById) {
+        val comparisons = remember(d.current, d.selected, model.tollInfoById, d.schedule, d.dwells) {
             RouteComparison.planningRows(
                 d.current, d.selected, nowMillis(), model.tollInfoById,
                 schedule = d.schedule, dwellSeconds = d.totalDwellSeconds,
@@ -1075,11 +1075,11 @@ fun TripBody(model: AppModel) {
         when {
             d.transit -> TransitBody(model, d)
             r != null -> {
-                val comparisons = remember(d.current, d.selected, model.tollInfoById) {
+                val comparisons = remember(d.current, d.selected, model.tollInfoById, d.schedule, d.dwells) {
                     RouteComparison.planningRows(
-                d.current, d.selected, nowMillis(), model.tollInfoById,
-                schedule = d.schedule, dwellSeconds = d.totalDwellSeconds,
-            ).associateBy { it.routeId }
+                        d.current, d.selected, nowMillis(), model.tollInfoById,
+                        schedule = d.schedule, dwellSeconds = d.totalDwellSeconds,
+                    ).associateBy { it.routeId }
                 }
                 // C7 lives in the scrollable body (like C6 stops), so the first-open peek —
                 // route cards + Start — keeps its checkpoint-1 bounds untouched.
@@ -1499,8 +1499,8 @@ private fun ScheduleNotice(model: AppModel, d: DirectionsState, route: Route) {
  * C8 scrollable maneuver overview with the evidenced restriction summary and honest
  * walking/cycling elevation. Every step row (44dp+) opens its junction preview on the
  * map; complex junctions are labelled from their own provider type/lanes only.
- * Clean-air/charge detail stays in [RouteCharges] above — this section summarises what
- * it found rather than repeating the same rows.
+ * Clean-air/charge names render as one line each here; [RouteCharges] above carries the
+ * longer notes/prices for the same zones.
  */
 @Composable
 private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) {
@@ -1520,7 +1520,13 @@ private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) 
     val steps = remember(r.id) { RouteOverview.steps(r) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(NavText.routeOverview, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText)
-        if (restrictions.hasAnyEvidence || restrictions.tollEvidence != TollEvidence.UNKNOWN) {
+        // The card exists only when at least one row below actually renders — toll evidence,
+        // clean-air/charge names, avoided/requested avoidances, or evidenced surface flags.
+        val showRestrictions = restrictions.tollEvidence != TollEvidence.UNKNOWN ||
+            restrictions.cleanAirZoneNames.isNotEmpty() || restrictions.chargeNames.isNotEmpty() ||
+            restrictions.avoidedRoadNames.isNotEmpty() || restrictions.requestedAvoidOptions.isNotEmpty() ||
+            restrictions.ferryEvidence || restrictions.stairsEvidence || restrictions.unpavedEvidence
+        if (showRestrictions) {
             Column(
                 Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp)).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1535,6 +1541,12 @@ private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) 
                         NavText.tollsConfirmedNone, fontSize = 13.sp, color = primaryText,
                     )
                     TollEvidence.UNKNOWN -> Unit
+                }
+                restrictions.cleanAirZoneNames.forEach { name ->
+                    Text(NavText.cleanAirZoneOnRoute(name), fontSize = 13.sp, color = primaryText)
+                }
+                restrictions.chargeNames.forEach { name ->
+                    Text(NavText.chargeOnRoute(name), fontSize = 13.sp, color = primaryText)
                 }
                 if (restrictions.avoidedRoadNames.isNotEmpty()) {
                     Text(NavText.avoidedRoads(restrictions.avoidedRoadNames.joinToString(", ")),
@@ -1630,13 +1642,19 @@ private fun RouteOverviewSection(model: AppModel, d: DirectionsState, r: Route) 
 @Composable
 private fun PlannerJunctionPreviewCard(model: AppModel, d: DirectionsState) {
     val dark = LocalDark.current
+    val density = LocalDensity.current
     val index = model.plannerPreviewIndex ?: return
     val r = d.route ?: return
     val maneuver = r.maneuvers.getOrNull(index) ?: return
     val position = model.plannerPreviewPosition(r)
     val lanes = LaneGuide.strip(maneuver)
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState())
+        // Compact cap (<=200dp, scrollable beyond): AppModel framing reserves sheet + this
+        // cap + gap, measured back via onSizeChanged, so the framed junction always sits
+        // in the unobscured strip above this card.
+        Modifier.fillMaxWidth().heightIn(max = 200.dp)
+            .onSizeChanged { model.measurePlannerPreviewCard(with(density) { it.height.toDp().value }) }
+            .verticalScroll(rememberScrollState())
             .glass(RoundedCornerShape(24.dp)).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
