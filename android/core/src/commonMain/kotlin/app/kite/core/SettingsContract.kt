@@ -391,6 +391,8 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("voiceVolume", "normal"),
         // Stage F-1 optional addition (default empty; historical keys/defaults unchanged).
         SettingsPreferenceSpec("favoriteTransitLines", "empty"),
+        // Stage F-3 optional addition (default by_mode; historical keys/defaults unchanged).
+        SettingsPreferenceSpec("transitLineColorMode", "by_mode"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

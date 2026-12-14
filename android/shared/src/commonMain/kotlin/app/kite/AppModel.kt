@@ -436,6 +436,68 @@ class AppModel {
     fun clearStopBoardState(placeId: String) {
         stopBoardStates.remove(placeId)
     }
+
+    /** F3: overview Lines palette. Local repaint only — no network reload is triggered. */
+    fun setTransitLineColorMode(mode: TransitLineColorMode) {
+        if (AppSettings.transitLineColorMode != mode) {
+            AppSettings.transitLineColorMode = mode
+            mapTick++
+        }
+    }
+
+    /** F3 quick isolation state (the exact pre-isolation mode set is kept for one-tap restore). */
+    var transitModesBeforeIsolation by mutableStateOf<Set<TransitFilterMode>?>(null); private set
+    var transitIsolatedMode by mutableStateOf<TransitFilterMode?>(null); private set
+
+    fun isolateTransitMode(mode: TransitFilterMode) {
+        val selection = TransitModeSelection(
+            AppSettings.transitFilterModes, transitModesBeforeIsolation, transitIsolatedMode,
+        ).isolating(mode)
+        transitModesBeforeIsolation = selection.beforeIsolation
+        transitIsolatedMode = selection.isolatedMode
+        AppSettings.transitFilterModes = selection.current
+        mapTick++
+    }
+
+    fun restoreTransitModes() {
+        val selection = TransitModeSelection(
+            AppSettings.transitFilterModes, transitModesBeforeIsolation, transitIsolatedMode,
+        ).restored()
+        transitModesBeforeIsolation = selection.beforeIsolation
+        transitIsolatedMode = selection.isolatedMode
+        AppSettings.transitFilterModes = selection.current
+        mapTick++
+    }
+
+    /** F3 line focus: the focused network line is emphasized, unrelated lines dimmed. */
+    var transitFocusedLineKey by mutableStateOf<String?>(null); private set
+    /** F3 corridor tap chooser candidates; empty = no chooser on screen. */
+    var transitCorridorChoices by mutableStateOf<List<Transitous.Line>>(emptyList()); private set
+
+    fun showCorridorChoices(lines: List<Transitous.Line>) {
+        transitCorridorChoices = lines
+        mapTick++
+    }
+
+    fun dismissCorridorChoices() {
+        if (transitCorridorChoices.isNotEmpty()) {
+            transitCorridorChoices = emptyList()
+            mapTick++
+        }
+    }
+
+    fun focusTransitLine(line: Transitous.Line) {
+        transitFocusedLineKey = TransitLayers.lineKey(line)
+        transitCorridorChoices = emptyList()
+        mapTick++
+    }
+
+    fun clearTransitLineFocus() {
+        if (transitFocusedLineKey != null) {
+            transitFocusedLineKey = null
+            mapTick++
+        }
+    }
     /** The active itinerary, kept across renderer switches and returning from the background. */
     var transitJourney by mutableStateOf<TransitJourneyState?>(null); private set
     /** Live/GPS/timetable position for the current ride phase; null outside a ride. */

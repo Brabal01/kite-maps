@@ -324,6 +324,22 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 }
                 if (model.nav != null || model.directions != null) return
                 if (model.completeMeasureWith(LatLng(lat, lng))) return
+                // F3: corridor tap chooser (Apple parity with MapLibre). One service focuses
+                // directly; several distinct services open the compact chooser.
+                if (model.settings.transitLines && model.transitLine == null &&
+                    model.selected == null && model.results.isEmpty()
+                ) {
+                    val zoom = model.map?.cameraPosition?.zoom ?: 14.0
+                    val services = TransitCorridorPlanner.servicesAt(
+                        LatLng(lat, lng), model.kiteMap?.transitLineItems().orEmpty(), zoom,
+                    )
+                    if (services.isNotEmpty()) {
+                        haptic()
+                        if (services.size == 1) model.focusTransitLine(services.single())
+                        else model.showCorridorChoices(services)
+                        return
+                    }
+                }
                 if (model.selected != null) model.closePlace()
                 else if (model.results.isNotEmpty()) model.detent = SheetDetent.PEEK
             }

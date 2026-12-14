@@ -314,6 +314,7 @@ fun BrowseOverlay(model: AppModel) {
                 if (model.notice == n && !n.startsWith("No internet")) model.notice = null
             }
             if (!focused) StatusCards(model, offlineShown = n != null && n.startsWith("No internet")) { model.centerOnUser() }
+            if (!focused) TransitCorridorChooser(model)
             val trip = model.resumeOffer
             if (idle && trip != null) ResumeCard(trip, onGo = { model.resumeTrip() }, onClose = { model.dismissResume() })
         }
@@ -530,6 +531,88 @@ private fun TransitFilterMode.localizedLabel() = SettingsText.pick(when (this) {
     TransitFilterMode.FERRY -> "Přívoz"
 }, label)
 
+/** F3 compact palette switch for the Lines overview (local repaint, no network reload). */
+@Composable
+fun TransitLineColorModeSwitch(model: AppModel?, modifier: Modifier = Modifier) {
+    val s = AppSettings
+    val dark = LocalDark.current
+    val lang = SettingsText.language
+    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TransitLineColorMode.entries.forEach { mode ->
+            val active = s.transitLineColorMode == mode
+            val label = when (mode) {
+                TransitLineColorMode.BY_TRANSPORT_TYPE -> SettingsText.pick("Podle typu dopravy", "By transport type", lang)
+                TransitLineColorMode.OPERATOR_COLORS -> SettingsText.pick("Barvy dopravce", "Operator colors", lang)
+            }
+            Row(
+                Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                    .background(if (active) Aurora.accent(dark) else Vela.chip(dark))
+                    .border(1.dp, if (active) Aurora.accent(dark) else Aurora.border(dark), CircleShape)
+                    .tap { if (model != null) model.setTransitLineColorMode(mode) else s.transitLineColorMode = mode }
+                    .semantics { this.selected = active }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (active) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Text(label, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = if (active) Color.White else primaryText, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** F3 compact corridor tap chooser: pick which distinct service on the stroke to focus. */
+@Composable
+private fun TransitCorridorChooser(model: AppModel) {
+    val choices = model.transitCorridorChoices
+    if (choices.isEmpty()) return
+    val dark = LocalDark.current
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .glass(RoundedCornerShape(16.dp)).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                SettingsText.pick("Vyberte linku", "Choose a line"),
+                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            IconButton(onClick = { model.dismissCorridorChoices() }, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.Filled.Close, SettingsText.pick("Zavřít", "Close"), tint = secondaryText)
+            }
+        }
+        choices.take(8).forEach { line ->
+            val mode = TransitCorridorPlanner.primaryMode(line)
+            val operatorColor = Color(0xFF000000L or TransitStyle.mapLineColor(line, dark))
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).tap { model.focusTransitLine(line) }
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.size(width = 14.dp, height = 6.dp).clip(RoundedCornerShape(3.dp)).background(operatorColor))
+                Icon(
+                    mode?.let { transitFilterIcon(it) } ?: Icons.Filled.DirectionsTransit,
+                    null, tint = secondaryText, modifier = Modifier.size(18.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        line.names.joinToString(" · ").ifBlank { TransitLayers.lineModesLabel(line) },
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        TransitLayers.lineModesLabel(line),
+                        fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
 /**
  * One chip row shared by Lines and Live vehicles. The two layers keep separate saved sets, so a
  * vehicle filter is usable with Lines off and clearing every vehicle chip really means none.
@@ -538,10 +621,22 @@ private fun TransitFilterMode.localizedLabel() = SettingsText.pick(when (this) {
 fun TransitModeChipRow(
     selected: Set<TransitFilterMode>,
     modifier: Modifier = Modifier,
+    onIsolate: ((TransitFilterMode) -> Unit)? = null,
+    isolatedMode: TransitFilterMode? = null,
+    onRestoreSelection: (() -> Unit)? = null,
     onChange: (Set<TransitFilterMode>) -> Unit,
 ) {
     val dark = LocalDark.current
     Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        if (isolatedMode != null && onRestoreSelection != null) {
+            Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Aurora.accent(dark))
+                .tap(onRestoreSelection)
+                .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Filled.Refresh, SettingsText.pick("Obnovit výběr", "Restore selection"), tint = Color.White, modifier = Modifier.size(18.dp))
+                Text(SettingsText.pick("Obnovit výběr", "Restore selection"), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        }
         val all = selected.size == TransitFilterMode.entries.size
         val bulkLabel = if (all) SettingsText.pick("Zrušit vše", "Clear all") else SettingsText.pick("Vše", "All")
         Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
@@ -561,25 +656,29 @@ fun TransitModeChipRow(
         TransitFilterMode.entries.forEach { mode ->
             val active = mode in selected
             val label = mode.localizedLabel()
-            val modeTint = when (mode) {
-                TransitFilterMode.TRAM -> Color(0xFFC2410C)
-                TransitFilterMode.BUS -> Color(0xFF1F6FEB)
-                TransitFilterMode.TROLLEYBUS -> Color(0xFF7C3AED)
-                TransitFilterMode.METRO -> Color(0xFF0F766E)
-                TransitFilterMode.TRAIN -> Color(0xFF475569)
-                TransitFilterMode.COACH -> Color(0xFF0369A1)
-                TransitFilterMode.FERRY -> Color(0xFF0369A1)
-            }
+            // F3 legend swatch: the exact overview palette colour for this mode/theme.
+            val modeTint = Color(0xFF000000L or TransitStyle.overviewPaletteColor(mode, dark))
+            val toggle: () -> Unit = { onChange(if (active) selected - mode else selected + mode) }
             Row(
                 Modifier.heightIn(min = 44.dp).clip(CircleShape)
                     .background(if (active) modeTint else Vela.chip(dark))
-                    .border(1.dp, if (active) modeTint else Aurora.border(dark), CircleShape)
-                    .tap { onChange(if (active) selected - mode else selected + mode) }
+                    .border(if (active) 2.dp else 1.dp, if (active) modeTint else Aurora.border(dark), CircleShape)
+                    .then(
+                        if (onIsolate != null) {
+                            Modifier.combinedClickable(onClick = toggle, onLongClick = { onIsolate(mode) })
+                        } else {
+                            Modifier.tap(toggle)
+                        },
+                    )
                     .semantics { this.selected = active }
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                Box(
+                    Modifier.width(14.dp).height(5.dp).clip(RoundedCornerShape(3.dp))
+                        .background(if (active) Color.White else modeTint),
+                )
                 Icon(transitFilterIcon(mode), null, tint = if (active) Color.White else secondaryText, modifier = Modifier.size(18.dp))
                 if (active) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
                 Text(label, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
@@ -712,8 +811,32 @@ private fun TransitModeFilterBar(model: AppModel) {
             Text(statusText, fontSize = KType.caption, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         key(target) {
-            TransitModeChipRow(selected) {
-                if (vehicles) s.transitVehicleModes = it else s.transitFilterModes = it
+            TransitModeChipRow(
+                selected,
+                onChange = {
+                    if (vehicles) s.transitVehicleModes = it else s.transitFilterModes = it
+                },
+                onIsolate = if (vehicles) null else { mode -> model.isolateTransitMode(mode) },
+                isolatedMode = if (vehicles) null else model.transitIsolatedMode,
+                onRestoreSelection = if (vehicles) null else ({ model.restoreTransitModes() }),
+            )
+            if (!vehicles) {
+                TransitLineColorModeSwitch(model)
+                if (model.transitFocusedLineKey != null) {
+                    Row(
+                        Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
+                            .tap { model.clearTransitLineFocus() }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Filled.Clear, null, tint = secondaryText, modifier = Modifier.size(16.dp))
+                        Text(
+                            SettingsText.pick("Zrušit zaměření linky", "Clear line focus"),
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = primaryText, maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -722,10 +845,10 @@ private fun TransitModeFilterBar(model: AppModel) {
 internal fun transitFilterIcon(mode: TransitFilterMode): ImageVector = when (mode) {
     TransitFilterMode.TRAM -> Icons.Filled.Tram
     TransitFilterMode.BUS -> Icons.Filled.DirectionsBus
-    TransitFilterMode.TROLLEYBUS -> Icons.Filled.DirectionsBus
+    TransitFilterMode.TROLLEYBUS -> Icons.Filled.Bolt
     TransitFilterMode.METRO -> Icons.Filled.Subway
     TransitFilterMode.TRAIN -> Icons.Filled.Train
-    TransitFilterMode.COACH -> Icons.Filled.DirectionsBus
+    TransitFilterMode.COACH -> Icons.Filled.Luggage
     TransitFilterMode.FERRY -> Icons.Filled.DirectionsBoat
 }
 

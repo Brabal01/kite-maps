@@ -5,39 +5,84 @@ import androidx.compose.ui.Modifier
 import app.kite.core.*
 import app.kite.map.LatLngBounds
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 /** Built once per settled transit view; pans/GPS ticks/Layers reuse the exact same list. */
 private var transitOverlayCacheKey = ""
 private var transitOverlayCache: List<MapPolylineItem> = emptyList()
 
+/** F3: shift a part by a screen-space band offset, converted to metres at this zoom. */
+private fun corridorOffsetPart(part: List<LatLng>, offsetPt: Double, zoom: Double): List<LatLng> {
+    if (offsetPt == 0.0 || part.size < 2) return part
+    val latRad = part.first().lat * kotlin.math.PI / 180.0
+    val meters = offsetPt * (156543.03392 * cos(latRad) / 2.0.pow(zoom))
+    if (!meters.isFinite() || meters == 0.0) return part
+    val cosLat = cos(latRad).coerceAtLeast(0.2)
+    return part.mapIndexed { index, point ->
+        val prev = part[maxOf(0, index - 1)]
+        val next = part[minOf(part.lastIndex, index + 1)]
+        val dx = (next.lng - prev.lng) * 111320.0 * cosLat
+        val dy = (next.lat - prev.lat) * 110540.0
+        val len = hypot(dx, dy)
+        if (len < 1e-9) {
+            point
+        } else {
+            val nx = -dy / len
+            val ny = dx / len
+            LatLng(
+                point.lat + (ny * meters) / 110540.0,
+                point.lng + (nx * meters) / (111320.0 * cosLat),
+            )
+        }
+    }
+}
+
 private fun transitNetworkPolylines(
     lines: List<Transitous.Line>,
     dark: Boolean,
     cacheKey: String,
+    colorMode: TransitLineColorMode,
+    satellite: Boolean,
+    zoom: Double,
+    focusedLineKey: String?,
 ): List<MapPolylineItem> {
     if (cacheKey == transitOverlayCacheKey) return transitOverlayCache
     val out = ArrayList<MapPolylineItem>()
-    for (line in lines) {
+    val offsets = TransitCorridorPlanner.bandOffsets(lines, zoom)
+    // F3: deterministic mode draw order (metro first … ferry last) so a later mode's
+    // casing never hides an earlier mode's core on a shared corridor.
+    for (line in TransitCorridorPlanner.drawOrder(lines)) {
+        val style = TransitStyle.overviewLineStyle(line, colorMode, dark, satellite)
+        val key = TransitLayers.lineKey(line)
+        val focused = focusedLineKey != null && key == focusedLineKey
+        val alpha = when {
+            focusedLineKey == null -> style.alpha
+            focused -> 1.0
+            else -> 0.22
+        }
+        val width = if (focused) style.width * 1.4 else style.width
+        val offset = offsets[key] ?: 0.0
         for ((partIndex, part) in TransitLayers.parts(line).withIndex()) {
             out += MapPolylineItem(
                 id = TransitLayers.partKey(line, partIndex, part),
-                coords = part,
-                // One policy for both engines: per-mode reference width (the native host scales
-                // it by the shared RouteLineScale on zoom, so no overlay is rebuilt to zoom) and
-                // the legibility-floored provider/per-mode colour for this theme.
-                colorHex = TransitStyle.mapLineColor(line, dark),
-                width = TransitLayers.lineBaseWidth(line),
-                dashed = false,
+                coords = corridorOffsetPart(part, offset, zoom),
+                // One policy for both engines: F3 overview colour/width/treatment (the native
+                // host scales width by the shared RouteLineScale on zoom, so a settled view
+                // never rebuilds for a pan or GPS tick).
+                colorHex = style.color,
+                width = width,
+                dashed = style.dashed,
                 isAlternative = false,
                 routeIndex = -1,
                 revision = TransitLayers.partRevision(line, partIndex, part),
-                alpha = TransitLayers.BACKGROUND_LINE_ALPHA,
-                // Background network context is one native stroke per part. Casing is reserved for
-                // active/selected/inspected rides and navigation routes, not 188 duplicated buses.
-                casing = TransitLayers.BACKGROUND_LINE_CASING,
-                casingColorHex = 0L,
+                alpha = alpha,
+                casing = style.casing || focused,
+                casingColorHex = style.casingColor,
+                offsetPt = offset,
             )
         }
     }
@@ -171,6 +216,12 @@ data class MapPolylineItem(
      * 0 = not tracked (ordinary replacement rules apply).
      */
     val geometryRevision: Long = 0L,
+    /**
+     * F3 screen-space band offset in points applied by the contract when building the
+     * item (MapKit strokes have no native line-offset; the shared contract geo-shifts by
+     * the equivalent metres at the settled zoom, keeping lines on their street).
+     */
+    val offsetPt: Double = 0.0,
 )
 
 /** Geometry cache: cumulative distances and a cheap full-geometry hash for one route revision. */
@@ -332,21 +383,37 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         val lines = model.kiteMap?.transitLineItems().orEmpty()
         // The settled view key is produced by KiteMap; cached MapPolylineItems make pans, GPS
         // ticks and Layers opens allocation-free instead of rebuilding/hashing every part.
+        // F3: palette/theme/satellite/zoom-band/focus/suppression all invalidate the cache
+        // immediately; GPS ticks and same-band pans over the same settled lines do not.
         val cacheKey = "${model.kiteMap?.transitLinesVersion ?: 0}:" +
-            "${model.kiteMap?.transitLineViewKey().orEmpty()}:${lines.size}:$dark"
-        polylines += transitNetworkPolylines(lines, dark, cacheKey)
+            "${model.kiteMap?.transitLineViewKey().orEmpty()}:${lines.size}:" +
+            TransitCorridorPlanner.cacheKey(
+                lines, s.transitLineColorMode, dark, s.satellite, cameraZoom,
+                focusedLineKey = model.transitFocusedLineKey,
+                suppressed = model.transitLine != null,
+            )
+        polylines += transitNetworkPolylines(
+            lines, dark, cacheKey,
+            colorMode = s.transitLineColorMode,
+            satellite = s.satellite,
+            zoom = cameraZoom,
+            focusedLineKey = model.transitFocusedLineKey,
+        )
         // Line names from the one policy: trunk labels at city overview, every capped label
         // from street zoom, one pin per real name on a shared corridor, anchored by arc length.
         // The plan is a pure function of the settled line list + zoom band, so pans reuse it.
+        // F3 city scale additionally reduces repetitive corridor badges to one per mode.
+        val badgeKeys = TransitCorridorPlanner.visibleBadgeKeys(lines, cameraZoom)
         for (label in TransitLayers.lineLabelPlan(lines, cameraZoom)) {
             val line = label.line
+            if (TransitLayers.lineKey(line) !in badgeKeys) continue
             pins += MapPinItem(
                 id = "transit-line-label:${TransitLayers.lineKey(line)}:${label.name}",
                 lat = label.anchor.lat, lng = label.anchor.lng,
                 title = label.name.take(24),
                 subtitle = TransitLayers.lineModesLabel(line),
                 kind = "transit-line-label",
-                colorHex = TransitStyle.mapLineColor(line, dark),
+                colorHex = TransitStyle.overviewLineStyle(line, s.transitLineColorMode, dark, s.satellite).color,
                 selected = false,
             )
         }
@@ -360,7 +427,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 .forEach { marker ->
                     val stop = marker.stop
                     val color = marker.primaryLineKey?.let { byKey[it] }
-                        ?.let { TransitStyle.mapLineColor(it, dark) }
+                        ?.let { TransitStyle.overviewLineStyle(it, s.transitLineColorMode, dark, s.satellite).color }
                         ?: TransitLayers.stopGlyph(stop.modes).color
                     pins += MapPinItem(
                         id = stop.pinId,

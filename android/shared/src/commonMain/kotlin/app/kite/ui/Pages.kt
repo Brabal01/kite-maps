@@ -1554,7 +1554,14 @@ fun LayersSheet(
                         if (it) model.transitFilterOpen = true
                     }
                     if (s.transitLines) {
-                        TransitModeChipRow(selectedModes) { s.transitFilterModes = it }
+                        TransitModeChipRow(
+                            selectedModes,
+                            onChange = { s.transitFilterModes = it },
+                            onIsolate = { mode -> model.isolateTransitMode(mode) },
+                            isolatedMode = model.transitIsolatedMode,
+                            onRestoreSelection = { model.restoreTransitModes() },
+                        )
+                        TransitLineColorModeSwitch(model)
                     }
                     DataLayerRow(SettingsText.pick("Vozidla živě", "Live vehicles", lang), liveStatus,
                         LayerFeatureRoles.liveVehicles, s.transitVehicles) {

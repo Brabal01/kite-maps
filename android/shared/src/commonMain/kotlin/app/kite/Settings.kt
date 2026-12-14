@@ -146,6 +146,10 @@ object AppSettings {
     var transitSource: TransitProvider by Pref("transitSource",
         { p -> TransitProvider.entries.firstOrNull { it.key == p.getString("transitSource") } ?: TransitProvider.AUTO },
         { e, v -> e.putString("transitSource", v.key) })
+    /** F3: overview-only Lines palette (by mode default / operator colours). Local repaint only. */
+    var transitLineColorMode: TransitLineColorMode by Pref("transitLineColorMode",
+        { p -> TransitLineColorMode.of(p.getString("transitLineColorMode")) },
+        { e, v -> e.putString("transitLineColorMode", v.key) })
     /** F4: pinned directional lines by full identity key (provider+route+direction), never by number. */
     var favoriteTransitLines: Set<String> by Pref("favoriteTransitLines",
         { p -> TransitLinePolicy.parseFavoriteKeys(p.getStringSet("favoriteTransitLines").orEmpty()) },

@@ -11,6 +11,39 @@ import kotlin.math.pow
  * fallback palette is chosen by vehicle type (never by line number) and is never presented as an
  * official operator colour. Text is kept readable on both by WCAG contrast.
  */
+/**
+ * F3 overview-only Lines colour preference. This governs ONLY the mixed-mode Lines
+ * network overview styling: [Transitous.Line.color], leg colours, badges, detail
+ * sheets, itineraries and active navigation always keep their operator colours.
+ */
+enum class TransitLineColorMode(val key: String) {
+    BY_TRANSPORT_TYPE("by_mode"),
+    OPERATOR_COLORS("operator");
+
+    companion object {
+        fun of(key: String?): TransitLineColorMode =
+            entries.firstOrNull { it.key == key } ?: BY_TRANSPORT_TYPE
+    }
+}
+
+/** Non-colour stroke treatment so modes stay separable without relying on hue alone. */
+enum class TransitOverviewTreatment { CONTINUOUS, CASED, PAIRED, WATER }
+
+/** Resolved overview paint for one network line: colour + width + treatment + badge. */
+data class TransitOverviewStyle(
+    val color: Long,
+    val width: Double,
+    val treatment: TransitOverviewTreatment,
+    val casing: Boolean,
+    val casingColor: Long,
+    val dashed: Boolean,
+    val pairedEdge: Boolean,
+    val waterRoute: Boolean,
+    val mode: TransitFilterMode?,
+    val badge: String,
+    val alpha: Double = TransitLayers.BACKGROUND_LINE_ALPHA,
+)
+
 object TransitStyle {
     /** Lighter navigation blue, readable on both basemaps; transit rides keep provider colours. */
     const val NAVIGATION_BLUE_LIGHT = 0x0A84FFL
@@ -123,6 +156,83 @@ object TransitStyle {
             line.color
         }
         return legibleColor(themed, dark)
+    }
+
+    /** Imagery ground the satellite lift is tuned against (green-grey aerial average). */
+    const val SATELLITE_GROUND = 0x2F4531L
+
+    /** Exact F3 by-transport-type overview palette (light/dark). Coach/unknown stay distinct. */
+    fun overviewPaletteColor(mode: TransitFilterMode?, dark: Boolean): Long = when (mode) {
+        TransitFilterMode.BUS -> if (dark) 0x60A5FAL else 0x2563EBL
+        TransitFilterMode.TRAM -> if (dark) 0xFB923CL else 0xC2410CL
+        TransitFilterMode.METRO -> if (dark) 0x2DD4BFL else 0x0F766EL
+        TransitFilterMode.TROLLEYBUS -> if (dark) 0xC4B5FDL else 0x7C3AEDL
+        TransitFilterMode.TRAIN -> if (dark) 0xCBD5E1L else 0x475569L
+        TransitFilterMode.FERRY -> if (dark) 0x38BDF8L else 0x0369A1L
+        TransitFilterMode.COACH -> if (dark) 0xF9A8D4L else 0x9D174DL
+        null -> if (dark) 0x94A3B8L else 0x64748BL
+    }
+
+    fun overviewMode(line: Transitous.Line): TransitFilterMode? =
+        primaryMode(TransitLayers.modesOf(line), line.vehicle)
+
+    /**
+     * F3 overview-only resolver shared by both renderers. `BY_TRANSPORT_TYPE` replaces the
+     * colour with the exact mode palette (operator colours stay untouched in the data and
+     * everywhere else); `OPERATOR_COLORS` keeps the legibility-floored provider colour.
+     * Width/treatment/badge always come from the primary mode, so modes stay separable by
+     * colour + width + treatment + glyph together (never colour alone). Satellite imagery
+     * lifts the tone until it reads against the imagery ground.
+     */
+    fun overviewLineStyle(
+        line: Transitous.Line,
+        colorMode: TransitLineColorMode,
+        dark: Boolean,
+        satellite: Boolean = false,
+    ): TransitOverviewStyle {
+        val mode = overviewMode(line)
+        var color = if (colorMode == TransitLineColorMode.BY_TRANSPORT_TYPE) {
+            overviewPaletteColor(mode, dark)
+        } else {
+            mapLineColor(line, dark)
+        }
+        if (satellite) {
+            for (t in listOf(0.18, 0.3, 0.42, 0.55)) {
+                val lifted = blend(color, WHITE, t)
+                color = lifted
+                if (contrast(lifted, SATELLITE_GROUND) >= MIN_LINE_CONTRAST) break
+            }
+        } else {
+            color = legibleColor(color, dark)
+        }
+        val treatment = when (mode) {
+            TransitFilterMode.METRO -> TransitOverviewTreatment.CASED
+            TransitFilterMode.TRAIN -> TransitOverviewTreatment.PAIRED
+            TransitFilterMode.FERRY -> TransitOverviewTreatment.WATER
+            else -> TransitOverviewTreatment.CONTINUOUS
+        }
+        val width = when (mode) {
+            TransitFilterMode.BUS -> 1.8
+            TransitFilterMode.TRAM -> 2.4
+            TransitFilterMode.METRO -> 3.0
+            TransitFilterMode.TROLLEYBUS -> 2.2
+            TransitFilterMode.TRAIN -> 2.6
+            TransitFilterMode.FERRY -> 2.2
+            TransitFilterMode.COACH -> 2.0
+            null -> 1.8
+        }
+        return TransitOverviewStyle(
+            color = color,
+            width = width,
+            treatment = treatment,
+            casing = treatment == TransitOverviewTreatment.CASED,
+            casingColor = if (dark || satellite) 0xF8FAFCL else 0x1E293BL,
+            dashed = false,
+            pairedEdge = treatment == TransitOverviewTreatment.PAIRED,
+            waterRoute = treatment == TransitOverviewTreatment.WATER,
+            mode = mode,
+            badge = mode?.key ?: "unknown",
+        )
     }
 
     fun baseColor(leg: TransitLeg): Long = leg.color ?: fallbackColor(leg.vehicle)

@@ -66,6 +66,9 @@ private final class AuroraPolyline: MKPolyline {
     /// E1 geometry-only identity (separate from paint revision): equal values mean the
     /// exact same vertices, so a severity-only change repaints in place without detaching.
     var geometryRevision: Int64 = 0
+    /// F3 corridor band offset baked into the coordinates by the shared contract
+    /// (MapKit strokes have no native line-offset); kept for identity/diagnostics.
+    var offsetPt: Double = 0
     var trimStart: CGFloat = 0
     var trimEnd: CGFloat = 1
 
@@ -190,7 +193,7 @@ private func normalizedOverlayItems(
 }
 
 private func polylineStyleKey(_ item: MapPolylineItem) -> String {
-    "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.dotted)|\(item.isAlternative)|\(item.alpha)|\(item.routeIndex)"
+    "\(item.revision)|\(item.colorHex)|\(item.width)|\(item.dashed)|\(item.dotted)|\(item.isAlternative)|\(item.alpha)|\(item.routeIndex)|\(item.offsetPt)"
 }
 
 /** Ordered identity of the whole desired owned-polyline set, cheap to compare every snapshot. */
@@ -668,6 +671,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             poly.routeIndex = item.routeIndex
             poly.revision = item.revision
             poly.geometryRevision = item.geometryRevision
+            poly.offsetPt = item.offsetPt
             // Attach the replacement first, then detach the old object. A changed traveled/active
             // slice must never leave an unattached frame for MapKit to render; the old and new
             // strokes overlap inside this same main-thread transaction. The old object stays in
