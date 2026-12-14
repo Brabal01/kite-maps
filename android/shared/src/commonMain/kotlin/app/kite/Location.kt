@@ -175,7 +175,8 @@ object LocationService {
         // the started flag survived a drive, so iOS cannot leave us with a silent stopped stream.
         if (authorized && (visible || navigating)) {
             if (!started) start() else request()
-            if (visible && !navigating) GpsHardware.startHeading(headingUpdate)
+            // Foregrounding mid-walk must keep the compass alive, not just foreground browse.
+            if (visible && (!navigating || walkingNav)) GpsHardware.startHeading(headingUpdate)
         }
     }
 
@@ -228,18 +229,28 @@ object LocationService {
         request()
     }
 
+    /** Whether the live navigation session is a walk (compass stream stays running). */
+    private var walkingNav = false
+
     /** Full-rate GPS for a drive (it keeps running with the screen off). */
     fun setNavigating(on: Boolean, walking: Boolean = false) {
+        val wasNavigating = navigating
+        val wasWalking = walkingNav
         navigating = on
-        if (started) request()
-        if (on && walking) {
+        walkingNav = on && walking
+        // Only re-ask the providers when the session actually starts/stops: a mode flip
+        // mid-session (D9 Drive -> Walk) toggles the heading stream without a GPS restart.
+        if (started && wasNavigating != on) request()
+        if (on && walkingNav) {
             // D12: walking guidance needs live compass readings (arrow orientation while
             // stationary); keep the heading stream running for the whole walk.
-            GpsHardware.startHeading(headingUpdate)
+            if (!wasWalking) GpsHardware.startHeading(headingUpdate)
         } else if (on) {
-            GpsHardware.stopHeading()
-            heading = null
-            headingSmoother.reset()
+            if (!wasNavigating || wasWalking) {
+                GpsHardware.stopHeading()
+                heading = null
+                headingSmoother.reset()
+            }
         } else if (started) {
             if (visible) GpsHardware.startHeading(headingUpdate)
         }

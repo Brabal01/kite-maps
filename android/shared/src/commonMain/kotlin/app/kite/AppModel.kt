@@ -2639,6 +2639,9 @@ class AppModel {
         n.onRouteChanged = {
             if (nav === n) {
                 fitGeneration++
+                // D9 Drive -> Walk (and back): keep the compass heading stream in sync with
+                // the adopted route's mode so walking guidance has live headings.
+                location.setNavigating(true, walking = n.route.mode == TravelMode.WALK)
                 if (previewIndex != null &&
                     (previewRouteId != n.route.id || previewRouteGeneration != n.routeGeneration)
                 ) clearPreview()

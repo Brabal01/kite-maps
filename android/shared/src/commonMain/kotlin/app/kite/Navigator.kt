@@ -113,9 +113,16 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     var walkingHeading by mutableStateOf(WalkingHeading(null, CompassSource.LAST_KNOWN, true))
         private set
 
-    private fun refreshWalkingHeading() {
+    /**
+     * Re-resolve the walking heading from the latest compass sample. Called from [handle]
+     * per fix AND from `NavGlide.step` per frame while walking, so the arrow rotates in
+     * real time between GPS fixes when a stationary pedestrian turns the phone. Unchanged
+     * resolutions never write state (no needless Compose churn at frame rate).
+     */
+    fun refreshWalkingHeading() {
         if (route.mode != TravelMode.WALK) {
-            walkingHeading = WalkingHeading(null, CompassSource.LAST_KNOWN, true)
+            val reset = WalkingHeading(null, CompassSource.LAST_KNOWN, true)
+            if (walkingHeading != reset) walkingHeading = reset
             return
         }
         val device = LocationService.heading
@@ -129,7 +136,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         if (resolved.source == CompassSource.DEVICE && resolved.headingDeg != null) {
             lastWalkingDeg = resolved.headingDeg
         }
-        walkingHeading = resolved
+        if (resolved != walkingHeading) walkingHeading = resolved
     }
 
     /** D12: the next mapped crossing / pedestrian-path cue ahead while walking. */

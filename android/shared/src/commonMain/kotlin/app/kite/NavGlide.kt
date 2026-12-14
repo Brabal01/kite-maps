@@ -250,6 +250,9 @@ class NavGlide {
         // to movement/route/last-known). Position is untouched — guidance never drifts.
         // The displayed walk heading eases on the shortest arc so source switches cannot spin.
         if (n.route.mode == TravelMode.WALK) {
+            // Between GPS fixes the compass still moves: refresh per frame (guarded writes
+            // inside) so a stationary turn rotates the arrow in real time.
+            n.refreshWalkingHeading()
             val target = n.walkingHeading.headingDeg ?: bearing
             val current = shownWalkHeading
             bearing = if (current == null || dt == 0.0) {
