@@ -469,6 +469,31 @@ class AppModel {
         mapTick++
     }
 
+    /**
+     * F3 review: every manual Lines-filter edit goes through here so isolation state can
+     * never go stale — the bookmark clears, and a focused line whose mode was disabled
+     * loses focus instead of staying dimmed forever.
+     */
+    fun setTransitFilterModes(modes: Set<TransitFilterMode>) {
+        val selection = TransitModeSelection(
+            AppSettings.transitFilterModes, transitModesBeforeIsolation, transitIsolatedMode,
+        ).manuallyEdited(modes)
+        transitModesBeforeIsolation = selection.beforeIsolation
+        transitIsolatedMode = selection.isolatedMode
+        AppSettings.transitFilterModes = selection.current
+        val focusedKey = transitFocusedLineKey
+        if (focusedKey != null) {
+            val focused = runCatching { kiteMap?.transitLineItems().orEmpty() }
+                .getOrDefault(emptyList())
+                .firstOrNull { TransitLayers.lineKey(it) == focusedKey }
+            val focusedMode = focused?.let { TransitCorridorPlanner.primaryMode(it) }
+            if (focused == null || (focusedMode != null && focusedMode !in modes)) {
+                transitFocusedLineKey = null
+            }
+        }
+        mapTick++
+    }
+
     /** F3 line focus: the focused network line is emphasized, unrelated lines dimmed. */
     var transitFocusedLineKey by mutableStateOf<String?>(null); private set
     /** F3 corridor tap chooser candidates; empty = no chooser on screen. */
@@ -986,6 +1011,7 @@ class AppModel {
     }
 
     fun select(place: Place, focus: Boolean = true) {
+        dismissCorridorChoices()
         cancelPendingRecenter()
         var p = place
         settings.addRecentPlace(place)
@@ -1250,6 +1276,7 @@ class AppModel {
 
     fun openDirections(place: Place) {
         if (resumeOffer != null) dismissResume()
+        dismissCorridorChoices()
         clearSelectedVehicle()
         closeTransitLine()
         cancelPendingRecenter()
@@ -2109,6 +2136,7 @@ class AppModel {
     fun openTransitLine(tripId: String?, fallback: TransitTrip? = directions?.pickedTrip, boarding: TransitBoarding? = null) {
         val id = tripId?.trim().orEmpty()
         if (id.isEmpty() || nav != null || transitJourney != null) return
+        dismissCorridorChoices()
         val safeFallback = fallback?.takeIf { t -> t.serviceKey == id || t.rides.any { it.tripId == id } }
         val requestId = TransitExactTripRequests.next(transitLineRequest)
         transitLineRequest = requestId

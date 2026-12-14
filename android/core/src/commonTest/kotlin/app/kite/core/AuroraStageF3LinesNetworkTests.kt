@@ -316,4 +316,127 @@ class AuroraStageF3LinesNetworkTests {
         assertEquals(listOf(bus), TransitCorridorPlanner.drawOrder(listOf(bus)))
         assertEquals("by_mode", TransitLineColorMode.BY_TRANSPORT_TYPE.key)
     }
+
+    // ---- F3 review regressions ----
+
+    @Test
+    fun perpendicularCrossingDoesNotFormCorridor() {
+        val horizontal = line(
+            "12", TransitLeg.Vehicle.BUS, setOf(TransitFilterMode.BUS),
+            listOf(LatLng(49.591, 17.248), LatLng(49.591, 17.251), LatLng(49.591, 17.254)),
+        )
+        val vertical = line(
+            "4", TransitLeg.Vehicle.TRAM, setOf(TransitFilterMode.TRAM),
+            listOf(LatLng(49.588, 17.251), LatLng(49.591, 17.251), LatLng(49.594, 17.251)),
+        )
+        val lines = listOf(horizontal, vertical)
+        assertEquals(
+            emptyList(),
+            TransitCorridorPlanner.corridorGroups(lines),
+            "a single 90° intersection point is not a shared corridor",
+        )
+        val offsets = TransitCorridorPlanner.bandOffsets(lines, zoom = 16.0)
+        assertEquals(0.0, offsets[TransitLayers.lineKey(horizontal)]!!, 1e-9)
+        assertEquals(0.0, offsets[TransitLayers.lineKey(vertical)]!!, 1e-9)
+        val badges = TransitCorridorPlanner.visibleBadgeKeys(lines, zoom = 11.0)
+        assertEquals(2, badges.size, "both lines keep their city badges")
+        // …while a real shared stretch of the same two streets still groups.
+        val parallel = line(
+            "7", TransitLeg.Vehicle.TRAM, setOf(TransitFilterMode.TRAM),
+            listOf(LatLng(49.591, 17.248), LatLng(49.591, 17.251), LatLng(49.591, 17.254)),
+        )
+        assertEquals(1, TransitCorridorPlanner.corridorGroups(listOf(horizontal, parallel)).size)
+    }
+
+    @Test
+    fun mergedMultiModeLineExpandsIntoPerModeBandsAtStreetZoom() {
+        val merged = line(
+            "12", TransitLeg.Vehicle.TRAM,
+            setOf(TransitFilterMode.TRAM, TransitFilterMode.BUS),
+            street,
+        )
+        val streetBands = TransitCorridorPlanner.bandsFor(listOf(merged), zoom = 15.0)
+        assertEquals(listOf(TransitFilterMode.TRAM, TransitFilterMode.BUS), streetBands.map { it.mode })
+        assertEquals(-1.5, streetBands[0].offsetPt, 1e-9)
+        assertEquals(1.5, streetBands[1].offsetPt, 1e-9)
+        // Bus is never hidden under Tram: both bands exist with their own mode paint.
+        val busStyle = TransitStyle.overviewLineStyle(
+            merged, TransitLineColorMode.BY_TRANSPORT_TYPE, dark = false, modeOverride = TransitFilterMode.BUS,
+        )
+        assertEquals(0x2563EBL, busStyle.color)
+        // Below street zoom: one composite band at zero offset, geometry untouched.
+        val cityBands = TransitCorridorPlanner.bandsFor(listOf(merged), zoom = 11.0)
+        assertEquals(1, cityBands.size)
+        assertEquals(0.0, cityBands.single().offsetPt, 1e-9)
+        assertEquals(street, merged.points)
+    }
+
+    @Test
+    fun bandOffsetsAlignWithStreetBandAndGeoShiftIsClamped() {
+        val bus = line("12", TransitLeg.Vehicle.BUS, setOf(TransitFilterMode.BUS), street)
+        val tram = line("4", TransitLeg.Vehicle.TRAM, setOf(TransitFilterMode.TRAM), street)
+        val lines = listOf(bus, tram)
+        // DISTRICT (below 14.5) never fans out — no desync with the cache zoom band.
+        assertEquals(0.0, TransitCorridorPlanner.bandOffsets(lines, zoom = 13.0)[TransitLayers.lineKey(bus)]!!, 1e-9)
+        assertEquals(0.0, TransitCorridorPlanner.bandOffsets(lines, zoom = 14.4)[TransitLayers.lineKey(bus)]!!, 1e-9)
+        assertEquals(1.5, TransitCorridorPlanner.bandOffsets(lines, zoom = 14.5)[TransitLayers.lineKey(bus)]!!, 1e-9)
+        // Apple geo-shift clamp: 3pt at zoom 13 would be ~37 m unclamped; never past 4.5 m.
+        val clamped = TransitCorridorPlanner.geoOffsetMeters(3.0, zoom = 13.0, lat = 49.59)
+        assertEquals(4.5, kotlin.math.abs(clamped), 1e-9)
+        assertTrue(kotlin.math.abs(TransitCorridorPlanner.geoOffsetMeters(6.0, 18.0, 49.59)) <= 4.5)
+        assertEquals(0.0, TransitCorridorPlanner.geoOffsetMeters(0.0, 15.0, 49.59), 1e-9)
+        assertEquals(
+            -TransitCorridorPlanner.geoOffsetMeters(3.0, 15.0, 49.59),
+            TransitCorridorPlanner.geoOffsetMeters(-3.0, 15.0, 49.59),
+            1e-9,
+        )
+    }
+
+    @Test
+    fun manualFilterEditClearsIsolationCleanly() {
+        val all = TransitFilterMode.entries.toSet()
+        var selection = TransitModeSelection(all).isolating(TransitFilterMode.BUS)
+        assertTrue(selection.isIsolated)
+        selection = selection.manuallyEdited(setOf(TransitFilterMode.BUS, TransitFilterMode.TRAM))
+        assertFalse(selection.isIsolated)
+        assertEquals(null, selection.isolatedMode)
+        assertEquals(null, selection.beforeIsolation)
+        assertEquals(setOf(TransitFilterMode.BUS, TransitFilterMode.TRAM), selection.current)
+        // Clear-all / All edits behave the same way.
+        val cleared = TransitModeSelection(all).isolating(TransitFilterMode.TRAM).manuallyEdited(emptySet())
+        assertEquals(emptySet(), cleared.current)
+        assertFalse(cleared.isIsolated)
+    }
+
+    @Test
+    fun allFourTreatmentsAreDistinctAndCvdSeparable() {
+        val probes = mapOf(
+            TransitFilterMode.BUS to TransitLeg.Vehicle.BUS,
+            TransitFilterMode.TRAM to TransitLeg.Vehicle.TRAM,
+            TransitFilterMode.METRO to TransitLeg.Vehicle.METRO,
+            TransitFilterMode.TROLLEYBUS to TransitLeg.Vehicle.TROLLEYBUS,
+            TransitFilterMode.TRAIN to TransitLeg.Vehicle.TRAIN,
+            TransitFilterMode.COACH to TransitLeg.Vehicle.BUS,
+            TransitFilterMode.FERRY to TransitLeg.Vehicle.FERRY,
+        )
+        val styles = probes.map { (mode, vehicle) ->
+            byMode(line(mode.name, vehicle, setOf(mode), street))
+        }
+        assertEquals(
+            setOf(
+                TransitOverviewTreatment.CONTINUOUS,
+                TransitOverviewTreatment.CASED,
+                TransitOverviewTreatment.PAIRED,
+                TransitOverviewTreatment.WATER,
+            ),
+            styles.map { it.treatment }.toSet(),
+        )
+        assertTrue(styles.first { it.mode == TransitFilterMode.TRAIN }.pairedEdge)
+        assertTrue(styles.first { it.mode == TransitFilterMode.FERRY }.waterRoute)
+        // CVD separability: no two modes share the full (colour, width, treatment) signature.
+        val signatures = styles.map { Triple(it.color, it.width, it.treatment) }
+        assertEquals(signatures.size, signatures.toSet().size)
+        val widths = styles.map { it.width }.toSet()
+        assertTrue(widths.size >= 5, "width alone separates most modes: $widths")
+    }
 }

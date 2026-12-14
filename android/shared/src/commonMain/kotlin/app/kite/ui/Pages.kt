@@ -1556,7 +1556,7 @@ fun LayersSheet(
                     if (s.transitLines) {
                         TransitModeChipRow(
                             selectedModes,
-                            onChange = { s.transitFilterModes = it },
+                            onChange = { model.setTransitFilterModes(it) },
                             onIsolate = { mode -> model.isolateTransitMode(mode) },
                             isolatedMode = model.transitIsolatedMode,
                             onRestoreSelection = { model.restoreTransitModes() },

@@ -333,7 +333,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                     val services = TransitCorridorPlanner.servicesAt(
                         LatLng(lat, lng), model.kiteMap?.transitLineItems().orEmpty(), zoom,
                     )
-                    if (services.isNotEmpty()) {
+                    if (services.isEmpty()) {
+                        model.clearTransitLineFocus()
+                        model.dismissCorridorChoices()
+                    } else {
                         haptic()
                         if (services.size == 1) model.focusTransitLine(services.single())
                         else model.showCorridorChoices(services)

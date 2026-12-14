@@ -189,8 +189,9 @@ object TransitStyle {
         colorMode: TransitLineColorMode,
         dark: Boolean,
         satellite: Boolean = false,
+        modeOverride: TransitFilterMode? = null,
     ): TransitOverviewStyle {
-        val mode = overviewMode(line)
+        val mode = modeOverride ?: overviewMode(line)
         var color = if (colorMode == TransitLineColorMode.BY_TRANSPORT_TYPE) {
             overviewPaletteColor(mode, dark)
         } else {
@@ -226,7 +227,9 @@ object TransitStyle {
             width = width,
             treatment = treatment,
             casing = treatment == TransitOverviewTreatment.CASED,
-            casingColor = if (dark || satellite) 0xF8FAFCL else 0x1E293BL,
+            casingColor = if (treatment == TransitOverviewTreatment.WATER) {
+                if (dark) 0x0C4A6EL else 0xBAE6FDL
+            } else if (dark || satellite) 0xF8FAFCL else 0x1E293BL,
             dashed = false,
             pairedEdge = treatment == TransitOverviewTreatment.PAIRED,
             waterRoute = treatment == TransitOverviewTreatment.WATER,

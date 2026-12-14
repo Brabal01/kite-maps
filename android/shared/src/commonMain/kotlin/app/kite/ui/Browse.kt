@@ -315,6 +315,7 @@ fun BrowseOverlay(model: AppModel) {
             }
             if (!focused) StatusCards(model, offlineShown = n != null && n.startsWith("No internet")) { model.centerOnUser() }
             if (!focused) TransitCorridorChooser(model)
+            if (!focused) FocusedLinePill(model)
             val trip = model.resumeOffer
             if (idle && trip != null) ResumeCard(trip, onGo = { model.resumeTrip() }, onClose = { model.dismissResume() })
         }
@@ -583,9 +584,32 @@ private fun TransitCorridorChooser(model: AppModel) {
                 Icon(Icons.Filled.Close, SettingsText.pick("Zavřít", "Close"), tint = secondaryText)
             }
         }
-        choices.take(8).forEach { line ->
-            val mode = TransitCorridorPlanner.primaryMode(line)
+        // One row per active mode: a merged multi-mode stroke surfaces every mode it carries.
+        val rows = choices.take(4).flatMap { line ->
+            val modes = TransitCorridorPlanner.activeModes(line, AppSettings.transitFilterModes)
+            if (modes.isEmpty()) listOf(line to null) else modes.map { mode -> line to mode }
+        }
+        rows.take(8).forEach { (line, mode) ->
             val operatorColor = Color(0xFF000000L or TransitStyle.mapLineColor(line, dark))
+            val destinationText = remember(line) {
+                val real = line.destinations.joinToString(" · ")
+                if (real.isNotEmpty()) {
+                    "→ $real"
+                } else {
+                    val owned = model.kiteMap?.lineOwnedStopItems().orEmpty()
+                    val first = line.points.firstOrNull()
+                    val last = line.points.lastOrNull()
+                    val startStop = first?.let { f -> owned.minByOrNull { it.location.distanceTo(f) } }
+                        ?.takeIf { first.distanceTo(it.location) <= 150.0 }
+                    val endStop = last?.let { l -> owned.minByOrNull { it.location.distanceTo(l) } }
+                        ?.takeIf { last.distanceTo(it.location) <= 150.0 }
+                    if (startStop != null && endStop != null && startStop.name != endStop.name) {
+                        "${startStop.name} → ${endStop.name}"
+                    } else {
+                        TransitLayers.lineModesLabel(line)
+                    }
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 44.dp).tap { model.focusTransitLine(line) }
                     .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -604,11 +628,53 @@ private fun TransitCorridorChooser(model: AppModel) {
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        TransitLayers.lineModesLabel(line),
+                        destinationText,
                         fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * F3 review: floating focused-line pill, always reachable while a network line is focused
+ * (the filter bar may be closed), with one-tap mode isolation and focus clearing.
+ */
+@Composable
+private fun FocusedLinePill(model: AppModel) {
+    val focusedKey = model.transitFocusedLineKey ?: return
+    val dark = LocalDark.current
+    val line = model.kiteMap?.transitLineItems().orEmpty()
+        .firstOrNull { TransitLayers.lineKey(it) == focusedKey }
+    val mode = line?.let { TransitCorridorPlanner.primaryMode(it) }
+    val canIsolate = mode != null && AppSettings.transitFilterModes.size > 1
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            .glass(RoundedCornerShape(18.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            mode?.let { transitFilterIcon(it) } ?: Icons.Filled.DirectionsTransit,
+            null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp),
+        )
+        Text(
+            listOfNotNull(
+                line?.names?.joinToString(" · ")?.takeIf { it.isNotBlank() },
+                line?.destinations?.firstOrNull()?.let { "→ $it" },
+                line?.let { TransitLayers.lineModesLabel(it) },
+            ).joinToString(" · ").ifBlank { SettingsText.pick("Zaměřená linka", "Focused line") },
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        if (canIsolate && mode != null) {
+            PillButton(SettingsText.pick("Izolovat", "Isolate"), Icons.Filled.FilterAlt) {
+                model.isolateTransitMode(mode)
+            }
+        }
+        PillButton(SettingsText.pick("Zrušit", "Clear focus"), Icons.Filled.Clear) {
+            model.clearTransitLineFocus()
         }
     }
 }
@@ -814,7 +880,7 @@ private fun TransitModeFilterBar(model: AppModel) {
             TransitModeChipRow(
                 selected,
                 onChange = {
-                    if (vehicles) s.transitVehicleModes = it else s.transitFilterModes = it
+                    if (vehicles) s.transitVehicleModes = it else model.setTransitFilterModes(it)
                 },
                 onIsolate = if (vehicles) null else { mode -> model.isolateTransitMode(mode) },
                 isolatedMode = if (vehicles) null else model.transitIsolatedMode,

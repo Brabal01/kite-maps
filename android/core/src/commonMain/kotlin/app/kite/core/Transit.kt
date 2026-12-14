@@ -373,6 +373,8 @@ object Transitous {
         val routeId: String? = null,
         /** Every provider route id sharing this geometry (a shared corridor keeps each real id). */
         val routeIds: List<String> = emptyList(),
+        /** Real provider destination names (longName/headsign) when present; never fabricated. */
+        val destinations: List<String> = emptyList(),
         /** Stable provider/line/part identity, never the viewport index. */
         val key: String = "",
         /** Already split and simplified drawable parts; empty means derive them from [points]. */
@@ -491,6 +493,12 @@ object Transitous {
             val routeIds = rs.flatMap { r ->
                 r["transitRoutes"].asMaps().orEmpty().mapNotNull { it["id"] as? String }
             }.distinct()
+            val destinations = rs.flatMap { r ->
+                r["transitRoutes"].asMaps().orEmpty().mapNotNull { route ->
+                    (route["longName"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: (route["headsign"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }.distinct()
             val precision = (enc["precision"].int() ?: 6).coerceIn(5, 7)
             val line = Geo.decodePolyline(pts, 10.0.pow(precision))
             if (line.size < 2) continue
@@ -512,7 +520,7 @@ object Transitous {
                 line, color ?: TransitStyle.fallbackColor(modes, vehicle), metro, names.distinct().sorted(), vehicle,
                 colorIsFallback = color == null,
                 modes = modes, pathSource = pathSource, routeIdx = routeIdx, routeId = routeId,
-                routeIds = routeIds, key = key,
+                routeIds = routeIds, destinations = destinations, key = key,
                 shapeRevision = shapeRevision, reverseShapeRevision = Geo.revision(line.asReversed()), bounds = bounds,
             )
             // A provider line can survive with no drawable part (a huge timetable gap); both

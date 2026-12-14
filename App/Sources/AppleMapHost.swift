@@ -626,6 +626,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             // so there is no blank frame and unchanged neighbors are untouched.
             if count >= 2, let existing, stillOnMap, existing.pointCount == count,
                item.geometryRevision != 0, existing.geometryRevision == item.geometryRevision,
+               existing.offsetPt == item.offsetPt,
                existing.isDashed == item.dashed, existing.isDotted == item.dotted {
                 existing.colorHex = item.colorHex
                 existing.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))

@@ -1,5 +1,9 @@
 package app.kite.core
 
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+
 /** One shared-corridor group: every network line whose geometry runs together here. */
 data class TransitCorridorGroup(
     val lineKeys: Set<String>,
@@ -28,6 +32,13 @@ data class TransitModeSelection(
         beforeIsolation = null,
         isolatedMode = null,
     )
+
+    /** A manual filter edit supersedes isolation: no stale restore state may survive it. */
+    fun manuallyEdited(newCurrent: Set<TransitFilterMode>): TransitModeSelection = copy(
+        current = newCurrent,
+        beforeIsolation = null,
+        isolatedMode = null,
+    )
 }
 
 /**
@@ -48,8 +59,25 @@ object TransitCorridorPlanner {
     )
 
     const val CORRIDOR_TOLERANCE_METERS = 30.0
+    /** Minimum along-line span of matched samples for a real shared stretch. */
+    const val SHARED_STRETCH_MIN_METERS = 40.0
     const val BAND_STEP_PT = 3.0
     const val MAX_BAND_OFFSET_PT = 6.0
+    /** Hard carriageway clamp for geo-shifted band offsets (Apple): never onto a parallel street. */
+    const val MAX_GEO_OFFSET_METERS = 4.5
+
+    /** Screen points → metres at a zoom/latitude, tightly clamped to carriageway bounds. */
+    fun geoOffsetMeters(offsetPt: Double, zoom: Double, lat: Double): Double {
+        val metersPerPoint = 156543.03392 * cos(lat * PI / 180.0) / 2.0.pow(zoom)
+        return (offsetPt * metersPerPoint).coerceIn(-MAX_GEO_OFFSET_METERS, MAX_GEO_OFFSET_METERS)
+    }
+
+    /** One drawable band: a line (or one active mode of a merged multi-mode line) at an offset. */
+    data class CorridorBand(
+        val line: Transitous.Line,
+        val mode: TransitFilterMode?,
+        val offsetPt: Double,
+    )
 
     fun primaryMode(line: Transitous.Line): TransitFilterMode? = TransitStyle.overviewMode(line)
 
@@ -61,8 +89,33 @@ object TransitCorridorPlanner {
         lines.sortedWith(compareBy<Transitous.Line> { modeRank(primaryMode(it)) }.thenBy { TransitLayers.lineKey(it) })
 
     /**
-     * Group lines whose sampled geometry runs within [CORRIDOR_TOLERANCE_METERS] of each
-     * other (bounds-prefiltered, union-find). Singletons are omitted.
+     * True only when two lines run together along a real shared stretch: at least two
+     * sample points on A, at least [SHARED_STRETCH_MIN_METERS] apart, each within
+     * [CORRIDOR_TOLERANCE_METERS] of B — or, for a short 2-point segment, both endpoints
+     * matched. A single perpendicular crossing point never forms a corridor.
+     */
+    fun sharesStretch(a: List<LatLng>, b: List<LatLng>): Boolean {
+        if (a.isEmpty() || b.isEmpty()) return false
+        fun matched(points: List<LatLng>, other: List<LatLng>): List<LatLng> =
+            points.filter { p -> other.any { q -> p.distanceTo(q) <= CORRIDOR_TOLERANCE_METERS } }
+        if (a.size <= 2) return matched(a, b).size == a.size
+        if (b.size <= 2) return matched(b, a).size == b.size
+        val matchedA = matched(a, b)
+        if (matchedA.size < 2) return false
+        var widest = 0.0
+        for (i in matchedA.indices) {
+            for (j in i + 1 until matchedA.size) {
+                val d = matchedA[i].distanceTo(matchedA[j])
+                if (d > widest) widest = d
+            }
+        }
+        return widest >= SHARED_STRETCH_MIN_METERS
+    }
+
+    /**
+     * Group lines that genuinely share a corridor stretch (bounds-prefiltered union-find
+     * over [sharesStretch] pairs only, so perpendicular crossings never chain a city
+     * into one group). Singletons are omitted.
      */
     fun corridorGroups(lines: List<Transitous.Line>): List<TransitCorridorGroup> {
         if (lines.size < 2) return emptyList()
@@ -90,7 +143,7 @@ object TransitCorridorPlanner {
                 val a = bounds[i]
                 val b = bounds[j]
                 if (a != null && b != null && !boundsNear(a, b)) continue
-                if (minSampleDistance(samples[i], samples[j]) <= CORRIDOR_TOLERANCE_METERS) union(i, j)
+                if (sharesStretch(samples[i], samples[j])) union(i, j)
             }
         }
         val byRoot = lines.indices.groupBy { find(it) }
@@ -99,34 +152,89 @@ object TransitCorridorPlanner {
             .map { members ->
                 TransitCorridorGroup(
                     lineKeys = members.map { TransitLayers.lineKey(lines[it]) }.toSet(),
-                    modes = members.mapNotNull { primaryMode(lines[it]) }.toSet(),
+                    modes = members.flatMap { TransitLayers.modesOf(lines[it]) }.toSet(),
                 )
             }
             .sortedBy { it.lineKeys.minOrNull().orEmpty() }
     }
 
+    /** Active modes of one line under the enabled filter (all of its modes when unfiltered). */
+    fun activeModes(line: Transitous.Line, enabledModes: Set<TransitFilterMode>? = null): List<TransitFilterMode> {
+        val own = TransitLayers.modesOf(line)
+        val filtered = if (enabledModes == null) own else own.filter { it in enabledModes }.toSet()
+        val modes = filtered.ifEmpty { setOfNotNull(primaryMode(line)) }
+        return modes.sortedBy { modeRank(it) }
+    }
+
     /**
-     * Screen-space band offsets (points) per line key. Street scale only: modes sharing a
-     * corridor fan out symmetrically around the true geometry, capped tight. City scale
-     * and single-mode corridors stay at zero so lines remain on their street.
+     * Drawable bands in draw order. Below STREET zoom there is one band per line at zero
+     * offset. At STREET zoom each corridor fans its active modes out symmetrically
+     * (capped tight), and a merged multi-mode line expands into one band per active mode
+     * so no mode is ever hidden under another — geometry itself is never mutated.
+     */
+    fun bandsFor(
+        lines: List<Transitous.Line>,
+        zoom: Double,
+        enabledModes: Set<TransitFilterMode>? = null,
+    ): List<CorridorBand> {
+        val ordered = drawOrder(lines)
+        if (TransitLayers.bandFor(zoom) != TransitZoomBand.STREET) {
+            return ordered.map { line ->
+                CorridorBand(line, activeModes(line, enabledModes).firstOrNull() ?: primaryMode(line), 0.0)
+            }
+        }
+        // Effective mode sets per line key, plus corridor groups (true shared stretches).
+        val activeByKey = ordered.associate { TransitLayers.lineKey(it) to activeModes(it, enabledModes) }
+        val groups = corridorGroups(lines)
+        val groupedKeys = groups.flatMap { it.lineKeys }.toSet()
+        val modeOffsets = mutableMapOf<String, Map<TransitFilterMode, Double>>()
+        fun fanModes(key: String, modes: List<TransitFilterMode>) {
+            if (modes.size < 2) {
+                modeOffsets[key] = modes.associateWith { 0.0 }
+                return
+            }
+            val orderedModes = modes.sortedBy { modeRank(it) }
+            modeOffsets[key] = orderedModes.mapIndexed { index, mode ->
+                val raw = (index - (orderedModes.size - 1) / 2.0) * BAND_STEP_PT
+                mode to raw.coerceIn(-MAX_BAND_OFFSET_PT, MAX_BAND_OFFSET_PT)
+            }.toMap()
+        }
+        for (group in groups) {
+            val unionModes = group.lineKeys.flatMap { activeByKey[it].orEmpty() }.distinct()
+            group.lineKeys.forEach { fanModes(it, unionModes) }
+        }
+        for (line in ordered) {
+            val key = TransitLayers.lineKey(line)
+            if (key !in groupedKeys) fanModes(key, activeByKey[key].orEmpty())
+        }
+        val out = mutableListOf<CorridorBand>()
+        for (line in ordered) {
+            val key = TransitLayers.lineKey(line)
+            val offsets = modeOffsets[key].orEmpty()
+            val modes = activeByKey[key].orEmpty()
+            if (modes.isEmpty()) {
+                out += CorridorBand(line, null, 0.0)
+            } else {
+                for (mode in modes) {
+                    out += CorridorBand(line, mode, offsets[mode] ?: 0.0)
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Screen-space band offsets (points) per line key, STREET band only (aligned with
+     * [TransitLayers.bandFor] so it can never desync from the cache zoom band). Modes
+     * sharing a corridor fan out symmetrically, capped tight; everything else stays zero.
      */
     fun bandOffsets(lines: List<Transitous.Line>, zoom: Double): Map<String, Double> {
         val out = mutableMapOf<String, Double>()
         lines.forEach { out[TransitLayers.lineKey(it)] = 0.0 }
-        if (zoom < TransitLayers.LINE_LABEL_ZOOM) return out
-        val byKey = lines.associateBy { TransitLayers.lineKey(it) }
-        for (group in corridorGroups(lines)) {
-            if (group.modes.size < 2) continue
-            val orderedModes = group.modes.sortedBy { modeRank(it) }
-            val perMode = orderedModes.mapIndexed { index, _ ->
-                val raw = (index - (orderedModes.size - 1) / 2.0) * BAND_STEP_PT
-                raw.coerceIn(-MAX_BAND_OFFSET_PT, MAX_BAND_OFFSET_PT)
-            }
-            group.lineKeys.forEach { key ->
-                val mode = byKey[key]?.let { primaryMode(it) } ?: return@forEach
-                val index = orderedModes.indexOf(mode)
-                if (index >= 0) out[key] = perMode[index]
-            }
+        if (TransitLayers.bandFor(zoom) != TransitZoomBand.STREET) return out
+        for (band in bandsFor(lines, zoom)) {
+            val key = TransitLayers.lineKey(band.line)
+            if (band.mode == primaryMode(band.line) || out[key] == 0.0) out[key] = band.offsetPt
         }
         return out
     }
@@ -136,7 +244,7 @@ object TransitCorridorPlanner {
      * mode (every mode stays discoverable); everywhere else keep every line's badge.
      */
     fun visibleBadgeKeys(lines: List<Transitous.Line>, zoom: Double): Set<String> {
-        if (zoom >= TransitLayers.LINE_LABEL_ZOOM) {
+        if (TransitLayers.bandFor(zoom) == TransitZoomBand.STREET) {
             return lines.map { TransitLayers.lineKey(it) }.toSet()
         }
         val grouped = mutableSetOf<String>()
@@ -222,15 +330,4 @@ object TransitCorridorPlanner {
         return all.filterIndexed { index, _ -> index % stride == 0 }
     }
 
-    private fun minSampleDistance(a: List<LatLng>, b: List<LatLng>): Double {
-        var best = Double.POSITIVE_INFINITY
-        for (p in a) {
-            for (q in b) {
-                val d = p.distanceTo(q)
-                if (d < best) best = d
-                if (best <= CORRIDOR_TOLERANCE_METERS) return best
-            }
-        }
-        return best
-    }
 }

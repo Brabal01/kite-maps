@@ -19,7 +19,9 @@ private var transitOverlayCache: List<MapPolylineItem> = emptyList()
 private fun corridorOffsetPart(part: List<LatLng>, offsetPt: Double, zoom: Double): List<LatLng> {
     if (offsetPt == 0.0 || part.size < 2) return part
     val latRad = part.first().lat * kotlin.math.PI / 180.0
-    val meters = offsetPt * (156543.03392 * cos(latRad) / 2.0.pow(zoom))
+    // F3 review: carriageway-tight clamp (shared pure-core rule) — a band offset can
+    // never displace a line onto a parallel street.
+    val meters = TransitCorridorPlanner.geoOffsetMeters(offsetPt, zoom, part.first().lat)
     if (!meters.isFinite() || meters == 0.0) return part
     val cosLat = cos(latRad).coerceAtLeast(0.2)
     return part.mapIndexed { index, point ->
@@ -52,11 +54,13 @@ private fun transitNetworkPolylines(
 ): List<MapPolylineItem> {
     if (cacheKey == transitOverlayCacheKey) return transitOverlayCache
     val out = ArrayList<MapPolylineItem>()
-    val offsets = TransitCorridorPlanner.bandOffsets(lines, zoom)
-    // F3: deterministic mode draw order (metro first … ferry last) so a later mode's
-    // casing never hides an earlier mode's core on a shared corridor.
-    for (line in TransitCorridorPlanner.drawOrder(lines)) {
-        val style = TransitStyle.overviewLineStyle(line, colorMode, dark, satellite)
+    val street = TransitLayers.bandFor(zoom) == TransitZoomBand.STREET
+    // F3: deterministic mode draw order (metro first … ferry last); merged multi-mode
+    // lines expand into one band per active mode at street zoom so Bus never hides
+    // under Tram, with cased emphasis below street zoom.
+    for (band in TransitCorridorPlanner.bandsFor(lines, zoom)) {
+        val line = band.line
+        val style = TransitStyle.overviewLineStyle(line, colorMode, dark, satellite, modeOverride = band.mode)
         val key = TransitLayers.lineKey(line)
         val focused = focusedLineKey != null && key == focusedLineKey
         val alpha = when {
@@ -65,14 +69,17 @@ private fun transitNetworkPolylines(
             else -> 0.22
         }
         val width = if (focused) style.width * 1.4 else style.width
-        val offset = offsets[key] ?: 0.0
+        val offset = band.offsetPt
+        val compositeCasing = !street && TransitLayers.modesOf(line).size > 1
         for ((partIndex, part) in TransitLayers.parts(line).withIndex()) {
+            val coords = corridorOffsetPart(part, offset, zoom)
+            val baseId = TransitLayers.partKey(line, partIndex, part) + "#" + (band.mode?.key ?: "line")
+            // One policy for both engines: F3 overview colour/width/treatment (the native
+            // host scales width by the shared RouteLineScale on zoom, so a settled view
+            // never rebuilds for a pan or GPS tick).
             out += MapPolylineItem(
-                id = TransitLayers.partKey(line, partIndex, part),
-                coords = corridorOffsetPart(part, offset, zoom),
-                // One policy for both engines: F3 overview colour/width/treatment (the native
-                // host scales width by the shared RouteLineScale on zoom, so a settled view
-                // never rebuilds for a pan or GPS tick).
+                id = baseId,
+                coords = coords,
                 colorHex = style.color,
                 width = width,
                 dashed = style.dashed,
@@ -80,10 +87,27 @@ private fun transitNetworkPolylines(
                 routeIndex = -1,
                 revision = TransitLayers.partRevision(line, partIndex, part),
                 alpha = alpha,
-                casing = style.casing || focused,
+                casing = style.casing || style.waterRoute || compositeCasing || focused,
                 casingColorHex = style.casingColor,
                 offsetPt = offset,
             )
+            if (style.pairedEdge) {
+                // Rail-tie accent: dashed sleeper stroke on the continuous slate core.
+                out += MapPolylineItem(
+                    id = "$baseId#rail",
+                    coords = coords,
+                    colorHex = style.casingColor,
+                    width = width * 0.55,
+                    dashed = true,
+                    isAlternative = false,
+                    routeIndex = -1,
+                    revision = TransitLayers.partRevision(line, partIndex, part),
+                    alpha = alpha * 0.85,
+                    casing = false,
+                    casingColorHex = 0L,
+                    offsetPt = offset,
+                )
+            }
         }
     }
     transitOverlayCacheKey = cacheKey
@@ -391,7 +415,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 lines, s.transitLineColorMode, dark, s.satellite, cameraZoom,
                 focusedLineKey = model.transitFocusedLineKey,
                 suppressed = model.transitLine != null,
-            )
+            ) + ":" + if (TransitLayers.bandFor(cameraZoom) == TransitZoomBand.STREET) cameraZoom.toInt() else 0
         polylines += transitNetworkPolylines(
             lines, dark, cacheKey,
             colorMode = s.transitLineColorMode,

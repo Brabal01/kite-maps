@@ -592,6 +592,18 @@ class KiteMap(private val model: AppModel) {
         railWater.setFilter(eq(get("water"), literal(1)))
         railWater.minZoom = 10f; railWater.setProperties(visibility(Property.NONE))
         style.addLayerBelow(railWater, "vela-rail")
+        // F3 train paired-edge sleeper ties: dashed contrast stroke under the slate core,
+        // distinct from walking dots and approximate dashes (both live on other layers).
+        val railPaired = line("vela-rail-paired", "vela-rail", Color.GRAY, 3f).withProperties(
+            lineColor(toColor(get("caseColor"))),
+            lineOpacity(get("alpha")),
+            lineOffset(get("off")),
+            lineDasharray(arrayOf(0.3f, 1.4f)),
+            lineWidth(Expression(listOf("*", routeWidth(1f).json, get("wb2").json))),
+        )
+        railPaired.setFilter(eq(get("paired"), literal(1)))
+        railPaired.minZoom = 10f; railPaired.setProperties(visibility(Property.NONE))
+        style.addLayerBelow(railPaired, "vela-rail")
         // Label tiers are data, zoom is an expression: tier-1 trunks read at city overview,
         // tier-2 joins at LINE_LABEL_ZOOM — identical selection to the Apple pin plan.
         val railLabels = SymbolLayer("vela-rail-labels", "vela-rail").withProperties(
@@ -891,7 +903,7 @@ class KiteMap(private val model: AppModel) {
         visible(style, "vela-sat", s.satellite)
         visible(style, "vela-terrain", s.terrain && !s.satellite)
         val transitContext = !navigating || model.transitJourney != null
-        for (id in listOf("vela-rail", "vela-rail-case", "vela-rail-water", "vela-rail-labels", "vela-transit-dots")) visible(style, id, s.transitLines && transitContext)
+        for (id in listOf("vela-rail", "vela-rail-case", "vela-rail-water", "vela-rail-paired", "vela-rail-labels", "vela-transit-dots")) visible(style, id, s.transitLines && transitContext)
         val lineStopsOn = TransitLayers.lineOwnedStopsAllowed(
             m.cameraPosition.zoom, s.transitLines, s.transitStops, s.transitFilterModes,
         ) && transitContext
@@ -1112,11 +1124,15 @@ class KiteMap(private val model: AppModel) {
             tierByLine[keyOfLine] = label.tier to joined
         }
         val features = mutableListOf<Feature>()
-        val offsets = TransitCorridorPlanner.bandOffsets(lines, zoom)
         val badgeKeys = TransitCorridorPlanner.visibleBadgeKeys(lines, zoom)
-        for (line in TransitCorridorPlanner.drawOrder(lines)) {
+        val street = TransitLayers.bandFor(zoom) == TransitZoomBand.STREET
+        val labelledLines = mutableSetOf<String>()
+        for (band in TransitCorridorPlanner.bandsFor(lines, zoom, s.transitFilterModes)) {
+            val line = band.line
             val lineKey = TransitLayers.lineKey(line)
-            val overview = TransitStyle.overviewLineStyle(line, s.transitLineColorMode, dark, s.satellite)
+            val overview = TransitStyle.overviewLineStyle(
+                line, s.transitLineColorMode, dark, s.satellite, modeOverride = band.mode,
+            )
             val focused = model.transitFocusedLineKey != null && lineKey == model.transitFocusedLineKey
             val alpha = when {
                 model.transitFocusedLineKey == null -> overview.alpha
@@ -1124,21 +1140,24 @@ class KiteMap(private val model: AppModel) {
                 else -> 0.22
             }
             val coreWidth = if (focused) overview.width * 1.4 else overview.width
+            val compositeCasing = !street && TransitLayers.modesOf(line).size > 1
             val lineParts = TransitLayers.parts(line)
             val longest = lineParts.indices.maxByOrNull { Geo.length(lineParts[it]) } ?: -1
-            val badgeTier = if (lineKey in badgeKeys) tierByLine[lineKey] else null
+            val firstBand = labelledLines.add(lineKey)
+            val badgeTier = if (firstBand && lineKey in badgeKeys) tierByLine[lineKey] else null
             val (tier, label) = badgeTier ?: (0 to "")
             for ((index, part) in lineParts.withIndex()) {
                 features += polyline(part, mapOf(
-                    "id" to TransitLayers.partKey(line, index, part),
+                    "id" to TransitLayers.partKey(line, index, part) + "#" + (band.mode?.key ?: "line"),
                     "color" to hex(overview.color),
                     "wb" to coreWidth,
                     "wb2" to coreWidth + 2.2,
-                    "off" to (offsets[lineKey] ?: 0.0),
+                    "off" to band.offsetPt,
                     "alpha" to alpha,
-                    "cased" to if (overview.casing || focused) 1 else 0,
+                    "cased" to if (overview.casing || overview.waterRoute || compositeCasing || focused) 1 else 0,
                     "caseColor" to hex(overview.casingColor),
                     "water" to if (overview.waterRoute) 1 else 0,
+                    "paired" to if (overview.pairedEdge) 1 else 0,
                     "trunk" to if (TransitLayers.isTrunk(line)) 1 else 0,
                     "tier" to if (index == longest) tier else 0,
                     "label" to if (index == longest) label else "",
@@ -2784,6 +2803,11 @@ class KiteMap(private val model: AppModel) {
         if (model.settings.transitLines && model.transitLine == null && model.directions == null && model.nav == null) {
             val zoom = map?.cameraPosition?.zoom ?: 14.0
             val services = TransitCorridorPlanner.servicesAt(at, transitLineItems(), zoom)
+            if (services.isEmpty()) {
+                // F3 review: blank-map tap releases focus/chooser instead of trapping dimming.
+                model.clearTransitLineFocus()
+                model.dismissCorridorChoices()
+            }
             if (services.isNotEmpty()) {
                 haptic()
                 if (services.size == 1) {
