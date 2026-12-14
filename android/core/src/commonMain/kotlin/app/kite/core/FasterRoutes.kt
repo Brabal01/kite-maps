@@ -112,3 +112,63 @@ object FasterRoutes {
     private fun better(a: FasterChoice, b: FasterChoice, candidates: List<FasterCandidate>): Boolean =
         candidates[a.index].durationSeconds < candidates[b.index].durationSeconds
 }
+
+/**
+ * E2 automatic-offer credibility gate (pure core). [FasterRoutes.choose] stays the
+ * comparison engine; this decides whether a choice may interrupt the driver at all:
+ * only [FasterKind.FASTER] with at least [MIN_SAVING_SECONDS] saved AND a credible gain
+ * (at least [MIN_RELATIVE_GAIN] of the remaining duration, or at least
+ * [MIN_ABSOLUTE_SECONDS] outright). SAME/APPROX and ETA wobble never interrupt.
+ */
+object FasterOfferPolicy {
+    const val MIN_SAVING_SECONDS = 60.0
+    const val MIN_RELATIVE_GAIN = 0.05
+    const val MIN_ABSOLUTE_SECONDS = 180.0
+
+    fun isCredible(choice: FasterChoice, referenceSeconds: Double): Boolean {
+        if (choice.kind != FasterKind.FASTER) return false
+        val saving = choice.savingSeconds
+        if (!saving.isFinite() || saving < MIN_SAVING_SECONDS) return false
+        if (saving >= MIN_ABSOLUTE_SECONDS) return true
+        return referenceSeconds > 0.0 && saving / referenceSeconds >= MIN_RELATIVE_GAIN
+    }
+}
+
+/**
+ * E2 offer rate limiting (pure core, clock injected): a rejected signature cools down
+ * for [REJECTION_COOLDOWN_MS], and any shown offer starts a global cooldown so dismissals
+ * and expiries cannot re-trigger a stream of cards. [reset] on route adoption.
+ */
+class FasterOfferLimiter(
+    private val globalCooldownMs: Long = GLOBAL_COOLDOWN_MS,
+    private val rejectionCooldownMs: Long = REJECTION_COOLDOWN_MS,
+) {
+    private val rejectedAtMs = mutableMapOf<String, Long>()
+    private var lastOfferAtMs: Long? = null
+
+    fun canOffer(signature: String, nowMs: Long): Boolean {
+        val rejectedAt = rejectedAtMs[signature]
+        if (rejectedAt != null && nowMs - rejectedAt in 0 until rejectionCooldownMs) return false
+        val last = lastOfferAtMs
+        if (last != null && nowMs - last in 0 until globalCooldownMs) return false
+        return true
+    }
+
+    fun recordOffer(nowMs: Long) {
+        lastOfferAtMs = nowMs
+    }
+
+    fun recordRejection(signature: String, nowMs: Long) {
+        rejectedAtMs[signature] = nowMs
+    }
+
+    fun reset() {
+        rejectedAtMs.clear()
+        lastOfferAtMs = null
+    }
+
+    companion object {
+        const val GLOBAL_COOLDOWN_MS = 5 * 60_000L
+        const val REJECTION_COOLDOWN_MS = 10 * 60_000L
+    }
+}

@@ -273,6 +273,7 @@ class KiteMap(private val model: AppModel) {
 
     /** The camera stopped moving: fetch what the new view needs and redraw. */
     fun cameraIdle() {
+        model.onPlanningViewportChanged()
         val m = map ?: return
         loadCameras(m); loadWazeCameras(m); loadSurveillance(m); loadWaze(m); loadLiveCams(m)
         render(); loadRail(m); loadTransitStops(m); loadTransitVehicles(m); noteHeading(m)

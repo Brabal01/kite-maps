@@ -1086,7 +1086,27 @@ fun TripBody(model: AppModel) {
                 TripScheduleControl(model, d)
                 ScheduleNotice(model, d, r)
                 RouteOptionsNotice(model, r)
-                if (r.mode == TravelMode.DRIVE) TrafficCoverageRow(d.trafficCoverage)
+                if (r.mode == TravelMode.DRIVE) {
+                    DataStatusControl(model.planningDataStatus())
+                    val delaySummary = remember(r.id, r.measuredTrafficSpans, r.trafficSpans, r.trafficSeconds, model.routeReports) {
+                        TrafficDelayPlanner.summarize(
+                            r, RouteTraffic.intervals(r),
+                            Waze.project(model.routeReports, r.polyline), nowMillis(),
+                        )
+                    }
+                    TrafficDelayCard(delaySummary) {
+                        delaySummary.primary?.let { section ->
+                            val cum = Geo.cumulative(r.polyline)
+                            model.inspectTrafficSection(
+                                listOf(
+                                    Geo.point(r.polyline, section.startMeters, cum),
+                                    section.coord,
+                                    Geo.point(r.polyline, section.endMeters, cum),
+                                )
+                            )
+                        }
+                    }
+                }
                 if (r.mode == TravelMode.DRIVE) RouteCharges(r)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val best = d.current.minOfOrNull { it.durationSeconds } ?: r.durationSeconds

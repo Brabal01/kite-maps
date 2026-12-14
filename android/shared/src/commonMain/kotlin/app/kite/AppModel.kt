@@ -3588,8 +3588,74 @@ class AppModel {
 
     /** The native renderer reports that it is on screen and its camera is usable. */
     fun onMapCameraSettled() {
+        onPlanningViewportChanged()
         tryApplyPendingRecenter()
         flushPendingRouteFit()
+    }
+
+    /**
+     * E4: the user panned the planned/active route — tell the prefetch which windows are
+     * visible so viewport-first prioritization serves them next (both renderers).
+     */
+    fun onPlanningViewportChanged() {
+        if (directions == null && nav == null) return
+        val b = map?.visibleBounds ?: return
+        RouteSignalPrefetch.prioritizeViewport(
+            SignalBounds(north = b.latitudeNorth, east = b.longitudeEast, south = b.latitudeSouth, west = b.longitudeWest)
+        )
+    }
+
+    /**
+     * E3: frame one affected traffic section. During guidance following stands down first
+     * (Back-to-navigation/recenter owns the return); in planning the sheet insets apply.
+     * Manual pan afterwards is preserved by the normal camera-ownership rules.
+     */
+    fun inspectTrafficSection(points: List<LatLng>) {
+        if (points.isEmpty()) return
+        val n = nav
+        if (n != null) {
+            n.following = false
+            frame(
+                points,
+                top = (navHeaderHeightDp + 12f).toInt(),
+                bottom = (navPanelHeightDp + 24f).toInt(),
+                left = 36, right = 36,
+            )
+        } else {
+            val top = directionsTopInsetDp.toInt()
+                .coerceIn(96, (mapHeightDp * 0.45f).toInt().coerceAtLeast(96))
+            val bottom = directionsPeekInsetDp.toInt()
+                .coerceIn(150, (mapHeightDp * 0.62f).toInt().coerceAtLeast(150))
+            frame(points, top = top, bottom = bottom, left = 36, right = 36)
+        }
+    }
+
+    /** E6: planning data-status snapshot (routing/traffic/signals/incidents, honest states). */
+    fun planningDataStatus(): DataStatusSnapshot {
+        val d = directions
+        val route = d?.route
+        val reported = routeReports
+        return DataStatus.build(
+            traffic = d?.trafficCoverage
+                ?: RouteTrafficCoverage(TrafficCoverageStatus.UNAVAILABLE, null, null, 0),
+            signalsStatus = RouteSignalPrefetch.status,
+            signalsUpdatedAtMs = RouteSignalPrefetch.lastUpdatedAtMs,
+            incidentsState = when {
+                !AppSettings.wazeOn -> DataSourceState.OFF
+                reported.isEmpty() -> DataSourceState.UNAVAILABLE
+                reported.any { nowMillis() - it.reportedAtMillis in 0..300_000L } -> DataSourceState.LIVE
+                else -> DataSourceState.STALE
+            },
+            incidentsUpdatedAtMs = reported.maxOfOrNull { it.reportedAtMillis },
+            incidentsReason = null,
+            routingAvailable = route != null && route.polyline.size >= 2,
+            routingAttribution = when (route?.source) {
+                "google" -> "Google Maps"
+                "apple" -> "Apple Maps"
+                else -> "OpenStreetMap"
+            },
+            nowMillis = nowMillis(),
+        )
     }
 
     private fun mapReadyForCamera(): Boolean = map?.let { it.isReady && mapLaidOut } == true

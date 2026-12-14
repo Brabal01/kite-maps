@@ -794,7 +794,21 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                         }
                                     }
                                 }
-                                if (nav.route.mode == TravelMode.DRIVE) TrafficCoverageRow(nav.trafficCoverage)
+                                if (nav.route.mode == TravelMode.DRIVE) {
+                                    DataStatusControl(nav.dataStatus)
+                                    TrafficDelayCard(nav.trafficDelaySummary) {
+                                        nav.trafficDelaySummary.primary?.let { section ->
+                                            val cum = Geo.cumulative(nav.route.polyline)
+                                            model.inspectTrafficSection(
+                                                listOf(
+                                                    Geo.point(nav.route.polyline, section.startMeters, cum),
+                                                    section.coord,
+                                                    Geo.point(nav.route.polyline, section.endMeters, cum),
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
                                 // Stage B: the actual route/guidance provider stays visible in guidance,
                                 // including a Valhalla bundle standing in for an Apple plan.
                                 Text(listOfNotNull(routeSourceLabel(nav.route), nav.route.trafficAttribution).joinToString(" · "),
@@ -1244,31 +1258,108 @@ private fun RowScope.TripAction(icon: ImageVector, title: String, onClick: () ->
 }
 
 /**
- * E1 explicit traffic coverage row: one compact, honest status line (live/clear/partial/
- * stale/unavailable/off) with attribution when a real source supplied it. Never invents
- * congestion from whole-route ETA; shown in planner + expanded trip sheet, never collapsed HUD.
+ * E6 compact data-status control: one honest row (driven by the traffic entry) that
+ * expands in place to every source's state, last update and required attribution.
+ * Shown in the planner driving summary and the expanded trip sheet — never collapsed HUD.
  */
 @Composable
-fun TrafficCoverageRow(coverage: RouteTrafficCoverage) {
-    val (icon, tint) = when (coverage.status) {
-        TrafficCoverageStatus.LIVE_CONGESTED -> Icons.Filled.Warning to hex(0xE37400)
-        TrafficCoverageStatus.LIVE_CLEAR -> Icons.Filled.CheckCircle to Vela.open
-        TrafficCoverageStatus.STALE -> Icons.Filled.History to secondaryText
-        TrafficCoverageStatus.DISABLED -> Icons.Filled.Block to secondaryText
-        TrafficCoverageStatus.PARTIAL, TrafficCoverageStatus.UNAVAILABLE -> Icons.Filled.Info to secondaryText
+fun DataStatusControl(snapshot: DataStatusSnapshot) {
+    var expanded by remember { mutableStateOf(false) }
+    val traffic = snapshot.entry(DataStatusSnapshot.TRAFFIC)
+    val (icon, tint) = when (traffic?.state) {
+        DataSourceState.LIVE -> Icons.Filled.Warning to hex(0xE37400)
+        DataSourceState.CLEAR -> Icons.Filled.CheckCircle to Vela.open
+        DataSourceState.STALE -> Icons.Filled.History to secondaryText
+        DataSourceState.OFF -> Icons.Filled.Block to secondaryText
+        else -> Icons.Filled.Info to secondaryText
     }
-    Row(
+    val header = when (traffic?.state) {
+        DataSourceState.LIVE -> NavText.trafficCoverage(TrafficCoverageStatus.LIVE_CONGESTED)
+        DataSourceState.CLEAR -> NavText.trafficCoverage(TrafficCoverageStatus.LIVE_CLEAR)
+        DataSourceState.PARTIAL -> NavText.trafficCoverage(TrafficCoverageStatus.PARTIAL)
+        DataSourceState.STALE -> NavText.trafficCoverage(TrafficCoverageStatus.STALE)
+        DataSourceState.OFF -> NavText.trafficCoverage(TrafficCoverageStatus.DISABLED)
+        else -> NavText.trafficCoverage(TrafficCoverageStatus.UNAVAILABLE)
+    }
+    Column(
         Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                .semantics {
+                    contentDescription = header
+                    stateDescription = if (expanded) NavText.upcomingStepsExpanded else NavText.upcomingStepsCollapsed
+                }
+                .tap { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
+            Text(
+                header,
+                fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                null, tint = secondaryText, modifier = Modifier.size(18.dp),
+            )
+        }
+        if (expanded) {
+            snapshot.entries.forEach { entry ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            NavText.dataSourceLabel(entry.id),
+                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
+                        )
+                        val detail = listOfNotNull(
+                            entry.lastUpdateMillis?.let { "${NavText.lastUpdate} ${Fmt.time(it)}" },
+                            entry.reason,
+                            entry.attribution,
+                        ).joinToString(" · ")
+                        if (detail.isNotBlank()) {
+                            Text(detail, fontSize = 11.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Text(
+                        NavText.dataSourceState(entry.state),
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold, color = secondaryText, maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** E3 tappable delay summary: credible delay + affected distance; tap frames the section. */
+@Composable
+fun TrafficDelayCard(summary: TrafficDelaySummary, onInspect: () -> Unit) {
+    val primary = summary.primary ?: return
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).glass(RoundedCornerShape(14.dp))
+            .semantics { contentDescription = NavText.trafficDelay(summary.totalDelaySeconds?.let { Fmt.shortDuration(it) }, Fmt.distance(summary.affectedMeters)) }
+            .tap(onInspect)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
-        Text(
-            NavText.trafficCoverage(coverage.status) +
-                (coverage.attribution?.let { " · $it" } ?: ""),
-            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText,
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
+        Icon(Icons.Filled.Warning, null, tint = hex(0xE37400), modifier = Modifier.size(17.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                NavText.trafficDelay(summary.totalDelaySeconds?.let { Fmt.shortDuration(it) }, Fmt.distance(summary.affectedMeters)),
+                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2,
+            )
+            primary.label?.let { label ->
+                Text(label, fontSize = 11.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -1887,13 +1978,14 @@ fun fasterFacts(o: FasterOffer): List<Pair<String, Boolean>> {
     // Under a quarter of a mile either way isn't worth a word.
     if (abs(o.extraMeters) >= 400) {
         val d = Fmt.distance(abs(o.extraMeters))
-        out += if (o.extraMeters > 0) "$d longer" to true else "$d shorter" to false
+        out += if (o.extraMeters > 0) NavText.pick("$d delší", "$d longer") to true
+        else NavText.pick("$d kratší", "$d shorter") to false
     }
     o.newCharges.forEach { out += it to true }
     return out
 }
 
-/** A faster route found on the way, in place of the trip bar: keep yours or take it. Left alone, it's taken. */
+/** A faster route found on the way, in place of the trip bar: keep yours or take it. Left alone, it expires untouched. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) {
@@ -1908,16 +2000,20 @@ fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) 
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val title = when (offer.kind) {
-                FasterKind.SAME -> "Another route · same speed"
-                FasterKind.APPROX -> "Another route · about the same speed"
-                FasterKind.FASTER -> "Different route · saves ${offer.minutes} min"
+                FasterKind.SAME -> NavText.pick("Jiná trasa · stejně rychle", "Another route · same speed")
+                FasterKind.APPROX -> NavText.pick("Jiná trasa · přibližně stejně rychle", "Another route · about the same speed")
+                FasterKind.FASTER -> NavText.pick("Jiná trasa · ušetří ${offer.minutes} min", "Different route · saves ${offer.minutes} min")
             }
             Text(title, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 2,
                 softWrap = true, overflow = TextOverflow.Ellipsis)
             // A countdown, so it's clear how long there is to decide. Expiry never takes it.
             var secs by remember(offer) { mutableStateOf(max(0L, (offer.untilMillis - nowMillis() + 999) / 1000)) }
             LaunchedEffect(offer) { while (secs > 0) { delay(1000); secs = max(0L, (offer.untilMillis - nowMillis() + 999) / 1000) } }
-            Text((offer.via?.let { "via $it · " } ?: "") + (if (secs > 0) "offer expires in $secs s" else "offer expired"), fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            Text(
+                (offer.via?.let { "${NavText.pick("přes", "via")} $it · " } ?: "") +
+                    (if (secs > 0) NavText.pick("nabídka vyprší za $secs s", "offer expires in $secs s")
+                    else NavText.pick("nabídka vypršela", "offer expired")),
+                fontSize = 16.sp, fontWeight = FontWeight.Bold,
                 color = Vela.accentText(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         // What else changes: only shown when something does, so a plain faster way looks as before.
@@ -1929,7 +2025,7 @@ fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) 
                     Row(Modifier.height(32.dp).clip(CircleShape).background(if (warn) Vela.warnFill(dark) else Vela.chip(dark)).padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         val c = if (warn) Vela.warnText(dark) else primaryText
-                        Icon(if (text.endsWith("longer") || text.endsWith("shorter")) Icons.Filled.SwapHoriz else if (text in offer.newZones) Icons.Filled.Eco else Icons.Filled.CurrencyPound, null,
+                        Icon(if (text.endsWith("longer") || text.endsWith("shorter") || text.endsWith("delší") || text.endsWith("kratší")) Icons.Filled.SwapHoriz else if (text in offer.newZones) Icons.Filled.Eco else Icons.Filled.CurrencyPound, null,
                             tint = c, modifier = Modifier.size(17.dp))
                         Text(text, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = c, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -1941,10 +2037,10 @@ fun FasterRouteCard(offer: FasterOffer, onKeep: () -> Unit, onTake: () -> Unit) 
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.weight(1f).heightIn(min = 60.dp).clip(CircleShape).background(Vela.chip(dark)).tap(onKeep).padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Text("Stay on route", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(NavText.pick("Ponechat aktuální", "Keep current"), fontSize = 19.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Box(Modifier.weight(1f).heightIn(min = 60.dp).clip(CircleShape).background(Vela.accent(dark)).tap(onTake).padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Text("Use it", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(NavText.pick("Přepnout trasu", "Switch route"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -2715,18 +2811,11 @@ private fun ProgressStrip(left: Float, height: Dp) {
     }
 }
 
-/** "Reported 12 min ago". */
+/** Localized freshness phrase only ("3 min ago" / "před 3 min"); callers prefix the source. */
 val WazeAlert.reportedText: String
-    get() {
-        val mins = max(((nowMillis() - reportedAtMillis) / 60_000).toInt(), 0)
-        val w = when {
-            mins < 1 -> "just now"
-            mins < 60 -> "$mins min ago"
-            mins < 1440 -> "${mins / 60} h ago"
-            else -> "${mins / 1440} d ago"
-        }
-        return "Reported $w"
-    }
+    get() = RoadIncidentFilter.freshnessPhrase(
+        reportedAtMillis, nowMillis(), AppLanguageChoice.language == AppLanguage.CS,
+    )
 
 /** A traffic jam ahead, kept small and calm just under the turn banner: "Standstill traffic in 140 yd". */
 @Composable
@@ -2747,7 +2836,7 @@ fun WazeCard(ahead: WazeAhead) {
     val a = ahead.alert
     // A report first seen right on top of you has no distance to count down from: show the bar empty.
     val left = if (ahead.startMeters > 0) (ahead.meters / ahead.startMeters).coerceIn(0.0, 1.0).toFloat() else 0f
-    val detail = listOfNotNull(a.reportedText, if (a.thumbsUp > 0) "${a.thumbsUp} 👍" else null, a.street).joinToString(" · ")
+    val detail = listOfNotNull("Waze", a.reportedText, if (a.thumbsUp > 0) "${a.thumbsUp} 👍" else null, a.street).joinToString(" · ")
     val fill = hex(MapIcons.wazeColor(a.kind))
     val shape = RoundedCornerShape(26.dp)
     Column(Modifier.fillMaxWidth().shadow(3.dp, shape).clip(shape).background(fill).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2796,7 +2885,7 @@ fun WazeInfoCard(alert: WazeAlert, close: () -> Unit) {
         WazeBadge(alert.kind, 40.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(alert.title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText)
-            Text(listOfNotNull(alert.street, alert.reportedText).joinToString(" · "), fontSize = KType.subheadline, color = secondaryText)
+            Text(listOfNotNull("Waze", alert.street, alert.reportedText).joinToString(" · "), fontSize = KType.subheadline, color = secondaryText)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (alert.thumbsUp > 0) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.ThumbUp, null, tint = secondaryText, modifier = Modifier.size(12.dp))
@@ -2889,7 +2978,7 @@ fun RouteWazeSummary(route: Route, onShow: ((WazeAlert) -> Unit)? = null, onFoun
                         WazeBadge(a.kind, 34.dp)
                         Column(Modifier.weight(1f)) {
                             Text("${Fmt.distance(along)} along the way", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = primaryText)
-                            Text(listOfNotNull(a.street, a.reportedText).joinToString(" · "), fontSize = 15.sp, color = secondaryText)
+                            Text(listOfNotNull("Waze", a.street, a.reportedText).joinToString(" · "), fontSize = 15.sp, color = secondaryText)
                         }
                         Icon(Icons.Filled.Map, null, tint = secondaryText, modifier = Modifier.size(20.dp))
                     }

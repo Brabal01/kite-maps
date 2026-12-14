@@ -202,6 +202,43 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     var onEstimate: ((Fix) -> Unit)? = null
     /** A clearly faster way found on the way, offered on a card before it's taken. */
     var fasterOffer by mutableStateOf<FasterOffer?>(null); private set
+    /** E2: automatic-offer rate limiting (rejection + global cooldowns). */
+    private val fasterLimiter = FasterOfferLimiter()
+    /** E6: last time signal evidence actually landed (for the data-status control). */
+    private var lastSignalsAtMs: Long? = null
+
+    /** E6: honest aggregated data-status snapshot for the expanded trip details. */
+    val dataStatus: DataStatusSnapshot
+        get() = DataStatus.build(
+            traffic = trafficCoverage,
+            signalsStatus = RouteSignalPrefetch.status,
+            signalsUpdatedAtMs = lastSignalsAtMs ?: RouteSignalPrefetch.lastUpdatedAtMs,
+            incidentsState = when {
+                !AppSettings.wazeOn -> DataSourceState.OFF
+                wazeLoading -> DataSourceState.LOADING
+                routeWaze.isEmpty() -> DataSourceState.UNAVAILABLE
+                routeWaze.any { now() - it.alert.reportedAtMillis in 0..300_000L } -> DataSourceState.LIVE
+                else -> DataSourceState.STALE
+            },
+            incidentsUpdatedAtMs = routeWaze.maxOfOrNull { it.alert.reportedAtMillis },
+            incidentsReason = null,
+            routingAvailable = route.polyline.size >= 2,
+            routingAttribution = when (route.source) {
+                "google" -> "Google Maps"
+                "apple" -> "Apple Maps"
+                else -> "OpenStreetMap"
+            },
+            nowMillis = now(),
+        )
+
+    /** E3: credible delay summary for the accepted route right now (pure read). */
+    val trafficDelaySummary: TrafficDelaySummary
+        get() = TrafficDelayPlanner.summarize(
+            route,
+            RouteTraffic.intervals(route, progress?.alongMeters ?: 0.0),
+            routeWaze,
+            now(),
+        )
     private var fasterRoute: Route? = null
     /** Less prominent geometry of the optional route, for both renderers while the card is up. */
     val fasterGeometry: List<LatLng>? get() = fasterRoute?.polyline
@@ -426,6 +463,8 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     }
 
     init {
+        // E6: frame 0 coverage reflects route0's actual spans/fetch state immediately.
+        refreshTrafficCoverage()
         Voice.warmUp()
         if (quiet) {
             // A transit ride follows the provider geometry without turn voice or driving alerts.
@@ -1192,6 +1231,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         val merged = Signals.mergeSignals(routeSignals, incoming)
         if (merged != routeSignals) {
             routeSignals = merged
+            lastSignalsAtMs = now()
             camerasTick++
         }
     }
@@ -1377,7 +1417,9 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             }
             val merged = linkedMapOf<String, WazeAlert>()
             for (a in closureAlerts + liveAlerts) merged[a.id] = a
-            routeWaze = Waze.project(merged.values.toList(), line)
+            // E5: direction + per-kind freshness + spatial/kind dedup before anything alerts.
+            routeWaze = RoadIncidentFilter.filter(Waze.project(merged.values.toList(), line), line, now())
+                .map { PlacedAlert(it.alert, it.alongMeters) }
         }
     }
 
@@ -1784,6 +1826,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
                 rejectedSignature = rejectedAlternative,
             )
             if (choice == null) return@launch
+            // E2: only a credible saving may interrupt, and only within the offer limiter.
+            // Waypoints/avoidances/route options were already preserved in the request above.
+            if (!FasterOfferPolicy.isCredible(choice, nowP.remainingSeconds)) return@launch
+            if (!fasterLimiter.canOffer(choice.signature, now())) return@launch
             val fresh = comparable[choice.index]
             offerFaster(fresh, choice, nowP)
         }
@@ -1810,6 +1856,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         )
         fasterRoute = fresh
         fasterOffer = offer
+        fasterLimiter.recordOffer(now())
         when (choice.kind) {
             FasterKind.SAME -> speak("Another route takes the same time. Tap Use it to take it.")
             FasterKind.APPROX -> speak("Another route takes about the same time.")
@@ -1821,6 +1868,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             if (fasterOffer === offer) {
                 fasterOffer = null
                 fasterRoute = null
+                fasterLimiter.recordRejection(offer.signature, now())
                 trafficAt = now() + 600_000
             }
         }
@@ -1841,6 +1889,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     /** "Stay on route": keep this route, and don't offer the same alternative again for a while. */
     fun keepRoute() {
         rejectedAlternative = fasterOffer?.signature
+        fasterOffer?.signature?.let { fasterLimiter.recordRejection(it, now()) }
         fasterOffer = null
         fasterRoute = null
         trafficAt = now() + 600_000
@@ -2384,6 +2433,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         // E1: coverage resets with the route; the next flow fetch re-verifies it.
         lastTrafficFetch = null
         refreshTrafficCoverage()
+        fasterLimiter.reset()
         // A route adopted from here resolves the deviation that asked for it. A genuinely new
         // off-route after this point must not wait out the old 8-second cooldown.
         reroutePolicy.resolved()

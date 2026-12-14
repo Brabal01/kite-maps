@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,7 +44,7 @@ import kotlin.coroutines.coroutineContext
  */
 object RouteSignalPrefetch {
 
-    enum class Status { IDLE, LOADING, READY, READY_FROM_CACHE, NO_EVIDENCE, FAILED }
+    enum class Status { IDLE, LOADING, READY, PARTIAL, READY_FROM_CACHE, NO_EVIDENCE, FAILED }
 
     /** One batch's ending: merged evidence, batch completeness, and coverage reached. */
     data class DetailedResult(
@@ -66,6 +67,49 @@ object RouteSignalPrefetch {
     private var coveredUntil = -1.0
     private var totalMeters = 0.0
     private var retryAfterMeters = 0.0
+    private var retryAfterAtMs: Long = 0L
+    private var retryAttempt: Int = 0
+    private var retryJob: Job? = null
+    private var ownerScope: CoroutineScope? = null
+    private var pendingViewport: SignalBounds? = null
+
+    /** When the newest signal evidence actually landed (epoch ms), null before any. */
+    var lastUpdatedAtMs: Long? = null
+        private set
+
+    /** Bounded exponential retry delay: 15s, 30s, then 60s capped. */
+    fun retryDelayMs(attempt: Int): Long = when {
+        attempt <= 1 -> 15_000L
+        attempt == 2 -> 30_000L
+        else -> 60_000L
+    }
+
+    /**
+     * E4 window prioritization (pure): unanswered windows inside the visible viewport
+     * first (panning kilometres ahead stays instant), then near-term windows ahead of
+     * [nearMeters], then the rest in plan order. Answered windows never reappear.
+     */
+    fun prioritizeWindows(
+        windows: List<Pair<Double, List<LatLng>>>,
+        answered: Set<Double>,
+        nearMeters: Double,
+        viewport: SignalBounds?,
+    ): List<Pair<Double, List<LatLng>>> {
+        val outstanding = windows.filterNot { it.first in answered }
+        val visible = outstanding.filter { w -> viewport != null && w.second.any { viewport.contains(it) } }
+        val visibleStarts = visible.mapTo(mutableSetOf()) { it.first }
+        val near = outstanding.filter {
+            it.first !in visibleStarts && it.first >= nearMeters - 1.0 && it.first <= nearMeters + NEAR_WINDOW_METERS
+        }
+        val nearStarts = near.mapTo(mutableSetOf()) { it.first }
+        val rest = outstanding.filter { it.first !in visibleStarts && it.first !in nearStarts }
+        return visible + near + rest
+    }
+
+    /** E4: the renderer reports the currently visible map bounds (pan-ahead priority). */
+    fun prioritizeViewport(bounds: SignalBounds?) {
+        pendingViewport = bounds
+    }
 
     var status: Status = Status.IDLE
         private set
@@ -73,10 +117,13 @@ object RouteSignalPrefetch {
     private fun statusText(): String = when (status) {
         Status.IDLE, Status.LOADING -> status.name.lowercase()
         Status.READY -> "ready(${ready.size})"
+        Status.PARTIAL -> "partial(${ready.size})"
         Status.READY_FROM_CACHE -> "cache(${ready.size})"
         Status.NO_EVIDENCE -> "no-evidence"
         Status.FAILED -> "failed"
     }
+
+    private const val NEAR_WINDOW_METERS = 5_000.0
 
     /** Concise, coordinate-free diagnostics for the renderer signal logs. */
     fun diagnostics(): String =
@@ -103,16 +150,20 @@ object RouteSignalPrefetch {
                 Overpass.signalWindows(route.polyline)
             }.also { plannedWindows = it }
             val outstanding = plan.filterNot { it.first in answered }
-            val batch = outstanding.filter { it.first >= fromMeters - 1.0 }.take(Overpass.SIGNAL_BATCH_WINDOWS)
+            // E4: viewport windows first (pan-ahead), then near-term from the frontier,
+            // then the rest — bounded to one batch, answered windows never refetched.
+            val batch = prioritizeWindows(outstanding, answered, nearMeters = fromMeters,
+                viewport = pendingViewport).take(Overpass.SIGNAL_BATCH_WINDOWS)
             val response = Overpass.signalsAlongRoute(route.polyline, onWindow, fromMeters = fromMeters,
                 planned = batch, onAnswered = { answered.add(it) })
             if (response == null) null else {
                 val remaining = outstanding.filterNot { it.first in answered }
-                val next = remaining.firstOrNull { it.first > (batch.lastOrNull()?.first ?: fromMeters) }
                 DetailedResult(
-                    response.signals, complete = next != null || remaining.isEmpty(),
+                    response.signals, complete = batch.all { it.first in answered },
                     exhausted = remaining.isEmpty(),
-                    coveredUntilMeters = next?.first ?: remaining.firstOrNull()?.first ?: response.totalMeters,
+                    // Contiguous coverage ends at the first still-open hole, wherever the
+                    // prioritized batches have already reached beyond it.
+                    coveredUntilMeters = remaining.minOfOrNull { it.first } ?: response.totalMeters,
                     totalMeters = response.totalMeters,
                 )
             }
@@ -124,6 +175,7 @@ object RouteSignalPrefetch {
     }
 
     fun warm(scope: CoroutineScope, route: Route, onReady: (() -> Unit)? = null) {
+        ownerScope = scope
         if (key == route.id && job != null) {
             // Keep the newest repaint request and let the running batches honour it.
             // A caller that passes no callback must not clobber one already registered
@@ -146,6 +198,12 @@ object RouteSignalPrefetch {
         plannedWindows = null
         answered.clear()
         retryAfterMeters = 0.0
+        retryAfterAtMs = 0L
+        retryAttempt = 0
+        retryJob?.cancel()
+        retryJob = null
+        pendingViewport = null
+        lastUpdatedAtMs = null
         totalMeters = if (route.polyline.size >= 2) Geo.length(route.polyline) else 0.0
         status = Status.LOADING
         if (onReady != null) readyCallback = onReady
@@ -180,6 +238,7 @@ object RouteSignalPrefetch {
 
     /** Subscribe to the running generation, or resume a failed stretch after backoff. */
     fun extend(scope: CoroutineScope, route: Route, nearMeters: Double, onReady: (() -> Unit)? = null) {
+        ownerScope = scope
         if (key != route.id || job != null) {
             warm(scope, route, onReady)
             return
@@ -188,10 +247,17 @@ object RouteSignalPrefetch {
             onReady?.invoke()
             return
         }
-        if (nearMeters < retryAfterMeters) {
+        // E4 backoff gate: retry when progress passes the meter backoff OR the timed
+        // backoff expires — whichever comes first. Standing still retries by time alone;
+        // moving retries by progress (existing contract), never hammering the source.
+        val progressDue = nearMeters >= retryAfterMeters
+        val timeDue = retryAttempt == 0 || nowMillis() >= retryAfterAtMs
+        if (!progressDue && !timeDue) {
             onReady?.invoke()
             return
         }
+        retryJob?.cancel()
+        retryJob = null
         if (onReady != null) readyCallback = onReady
         job = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -207,10 +273,43 @@ object RouteSignalPrefetch {
         job?.start()
     }
 
+    /**
+     * E4 timed retry: after [retryDelayMs] (15s -> 30s -> 60s capped) re-enter the batch
+     * loop if this route is still current and no slice is already running. This is what
+     * lets a standing-still planner/Start recover from a transient failure; progress-based
+     * retries through [extend] remain the fast path while moving. Cancelled with the route.
+     */
+    private fun scheduleTimedRetry(route: Route) {
+        val scope = ownerScope ?: return
+        retryAttempt++
+        retryAfterAtMs = nowMillis() + retryDelayMs(retryAttempt)
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            delay(retryDelayMs(retryAttempt))
+            if (key == route.id && job == null &&
+                (status == Status.FAILED || status == Status.PARTIAL || status == Status.READY_FROM_CACHE)
+            ) {
+                job = scope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        runBatches(route)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (key == route.id && coveredUntil < 0.0) publishCacheOrFailure(route)
+                    } finally {
+                        if (job === coroutineContext[Job]) job = null
+                    }
+                }
+                job?.start()
+            }
+        }
+    }
+
     private suspend fun runBatches(route: Route) {
         while (key == route.id) {
             val from = if (coveredUntil < 0.0) 0.0 else coveredUntil
             if (totalMeters > 0.0 && from >= totalMeters - 1.0) break
+            val answeredBefore = answered.size
             val result = try {
                 detailedFetcher(route, from) { piece ->
                     coroutineContext.ensureActive()
@@ -226,6 +325,7 @@ object RouteSignalPrefetch {
             if (result == null) {
                 if (coveredUntil < 0.0) publishCacheOrFailure(route)
                 retryAfterMeters = coveredUntil.coerceAtLeast(0.0) + RETRY_BACKOFF_METERS
+                scheduleTimedRetry(route)
                 break
             }
             if (result.coveredUntilMeters >= 0.0) {
@@ -235,9 +335,11 @@ object RouteSignalPrefetch {
             if (result.signals.isNotEmpty()) {
                 ready = Signals.mergeSignals(ready, result.signals)
                 loaded = true
+                lastUpdatedAtMs = nowMillis()
                 status = Status.READY
                 readyCallback?.invoke()
-            } else if (result.complete && ready.isEmpty()) {
+            } else if (result.complete && result.exhausted && ready.isEmpty()) {
+                // Answered-empty is evidence only once every window has answered.
                 loaded = true
                 status = Status.NO_EVIDENCE
             }
@@ -246,23 +348,34 @@ object RouteSignalPrefetch {
                 break
             }
             if (!result.complete) {
-                // Partial batch (failed/remark windows): keep any usable evidence,
-                // merge cached evidence once, and stop hammering this stretch.
-                if (ready.isEmpty()) {
+                // E4 partial batch: evidence may exist but windows are missing — that is
+                // PARTIAL, never collapsed into NO_EVIDENCE. Keep usable evidence, merge
+                // cached evidence once, arm both backoffs, and stop hammering this stretch.
+                if (ready.isNotEmpty()) {
+                    status = Status.PARTIAL
+                } else {
                     val cached = cacheFallback(route)
                     if (cached.isNotEmpty()) {
                         ready = cached
                         loaded = true
+                        lastUpdatedAtMs = nowMillis()
                         status = Status.READY_FROM_CACHE
                         readyCallback?.invoke()
-                    } else if (!loaded) {
-                        status = Status.NO_EVIDENCE
+                    } else {
+                        status = Status.PARTIAL
                     }
                 }
                 retryAfterMeters = coveredUntil.coerceAtLeast(0.0) + RETRY_BACKOFF_METERS
+                scheduleTimedRetry(route)
                 break
             }
-            if (coveredUntil <= from) break // never spin on a non-advancing answer
+            // A complete batch that actually answered windows re-arms the retry ladder.
+            if (answered.size > answeredBefore) {
+                retryAttempt = 0
+                retryAfterAtMs = 0L
+            }
+            // Never spin on a non-advancing answer (no new windows, no new coverage).
+            if (coveredUntil <= from && answered.size == answeredBefore) break
         }
     }
 
@@ -270,6 +383,7 @@ object RouteSignalPrefetch {
         if (key == routeId && piece.isNotEmpty()) {
             ready = Signals.mergeSignals(ready, piece)
             loaded = true
+            lastUpdatedAtMs = nowMillis()
             status = Status.READY
             readyCallback?.invoke()
         }
@@ -286,6 +400,7 @@ object RouteSignalPrefetch {
         if (cached.isNotEmpty()) {
             ready = Signals.mergeSignals(ready, cached)
             loaded = true
+            lastUpdatedAtMs = nowMillis()
             status = Status.READY_FROM_CACHE
             readyCallback?.invoke()
             return
@@ -329,7 +444,13 @@ object RouteSignalPrefetch {
         answered.clear()
         totalMeters = 0.0
         retryAfterMeters = 0.0
+        retryAfterAtMs = 0L
+        retryAttempt = 0
+        pendingViewport = null
+        lastUpdatedAtMs = null
         readyCallback = null
+        retryJob?.cancel()
+        retryJob = null
         job?.cancel()
         job = null
     }

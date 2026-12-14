@@ -318,6 +318,31 @@ object NavText {
         app.kite.core.TrafficCoverageStatus.DISABLED -> pick("Doprava vypnuta", "Traffic off")
     }
 
+    // E6 data-status control source/state labels.
+    fun dataSourceLabel(id: String): String = when (id) {
+        "routing" -> pick("Trasy", "Routing")
+        "traffic" -> pick("Doprava", "Live traffic")
+        "signals" -> pick("Světla a kamery", "Signals & cameras")
+        "incidents" -> pick("Hlášení", "Road incidents")
+        else -> id
+    }
+    fun dataSourceState(state: app.kite.core.DataSourceState): String = when (state) {
+        app.kite.core.DataSourceState.LIVE -> pick("Živě", "Live")
+        app.kite.core.DataSourceState.CLEAR -> pick("Aktuální", "Clear")
+        app.kite.core.DataSourceState.PARTIAL -> pick("Částečné", "Partial")
+        app.kite.core.DataSourceState.CACHED -> pick("Z mezipaměti", "Cached")
+        app.kite.core.DataSourceState.STALE -> pick("Zastaralé", "Stale")
+        app.kite.core.DataSourceState.LOADING -> pick("Načítání", "Loading")
+        app.kite.core.DataSourceState.UNAVAILABLE -> pick("Nedostupné", "Unavailable")
+        app.kite.core.DataSourceState.OFF -> pick("Vypnuto", "Off")
+    }
+    val lastUpdate: String get() = pick("Poslední aktualizace", "Last update")
+    fun trafficDelay(delay: String?, affected: String): String = if (delay != null) {
+        pick("Zpoždění $delay · ovlivněno $affected", "Delay $delay · $affected affected")
+    } else {
+        pick("Ovlivněno $affected", "$affected affected")
+    }
+
     // D12 walking cues + compass confidence.
     val compassWeak: String get() = pick("Slabý kompas — směr podle trasy", "Weak compass — using route heading")
     fun walkCue(kind: app.kite.core.PedestrianCueKind, distance: String): String = when (kind) {

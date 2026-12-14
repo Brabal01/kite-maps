@@ -281,7 +281,8 @@ class AuroraStageASignalPipelineTests {
             RouteSignalPrefetch.warm(scope, partial)
             assertNull(withTimeout(5_000) { RouteSignalPrefetch.await(partial.id) },
                 "a partial empty answer stays retryable instead of masquerading as complete")
-            assertEquals(RouteSignalPrefetch.Status.NO_EVIDENCE, RouteSignalPrefetch.status)
+            // E4: an incomplete (partial) answer is PARTIAL — never collapsed into NO_EVIDENCE.
+            assertEquals(RouteSignalPrefetch.Status.PARTIAL, RouteSignalPrefetch.status)
             assertNull(RouteSignalPrefetch.peek(partial.id))
         } finally {
             RouteSignalPrefetch.detailedFetcher = origDetailed
