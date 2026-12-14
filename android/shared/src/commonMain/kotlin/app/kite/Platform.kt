@@ -83,10 +83,31 @@ expect object LocalFormat {
     val is24Hour: Boolean
 }
 
-/** Search by voice. Says what was heard, or null when nothing was (or the phone can't listen). */
+/** Why voice search ended without words, so the UI can explain it instead of failing silently. */
+enum class VoiceIssue {
+    /** Microphone or speech-recognition permission was denied (including "don't ask again"). */
+    DENIED,
+    /** A parental-controls / device-management restriction blocks speech recognition. */
+    RESTRICTED,
+    /** No recognizer is installed or the service cannot start on this phone. */
+    UNAVAILABLE,
+    /** The recognizer started but failed. */
+    FAILED,
+}
+
+/** What voice search heard, or [issue] when it stopped without text. */
+data class VoiceResult(val text: String? = null, val issue: VoiceIssue? = null) {
+    val heard: Boolean get() = !text.isNullOrBlank()
+}
+
+/**
+ * Search by voice. Gives back what was heard; when it stops without words it also says why
+ * (permission, restriction, no recognizer) so the search bar can offer Settings instead of
+ * silently doing nothing. Cancelling is a plain [VoiceResult] with no issue.
+ */
 expect object Dictation {
     fun available(): Boolean
-    fun listen(onResult: (String?) -> Unit)
+    fun listen(onResult: (VoiceResult) -> Unit)
     fun stop()
 }
 

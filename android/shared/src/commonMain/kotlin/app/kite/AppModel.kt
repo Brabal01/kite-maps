@@ -119,8 +119,17 @@ class AppModel {
     var lastCamera: CameraPosition? = null
     /** Autocomplete while typing: Google's, or OpenStreetMap's without Google. */
     var suggestions by mutableStateOf(SuggestParser.Result())
+        private set
+    /** The folded query [suggestions] belongs to; a reply for any other text is never shown. */
+    var suggestionsQuery by mutableStateOf("")
+        private set
+    /** C1 unified rows: saved, recent, category, provider places and provider queries, ranked. */
+    var mergedSuggestions by mutableStateOf<List<SearchSuggestion>>(emptyList())
+        private set
     private var suggestTask: Job? = null
-    private val suggestRequests = LatestRequest()
+    private val suggestGate = SuggestionGate()
+    /** Voice search stopped for a permission/system reason; the search bar offers Settings. */
+    var voiceIssue by mutableStateOf<VoiceIssue?>(null)
     var results by mutableStateOf<List<Place>>(emptyList())
     var resultsTitle by mutableStateOf("")
     /** Semantic marker key of the committed category chip, or null for an ordinary text search. */
@@ -405,7 +414,7 @@ class AppModel {
         settings.addRecent(title ?: q)
         searchTask?.cancel()
         val request = searchRequests.begin()
-        suggestRequests.cancel()
+        clearSuggestionState()
         selected = null
         directions = null
         searching = true
@@ -456,9 +465,19 @@ class AppModel {
 
     fun typed(text: String) {
         suggestTask?.cancel()
-        val request = suggestRequests.begin()
+        voiceIssue = null
         val q = text.trim()
-        if (q.length < 2 || MapLinks.looksLikeLink(q)) { suggestions = SuggestParser.Result(); return }
+        // The gate is bound to this exact input: a reply for a different or cleared query is
+        // rejected even if it was already in flight (C1 stale-response protection).
+        val request = suggestGate.begin(q)
+        suggestionsQuery = SearchText.fold(q)
+        if (q.length < 2 || MapLinks.looksLikeLink(q)) {
+            suggestions = SuggestParser.Result()
+            mergedSuggestions = emptyList()
+            return
+        }
+        // Saved, recent and category rows answer immediately; provider rows join when accepted.
+        mergedSuggestions = merged(q, emptyList(), emptyList())
         val vp = viewport
         val useGoogle = !settings.noGoogle
         val user = userLatLng
@@ -474,7 +493,7 @@ class AppModel {
             if (places.isEmpty() && queries.isEmpty()) Postcodes.lookup(q)?.let { places = listOf(it) }
             if (places.isEmpty() && queries.isEmpty()) places = runCatching { Photon.search(q, vp.first, 8) }.getOrDefault(emptyList())
             ensureActive()
-            if (!suggestRequests.isCurrent(request)) return@launch
+            if (!suggestGate.accepts(request, q)) return@launch
             places = PlaceSearch.nearFirst(places, vp.first)
             // The same place listed more than once (a station and its stops, say): keep the first.
             places = places.fold(mutableListOf<Place>()) { out, p ->
@@ -486,7 +505,38 @@ class AppModel {
                 SuggestParser.steady(places, was.places) { it.id },
                 SuggestParser.steady(queries, was.queries) { it },
             )
+            mergedSuggestions = merged(q, places, queries)
         }
+    }
+
+    /** C1 ranking input: everything local plus whatever the provider answered for [q]. */
+    private fun merged(q: String, remotePlaces: List<Place>, remoteQueries: List<String>): List<SearchSuggestion> =
+        SearchSuggestions.merge(
+            SearchSuggestions.Inputs(
+                query = q,
+                near = userLatLng ?: viewport.first,
+                favorites = settings.saved,
+                historyPlaces = settings.recentPlaces,
+                historyQueries = settings.recents,
+                categories = Category.all.map {
+                    CategorySuggestion(it.label, it.query, PoiCategory.committedKey(it.query, it.label))
+                },
+                remotePlaces = remotePlaces,
+                remoteQueries = remoteQueries,
+                limit = 10,
+            ),
+        )
+
+    /** The current suggestions, but only while they still belong to the text in the field. */
+    val shownMergedSuggestions: List<SearchSuggestion>
+        get() = if (suggestionsQuery.isNotEmpty() && suggestionsQuery == SearchText.fold(query)) mergedSuggestions else emptyList()
+
+    /** Cancels any in-flight suggestion and forgets what it would have shown. */
+    private fun clearSuggestionState() {
+        suggestGate.cancel()
+        suggestions = SuggestParser.Result()
+        suggestionsQuery = ""
+        mergedSuggestions = emptyList()
     }
 
     /** A pasted Google Maps, Waze or Apple Maps link (or coordinates): show the spot it points at. */
@@ -494,14 +544,14 @@ class AppModel {
         searchTask?.cancel()
         suggestTask?.cancel()
         searchRequests.cancel()
-        suggestRequests.cancel()
+        clearSuggestionState()
         cancelSearchHere()
-        suggestions = SuggestParser.Result()
         selected = null
         directions = null
         results = emptyList()
         resultsCategoryKey = null
         notice = null
+        voiceIssue = null
         searching = true
         query = "Opening link…"
         searchTask = scope.launch {
@@ -533,10 +583,11 @@ class AppModel {
         suggestTask?.cancel()
         searchTask?.cancel()
         searchRequests.cancel()
-        suggestRequests.cancel()
+        clearSuggestionState()
         cancelSearchHere()
         searching = false
         notice = null
+        voiceIssue = null
         settings.addRecent(place.name)
         query = place.name
         confirmedQuery = place.name
@@ -549,7 +600,7 @@ class AppModel {
     fun clearSearch() {
         searchTask?.cancel()
         searchRequests.cancel()
-        suggestRequests.cancel()
+        clearSuggestionState()
         cancelSearchHere()
         query = ""
         results = emptyList()
@@ -560,6 +611,7 @@ class AppModel {
         selected = null
         searching = false
         notice = null
+        voiceIssue = null
     }
 
     private fun cancelSearchHere() {

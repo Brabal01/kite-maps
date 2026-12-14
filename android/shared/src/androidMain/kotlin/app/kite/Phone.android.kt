@@ -100,13 +100,16 @@ actual object LocalFormat {
  */
 actual object Dictation {
     var launcher: ((Intent) -> Unit)? = null
-    private var pending: ((String?) -> Unit)? = null
+    private var pending: ((VoiceResult) -> Unit)? = null
 
     // Phones without Google (like GrapheneOS) may have no speech service at all.
     actual fun available(): Boolean = launcher != null && SpeechRecognizer.isRecognitionAvailable(AndroidHost.app)
 
-    actual fun listen(onResult: (String?) -> Unit) {
-        val l = launcher ?: return onResult(null)
+    actual fun listen(onResult: (VoiceResult) -> Unit) {
+        // The recognizer UI runs in the system speech app: Kite itself needs no microphone
+        // permission, but a missing service or a launch failure still deserves an explanation.
+        val l = launcher
+        if (l == null || !available()) return onResult(VoiceResult(issue = VoiceIssue.UNAVAILABLE))
         pending = onResult
         try {
             l(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -114,13 +117,15 @@ actual object Dictation {
                 .putExtra(RecognizerIntent.EXTRA_PROMPT, "Where to?"))
         } catch (_: Exception) {
             pending = null
-            onResult(null)
+            onResult(VoiceResult(issue = VoiceIssue.UNAVAILABLE))
         }
     }
 
     fun deliver(data: Intent?) {
-        val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        pending?.invoke(text)
+        val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()?.takeIf { it.isNotBlank() }
+        // Cancelling the system sheet returns no data: that is not a failure worth a notice.
+        pending?.invoke(VoiceResult(text = text))
         pending = null
     }
 

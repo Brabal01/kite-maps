@@ -77,6 +77,23 @@ object NavText {
         "Kite needs it to show where you are and to guide you.")
     val turnOn: String get() = pick("Zapnout", "Turn on")
     val settings: String get() = pick("Nastavení", "Settings")
+    val openSettings: String get() = pick("Otevřít nastavení", "Open Settings")
+    val voiceDenied: String get() = pick(
+        "Hlasové hledání je zablokované. Povolte Kitu Mikrofon a Rozpoznávání řeči v Nastavení, nebo místo toho pište.",
+        "Voice search is blocked. Allow Microphone and Speech Recognition for Kite in Settings, or type instead.",
+    )
+    val voiceRestricted: String get() = pick(
+        "Hlasové hledání je na tomto telefonu omezené. Cíl můžete napsat.",
+        "Voice search is restricted on this phone. You can still type where you're going.",
+    )
+    val voiceUnavailable: String get() = pick(
+        "Hlasové hledání teď není dostupné. Napište cíl místo toho.",
+        "Voice search isn't available right now. Type where you're going instead.",
+    )
+    val voiceFailed: String get() = pick(
+        "Hlasové hledání se nepovedlo. Zkuste to znovu, nebo cíl napište.",
+        "Voice search didn't work. Try again, or type where you're going.",
+    )
     val locate: String get() = pick("Lokalizovat", "Locate")
     val noGpsEstimated: String get() = pick("Bez GPS · odhad", "No GPS · estimated")
     val gpsSignalLost: String get() = pick("Signál GPS ztracen", "GPS signal lost")

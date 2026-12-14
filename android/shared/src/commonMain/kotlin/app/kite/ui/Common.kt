@@ -529,14 +529,31 @@ fun ResumeCard(trip: SavedTrip, onGo: () -> Unit, onClose: () -> Unit) {
 }
 
 @Composable
-fun NoticeBanner(text: String, dismiss: () -> Unit) {
-    Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(Icons.Outlined.Info, null, tint = secondaryText, modifier = Modifier.size(18.dp))
-        Text(text, fontSize = KType.footnote, color = primaryText, modifier = Modifier.weight(1f))
-        Box(Modifier.size(44.dp).clickable(onClick = dismiss)
-            .semantics { contentDescription = "Dismiss" }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Close, null, tint = primaryText, modifier = Modifier.size(18.dp))
+fun NoticeBanner(
+    text: String,
+    /** Optional single action (e.g. "Open Settings") rendered on its own 44dp row below. */
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    dismiss: () -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 12.dp).fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Outlined.Info, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+            Text(text, fontSize = KType.footnote, color = primaryText, modifier = Modifier.weight(1f))
+            Box(Modifier.size(44.dp).clickable(onClick = dismiss)
+                .semantics { contentDescription = "Dismiss" }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Close, null, tint = primaryText, modifier = Modifier.size(18.dp))
+            }
+        }
+        if (actionLabel != null && onAction != null) {
+            Box(
+                Modifier.align(Alignment.End).heightIn(min = 44.dp).clip(CircleShape).tap(onAction)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(actionLabel, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    color = Aurora.accent(LocalDark.current), maxLines = 1)
+            }
         }
     }
 }

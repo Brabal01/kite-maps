@@ -272,6 +272,9 @@ fun BrowseOverlay(model: AppModel) {
                 onFocus = { model.searchFocused = it },
                 unfocus = { focus.clearFocus(); model.searchFocused = false },
             )
+            // C1: voice search denied/restricted/unavailable says why and offers Settings,
+            // while the field below stays ready for typing.
+            if (!focused) model.voiceIssue?.let { issue -> VoiceIssueNotice(issue) { model.voiceIssue = null } }
             // B4 restore BELOW the SearchBar (never overlapping it): one tap, 44dp target.
             if (chromeHidden && idle && !focused) {
                 Row(Modifier.fillMaxWidth().padding(end = KSpace.sm), horizontalArrangement = Arrangement.End) {
@@ -705,6 +708,27 @@ fun LocateButton(model: AppModel) {
 }
 
 /**
+ * C1 voice-search feedback: a localized explanation plus an actionable Settings button when
+ * the phone denied or restricted the permission. Typed search stays available underneath.
+ */
+@Composable
+private fun VoiceIssueNotice(issue: VoiceIssue, dismiss: () -> Unit) {
+    val denied = issue == VoiceIssue.DENIED || issue == VoiceIssue.RESTRICTED
+    val text = when (issue) {
+        VoiceIssue.DENIED -> NavText.voiceDenied
+        VoiceIssue.RESTRICTED -> NavText.voiceRestricted
+        VoiceIssue.UNAVAILABLE -> NavText.voiceUnavailable
+        VoiceIssue.FAILED -> NavText.voiceFailed
+    }
+    NoticeBanner(
+        text = text,
+        dismiss = dismiss,
+        actionLabel = if (denied) NavText.openSettings else null,
+        onAction = if (denied) ({ LocationService.openSettings() }) else null,
+    )
+}
+
+/**
  * Aurora Search Capsule (R01 light white capsule, R05/R06/R10 dark & active Aurora blue gradient capsule).
  */
 @Composable
@@ -782,13 +806,18 @@ fun SearchBar(model: AppModel, focused: Boolean, onFocus: (Boolean) -> Unit, unf
                         unfocus()
                         if (listening) { Dictation.stop(); listening = false }
                         else if (!Dictation.available()) {
-                            model.notice = if (isIos) "Voice search isn't available right now. Type where you're going instead."
-                            else "Voice search needs a speech app on this phone. Type where you're going instead."
+                            model.voiceIssue = VoiceIssue.UNAVAILABLE
                         } else {
                             listening = true
-                            Dictation.listen { text ->
+                            Dictation.listen { result ->
                                 listening = false
-                                if (!text.isNullOrBlank()) { model.query = text; model.search(text) }
+                                val text = result.text
+                                if (!text.isNullOrBlank()) {
+                                    model.query = text
+                                    model.search(text)
+                                } else if (result.issue != null) {
+                                    model.voiceIssue = result.issue
+                                }
                             }
                         }
                     },
@@ -870,12 +899,8 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
                 .fillMaxWidth()
                 .padding(vertical = 4.dp)
         ) {
-            val sug = model.suggestions
-            if (model.query.isNotEmpty() && !(sug.places.isEmpty() && sug.queries.isEmpty())) {
-                sug.places.take(6).forEach { p ->
-                    IconRow(Icons.Filled.Place, p.name, p.address, p.distanceMeters?.let { Fmt.distance(it) }, height = 54.dp) { done(); model.openSuggestion(p) }
-                }
-                sug.queries.take(5).forEach { q -> IconRow(Icons.Filled.Search, q) { done(); model.search(q) } }
+            if (model.query.isNotEmpty()) {
+                TypedSuggestions(model, done)
             } else {
                 if (copiedLink) {
                     Row(
@@ -936,6 +961,64 @@ fun SuggestionsPanel(model: AppModel, done: () -> Unit) {
         }
     }
 }
+
+/**
+ * C1 typed suggestions: one ranked list over saved, recent, POI categories and provider rows,
+ * always ending with the literal query so a slow or empty provider never blocks a search.
+ */
+@Composable
+private fun TypedSuggestions(model: AppModel, done: () -> Unit) {
+    val rows = model.shownMergedSuggestions
+    rows.take(8).forEach { s ->
+        when (s.kind) {
+            SearchSuggestionKind.FAVORITE -> IconRow(
+                Icons.Filled.Bookmark, s.title,
+                listOfNotNull(NavText.pick("Uložené", "Saved"), s.subtitle).joinToString(" · "),
+                s.distanceMeters?.let { Fmt.distance(it) }, height = 54.dp,
+            ) { done(); s.place?.let { model.openSuggestion(it) } }
+
+            SearchSuggestionKind.HISTORY -> IconRow(
+                Icons.Filled.Schedule, s.title,
+                listOfNotNull(NavText.pick("Nedávné", "Recent"), s.subtitle).joinToString(" · "),
+                s.distanceMeters?.let { Fmt.distance(it) }, height = 54.dp,
+            ) { done(); s.place?.let { model.openSuggestion(it) } }
+
+            SearchSuggestionKind.CATEGORY -> IconRow(
+                suggestionCategoryIcon(s.categoryKey, s.query), s.title,
+                NavText.pick("Kategorie", "Category"), height = 54.dp,
+            ) {
+                done()
+                model.search(
+                    s.query ?: s.title, title = s.title,
+                    categoryKey = s.categoryKey ?: PoiCategory.committedKey(s.query, s.title),
+                )
+            }
+
+            SearchSuggestionKind.PLACE -> IconRow(
+                Icons.Filled.Place, s.title, s.subtitle,
+                s.distanceMeters?.let { Fmt.distance(it) }, height = 54.dp,
+            ) { done(); s.place?.let { model.openSuggestion(it) } }
+
+            SearchSuggestionKind.QUERY -> IconRow(
+                Icons.Filled.Search, s.title,
+                NavText.pick("Hledat", "Search"), height = 54.dp,
+            ) { done(); model.search(s.query ?: s.title) }
+        }
+    }
+    // The literal query is always searchable, even while the provider is still answering.
+    if (rows.none { it.kind == SearchSuggestionKind.QUERY && SearchText.same(it.title, model.query) }) {
+        IconRow(
+            Icons.Filled.Search, model.query,
+            NavText.pick("Hledat tento výraz", "Search for this"), height = 54.dp,
+        ) { done(); model.search() }
+    }
+}
+
+private fun suggestionCategoryIcon(key: String?, query: String?): ImageVector =
+    Category.all.firstOrNull {
+        (key != null && PoiCategory.committedKey(it.query, it.label) == key) ||
+            (query != null && SearchText.same(it.query, query))
+    }?.icon ?: Icons.Filled.Category
 
 /**
  * The multi-point measurement result (B8): tap adds points, the total is their cumulative

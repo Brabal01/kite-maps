@@ -50,9 +50,15 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -230,41 +236,47 @@ private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: Transit
 fun EndpointsCard(model: AppModel, state: DirectionsState) {
     val dark = LocalDark.current
     if (state.stops.isEmpty() && state.origin == null) { SlimEndpoints(model, state); return }
-    Row(Modifier.padding(horizontal = KSpace.md).fillMaxWidth().glass(KRadius.panel).padding(start = 6.dp, end = 10.dp, top = KSpace.xs, bottom = KSpace.xs),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            if (state.reversed) DestinationRow(model, state, "From ${state.destination.name}") else OriginRow(model, state)
-            state.stops.forEachIndexed { i, stop ->
-                HorizontalDivider(Modifier.padding(start = 30.dp))
-                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(21.dp).clip(CircleShape).background(Aurora.ctaMid), contentAlignment = Alignment.Center) {
-                        Text("${i + 1}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+    val keyboard = LocalSoftwareKeyboardController.current
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // C2: at 320–430pt a long place name gets a second line instead of an unreadable ellipsis.
+        val nameLines = PlannerLayout.endpointNameLines((maxWidth - KSpace.md * 2).value, fontScale)
+        Row(Modifier.padding(horizontal = KSpace.md).fillMaxWidth().glass(KRadius.panel).padding(start = 6.dp, end = 10.dp, top = KSpace.xs, bottom = KSpace.xs),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                if (state.reversed) DestinationRow(model, state, "From ${state.destination.name}", nameLines) else OriginRow(model, state, nameLines)
+                state.stops.forEachIndexed { i, stop ->
+                    HorizontalDivider(Modifier.padding(start = 30.dp))
+                    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.size(21.dp).clip(CircleShape).background(Aurora.ctaMid), contentAlignment = Alignment.Center) {
+                            Text("${i + 1}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                        Text(stop.name, fontSize = KType.body, fontWeight = FontWeight.Medium, color = primaryText, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Box(Modifier.size(44.dp).clip(CircleShape).tap { model.removeStop(i) },
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Close, "Remove stop", tint = secondaryText, modifier = Modifier.size(20.dp))
+                        }
                     }
-                    Text(stop.name, fontSize = KType.body, fontWeight = FontWeight.Medium, color = primaryText, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Box(Modifier.size(44.dp).clip(CircleShape).tap { model.removeStop(i) },
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Close, "Remove stop", tint = secondaryText, modifier = Modifier.size(20.dp))
+                }
+                HorizontalDivider(Modifier.padding(start = 30.dp))
+                if (state.reversed) DestinationRow(model, state, "Your location", nameLines)
+                else DestinationRow(model, state, state.destination.name, nameLines)
+                if (!state.transit && state.stops.size < 8) {
+                    HorizontalDivider(Modifier.padding(start = 30.dp))
+                    Row(Modifier.fillMaxWidth().height(44.dp).tap { keyboard?.hide(); model.addingStop = true }, verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Filled.Add, null, tint = Vela.accentText(dark), modifier = Modifier.size(18.dp))
+                        Text("Add stop", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Vela.accentText(dark))
                     }
                 }
             }
-            HorizontalDivider(Modifier.padding(start = 30.dp))
-            if (state.reversed) DestinationRow(model, state, "Your location")
-            else DestinationRow(model, state, state.destination.name)
-            if (!state.transit && state.stops.size < 8) {
-                HorizontalDivider(Modifier.padding(start = 30.dp))
-                Row(Modifier.fillMaxWidth().height(44.dp).tap { model.addingStop = true }, verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Filled.Add, null, tint = Vela.accentText(dark), modifier = Modifier.size(18.dp))
-                    Text("Add stop", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Vela.accentText(dark))
-                }
+            Box(Modifier.size(48.dp).clip(CircleShape).background(Vela.chip(dark)).tap { keyboard?.hide(); model.reverseDirections() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.SwapVert, "Swap start and end", tint = primaryText, modifier = Modifier.size(24.dp))
             }
-        }
-        Box(Modifier.size(48.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.reverseDirections() }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.SwapVert, "Swap start and end", tint = primaryText, modifier = Modifier.size(24.dp))
         }
     }
 }
@@ -277,43 +289,50 @@ fun EndpointsCard(model: AppModel, state: DirectionsState) {
 @Composable
 private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
     val dark = LocalDark.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val fontScale = LocalDensity.current.fontScale
     val fromValue = when {
         state.reversed -> state.destination.name
         state.origin != null -> state.origin.name
         else -> NavText.pick("Moje poloha", "Your location")
     }
     val toValue = if (state.reversed) NavText.pick("Moje poloha", "Your location") else state.destination.name
-    Row(Modifier.padding(horizontal = KSpace.sm).fillMaxWidth().heightIn(min = 72.dp)
-        .auroraPanel(KRadius.sheet).padding(start = KSpace.xxs, end = KSpace.xs, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
-                if (state.reversed) model.pickingDestination = true else model.pickingOrigin = true
-            }, verticalArrangement = Arrangement.Center) {
-                Text(NavText.pick("Odkud", "From"), fontSize = 12.sp, lineHeight = KType.caption2Line,
-                    fontWeight = FontWeight.SemiBold, color = Aurora.accent(dark))
-                Text(fromValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val nameLines = PlannerLayout.endpointNameLines((maxWidth - KSpace.sm * 2).value, fontScale)
+        Row(Modifier.padding(horizontal = KSpace.sm).fillMaxWidth().heightIn(min = 72.dp)
+            .auroraPanel(KRadius.sheet).padding(start = KSpace.xxs, end = KSpace.xs, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(48.dp).clip(CircleShape).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = primaryText, modifier = Modifier.size(26.dp))
             }
-            Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
-                model.pickingDestination = true
-            }, verticalArrangement = Arrangement.Center) {
-                Text(NavText.pick("Kam", "To"), fontSize = 12.sp, lineHeight = KType.caption2Line,
-                    fontWeight = FontWeight.SemiBold, color = Aurora.mint(dark))
-                Text(toValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
+                    keyboard?.hide()
+                    if (state.reversed) model.pickingDestination = true else model.pickingOrigin = true
+                }, verticalArrangement = Arrangement.Center) {
+                    Text(NavText.pick("Odkud", "From"), fontSize = 12.sp, lineHeight = KType.caption2Line,
+                        fontWeight = FontWeight.SemiBold, color = Aurora.accent(dark))
+                    Text(fromValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                        maxLines = nameLines, lineHeight = 20.sp, overflow = TextOverflow.Ellipsis)
+                }
+                Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).tap {
+                    keyboard?.hide()
+                    model.pickingDestination = true
+                }, verticalArrangement = Arrangement.Center) {
+                    Text(NavText.pick("Kam", "To"), fontSize = 12.sp, lineHeight = KType.caption2Line,
+                        fontWeight = FontWeight.SemiBold, color = Aurora.mint(dark))
+                    Text(toValue, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                        maxLines = nameLines, lineHeight = 20.sp, overflow = TextOverflow.Ellipsis)
+                }
             }
-        }
-        if (!state.transit) {
-            Box(Modifier.size(44.dp).clip(CircleShape).tap { model.addingStop = true }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Add, "Add stop", tint = Vela.accentText(dark), modifier = Modifier.size(24.dp))
+            if (!state.transit) {
+                Box(Modifier.size(44.dp).clip(CircleShape).tap { keyboard?.hide(); model.addingStop = true }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Add, "Add stop", tint = Vela.accentText(dark), modifier = Modifier.size(24.dp))
+                }
             }
-        }
-        Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { model.reverseDirections() }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.SwapVert, "Swap start and end", tint = primaryText, modifier = Modifier.size(24.dp))
+            Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap { keyboard?.hide(); model.reverseDirections() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.SwapVert, "Swap start and end", tint = primaryText, modifier = Modifier.size(24.dp))
+            }
         }
     }
 }
@@ -323,12 +342,14 @@ private fun SlimEndpoints(model: AppModel, state: DirectionsState) {
  * ✕ to go back to where you are.
  */
 @Composable
-private fun OriginRow(model: AppModel, state: DirectionsState) {
+private fun OriginRow(model: AppModel, state: DirectionsState, nameLines: Int = 1) {
+    val keyboard = LocalSoftwareKeyboardController.current
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(if (state.origin == null) Icons.Filled.MyLocation else Icons.Outlined.Circle, null,
             tint = if (state.reversed) Vela.closed else Vela.tealLight, modifier = Modifier.size(18.dp))
-        Text(state.origin?.name ?: "Your location", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).tap { model.pickingOrigin = true })
+        Text(state.origin?.name ?: "Your location", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+            maxLines = nameLines, lineHeight = 22.sp, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).tap { keyboard?.hide(); model.pickingOrigin = true })
         if (state.origin != null) {
             Box(Modifier.size(44.dp).clip(CircleShape).tap { model.setOrigin(null) },
                 contentAlignment = Alignment.Center) {
@@ -339,11 +360,13 @@ private fun OriginRow(model: AppModel, state: DirectionsState) {
 }
 
 @Composable
-private fun DestinationRow(model: AppModel, state: DirectionsState, label: String) {
+private fun DestinationRow(model: AppModel, state: DirectionsState, label: String, nameLines: Int = 1) {
+    val keyboard = LocalSoftwareKeyboardController.current
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.Filled.Place, null, tint = Aurora.pinPink, modifier = Modifier.size(18.dp))
-        Text(label, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).tap { model.pickingDestination = true })
+        Text(label, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+            maxLines = nameLines, lineHeight = 22.sp, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).tap { keyboard?.hide(); model.pickingDestination = true })
     }
 }
 
@@ -425,12 +448,14 @@ fun closingWarning(d: DirectionsState): ClosingCheck.Warning? {
 
 /** How tall the sheet sits at rest, so route preview cards, modes and Start CTA are immediately reachable (R02/R04). */
 fun tripPeek(d: DirectionsState?): androidx.compose.ui.unit.Dp {
-    if (d == null) return 300.dp
-    if (d.transit) return 240.dp
-    val r = d.route
-    val altBonus = if ((d.current.size) > 1) 76 else 0
-    val base = if (r == null) 300 else 264 + altBonus + if (slowNow(r)) 20 else 0
-    return (base + if (closingWarning(d) != null) 32 else 0).dp
+    val r = d?.route
+    return PlannerLayout.tripPeekDp(
+        transit = d?.transit == true,
+        hasRoute = r != null,
+        routeCount = d?.current?.size ?: 0,
+        slow = r != null && slowNow(r),
+        closesBeforeArrival = d != null && closingWarning(d) != null,
+    ).dp
 }
 
 @Composable
@@ -536,9 +561,9 @@ private fun ModeButton(model: AppModel, d: DirectionsState) {
 }
 
 fun modeName(m: TravelMode): String = when (m) {
-    TravelMode.DRIVE -> "Drive"
-    TravelMode.BIKE -> "Cycle"
-    TravelMode.WALK -> "Walk"
+    TravelMode.DRIVE -> NavText.pick("Autem", "Drive")
+    TravelMode.BIKE -> NavText.pick("Na kole", "Cycle")
+    TravelMode.WALK -> NavText.pick("Pěšky", "Walk")
 }
 
 /** Aurora TripHeader matching Reference R02 (mode pills, route variant cards, and Start CTA). */
@@ -549,22 +574,28 @@ fun TripHeader(model: AppModel) {
     val picked = d.route
     if (!d.transit && picked != null) {
         val bestSec = d.current.minOfOrNull { it.durationSeconds } ?: picked.durationSeconds
+        val saved = AppSettings.isSaved(d.destination)
         Column(Modifier.padding(horizontal = KSpace.md).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ModeTabs(model, d)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
                     Text(NavText.pick("Cíl trasy", "Route to"), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
-                    Text(d.destination.name, fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(d.destination.name, fontSize = 13.sp, color = secondaryText, maxLines = 2, lineHeight = 17.sp, overflow = TextOverflow.Ellipsis)
                 }
                 RouteOptionsButton(model)
-                CircleIconButton(Icons.Filled.ZoomOutMap) { model.fitPlannedRoute() }
-                CircleIconButton(if (AppSettings.isSaved(d.destination)) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder) {
-                    AppSettings.toggleSaved(d.destination)
-                }
+                CircleIconButton(Icons.Filled.ZoomOutMap,
+                    Modifier.semantics { contentDescription = "Show the whole route" }) { model.fitPlannedRoute() }
+                CircleIconButton(
+                    if (saved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                    Modifier.semantics {
+                        contentDescription = if (saved) "Remove ${d.destination.name} from Saved"
+                        else "Save ${d.destination.name}"
+                    },
+                ) { AppSettings.toggleSaved(d.destination) }
             }
             // Selectable Aurora route variant cards (up to 2 visible in header, full list in TripBody).
-            val shown = if (d.selected > 1 && d.selected in d.current.indices) listOf(0, d.selected) else d.current.indices.take(2)
+            val shown = PlannerLayout.headerRouteIndices(d.current.size, d.selected)
             shown.forEach { i ->
                 val route = d.current[i]
                 val isSelected = route.id == picked.id
@@ -577,6 +608,7 @@ fun TripHeader(model: AppModel) {
                         Modifier
                             .fillMaxWidth()
                             .auroraCard(KRadius.chip, selected = isSelected)
+                            .semantics { selected = isSelected; role = Role.Button }
                             .clickable { model.selectRoute(i) }
                             .padding(horizontal = KSpace.sm, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -633,6 +665,15 @@ fun TripHeader(model: AppModel) {
                     }
                 }
             }
+            // 3+ routes: the header keeps the fastest and the selected card. Say where the rest are
+            // instead of hiding them; the body's "Other routes" list holds every route.
+            val hiddenRoutes = PlannerLayout.hiddenRouteCount(d.current.size, shown.size)
+            if (hiddenRoutes > 0) {
+                Text(
+                    NavText.pick("$hiddenRoutes další v seznamu níže", "$hiddenRoutes more in the list below"),
+                    fontSize = 12.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             ClosingLine(d)
         }
         return
@@ -663,7 +704,8 @@ fun TripHeader(model: AppModel) {
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            CircleIconButton(Icons.Filled.ZoomOutMap) { model.fitPlannedRoute() }
+                            CircleIconButton(Icons.Filled.ZoomOutMap,
+                                Modifier.semantics { contentDescription = "Show the whole route" }) { model.fitPlannedRoute() }
                         }
                         if (pickedTrip != null && pickedTrip.rides.isNotEmpty()) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -683,17 +725,37 @@ fun TripHeader(model: AppModel) {
                     }
                     d.mode in d.loading -> Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp, color = Aurora.accent(dark))
-                        Text("Finding routes…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
+                        Text(
+                            NavText.pick("Hledám trasy…", "Finding routes…"),
+                            fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
                     }
-                    else -> Column(Modifier.heightIn(min = 48.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(d.errors[d.mode] ?: "No route found.", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = secondaryText)
-                        when {
-                            model.location.denied || model.location.systemOff ->
-                                PillButton("Open Settings", Icons.Filled.MyLocation, filled = true) { LocationService.openSettings() }
-                            d.origin == null && (model.userLatLng == null || model.location.last?.freshForRoute != true) ->
-                                PillButton("Set start manually", Icons.Filled.Place) { model.pickingOrigin = true }
-                            d.errors[d.mode]?.let { it == "No route found." || it.startsWith("Couldn't") || it.startsWith("No internet") || it.startsWith("Still waiting") } == true ->
-                                PillButton("Try again", Icons.Filled.Refresh) { model.reloadRoutes() }
+                    else -> {
+                        val action = PlannerLayout.statusAction(
+                            loading = d.mode in d.loading,
+                            hasRoute = d.route != null,
+                            hasError = d.errors[d.mode] != null,
+                            locationDenied = model.location.denied,
+                            locationSystemOff = model.location.systemOff,
+                            needsManualStart = d.origin == null &&
+                                (model.userLatLng == null || model.location.last?.freshForRoute != true),
+                        )
+                        Column(Modifier.heightIn(min = 48.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                d.errors[d.mode] ?: NavText.pick("Trasa nenalezena.", "No route found."),
+                                fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = secondaryText,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                            when (action) {
+                                PlannerLayout.StatusAction.OPEN_SETTINGS ->
+                                    PillButton(NavText.openSettings, Icons.Filled.MyLocation, filled = true) { LocationService.openSettings() }
+                                PlannerLayout.StatusAction.SET_START ->
+                                    PillButton(NavText.pick("Nastavit start ručně", "Set start manually"), Icons.Filled.Place) { model.pickingOrigin = true }
+                                PlannerLayout.StatusAction.TRY_AGAIN ->
+                                    PillButton(NavText.pick("Zkusit znovu", "Try again"), Icons.Filled.Refresh) { model.reloadRoutes() }
+                                PlannerLayout.StatusAction.NONE -> Unit
+                            }
                         }
                     }
                 }
@@ -779,19 +841,41 @@ fun ModeTabs(model: AppModel, state: DirectionsState) {
     // takes the tallest tile's height so loading and loaded tiles share one baseline.
     Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TravelMode.entries.forEach { m ->
-            ModeTile(modeIcon(m), !state.transit && m == state.mode, m in state.loading,
-                state.routes[m]?.firstOrNull()?.let { Fmt.shortDuration(it.durationSeconds) }) { model.setMode(m) }
+            ModeTile(
+                icon = modeIcon(m),
+                label = modeName(m),
+                on = !state.transit && m == state.mode,
+                loading = m in state.loading,
+                time = state.routes[m]?.firstOrNull()?.let { Fmt.shortDuration(it.durationSeconds) },
+            ) { model.setMode(m) }
         }
-        ModeTile(Icons.Filled.Tram, state.transit, state.trips == null,
+        ModeTile(
+            icon = Icons.Filled.Tram,
+            label = NavText.pick("MHD", "Transit"),
+            on = state.transit,
+            loading = state.trips == null,
             // The same trip the header shows (the picked one, else the first), so the two never disagree.
-            (state.pickedTrip ?: state.trips?.firstOrNull())?.let { Fmt.shortDuration(it.durationSeconds) }) { model.showTransit() }
+            time = (state.pickedTrip ?: state.trips?.firstOrNull())?.let { Fmt.shortDuration(it.durationSeconds) },
+        ) { model.showTransit() }
     }
 }
 
 @Composable
-private fun RowScope.ModeTile(icon: ImageVector, on: Boolean, loading: Boolean, time: String?, onClick: () -> Unit) {
+private fun RowScope.ModeTile(
+    icon: ImageVector,
+    label: String,
+    on: Boolean,
+    loading: Boolean,
+    time: String?,
+    onClick: () -> Unit,
+) {
     val dark = LocalDark.current
     val fg = if (on) Color.White else primaryText
+    val spokenTime = when {
+        loading -> NavText.pick("hledám", "finding route")
+        time != null -> time
+        else -> NavText.pick("nedostupné", "unavailable")
+    }
     Column(
         Modifier
             .weight(1f)
@@ -803,6 +887,12 @@ private fun RowScope.ModeTile(icon: ImageVector, on: Boolean, loading: Boolean, 
                 else Modifier.auroraCard(RoundedCornerShape(18.dp))
             )
             .tap(onClick)
+            // The tile shows only an icon and a time: announce the mode and selection together.
+            .semantics {
+                selected = on
+                role = Role.Tab
+                contentDescription = "$label, $spokenTime"
+            }
             .padding(vertical = 6.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),

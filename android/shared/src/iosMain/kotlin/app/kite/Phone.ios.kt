@@ -107,25 +107,38 @@ actual object Dictation {
     private var engine: AVAudioEngine? = null
     private var request: SFSpeechAudioBufferRecognitionRequest? = null
     private var task: SFSpeechRecognitionTask? = null
-    private var done: ((String?) -> Unit)? = null
+    private var done: ((VoiceResult) -> Unit)? = null
     private var heard: String? = null
     private var lastChange = 0L
 
     actual fun available(): Boolean = SFSpeechRecognizer()?.isAvailable() == true
 
-    actual fun listen(onResult: (String?) -> Unit) {
+    actual fun listen(onResult: (VoiceResult) -> Unit) {
         stop()
+        // A permission failure must not report words heard by the previous attempt.
+        heard = null
         done = onResult
         SFSpeechRecognizer.requestAuthorization { status ->
             onMain {
-                if (status != SFSpeechRecognizerAuthorizationStatus.SFSpeechRecognizerAuthorizationStatusAuthorized) finish()
-                else AVAudioSession.sharedInstance().requestRecordPermission { ok -> onMain { if (ok) begin() else finish() } }
+                when (status) {
+                    SFSpeechRecognizerAuthorizationStatus.SFSpeechRecognizerAuthorizationStatusAuthorized ->
+                        AVAudioSession.sharedInstance().requestRecordPermission { ok ->
+                            onMain { if (ok) begin() else finish(VoiceIssue.DENIED) }
+                        }
+                    SFSpeechRecognizerAuthorizationStatus.SFSpeechRecognizerAuthorizationStatusDenied ->
+                        finish(VoiceIssue.DENIED)
+                    SFSpeechRecognizerAuthorizationStatus.SFSpeechRecognizerAuthorizationStatusRestricted ->
+                        finish(VoiceIssue.RESTRICTED)
+                    // Not determined after an explicit request (or Siri/network unavailable):
+                    // nothing will be heard, so say so instead of returning an empty result.
+                    else -> finish(VoiceIssue.UNAVAILABLE)
+                }
             }
         }
     }
 
     private fun begin() {
-        val recognizer = SFSpeechRecognizer() ?: return finish()
+        val recognizer = SFSpeechRecognizer() ?: return finish(VoiceIssue.UNAVAILABLE)
         val session = AVAudioSession.sharedInstance()
         session.setCategory(AVAudioSessionCategoryRecord, AVAudioSessionModeMeasurement, AVAudioSessionCategoryOptionDuckOthers, null)
         session.setActive(true, AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation, null)
@@ -134,14 +147,17 @@ actual object Dictation {
         val input = eng.inputNode
         input.installTapOnBus(0u, 1024u, input.outputFormatForBus(0u)) { buffer, _ -> if (buffer != null) req.appendAudioPCMBuffer(buffer) }
         eng.prepare()
-        if (!eng.startAndReturnError(null)) return finish()
+        if (!eng.startAndReturnError(null)) {
+            input.removeTapOnBus(0u)
+            return finish(VoiceIssue.UNAVAILABLE)
+        }
         engine = eng; request = req
         heard = null; lastChange = nowMillis()
         val started = nowMillis()
         task = recognizer.recognitionTaskWithRequest(req) { result, error ->
             onMain {
                 result?.bestTranscription?.formattedString?.let { if (it != heard) { heard = it; lastChange = nowMillis() } }
-                if (error != null || result?.isFinal() == true) finish()
+                if (error != null || result?.isFinal() == true) finish(if (error != null) VoiceIssue.FAILED else null)
             }
         }
         fun check() {
@@ -152,11 +168,12 @@ actual object Dictation {
         after(250) { check() }
     }
 
-    private fun finish() {
+    /** Ends the attempt; words heard win over [issue], and a plain stop reports no issue. */
+    private fun finish(issue: VoiceIssue? = null) {
         val cb = done
         val text = heard?.takeIf { it.isNotBlank() }
         stop()
-        cb?.invoke(text)
+        cb?.invoke(if (text != null) VoiceResult(text = text) else VoiceResult(issue = issue))
     }
 
     actual fun stop() {
@@ -165,6 +182,7 @@ actual object Dictation {
         request?.endAudio()
         task?.cancel()
         engine = null; request = null; task = null
+        heard = null
         AVAudioSession.sharedInstance().setActive(false, AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation, null)
     }
 
