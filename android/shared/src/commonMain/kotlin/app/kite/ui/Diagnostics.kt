@@ -104,6 +104,68 @@ fun DiagnosticsSettings(model: AppModel) {
     }    // Moved here from Road alerts: whether Waze is answering, for bug reports.
     if (AppSettings.wazeOn) WazeConnectionGroup()
     MapDiagnosticsGroup(model)
+    CompanionGroup(model)
+}
+
+/**
+ * G3/G4 honest companion capability reporting: real WatchConnectivity state from the
+ * phone relay, and the CarPlay entitlement gap stated plainly. No fake toggles, no
+ * mock previews — this build has no watchOS target and no CarPlay entitlement.
+ */
+@Composable
+private fun CompanionGroup(model: AppModel) {
+    val lang = SettingsText.language
+    val czech = lang == AppLanguage.CS
+    val watchState = model.watchSessionState.connection
+    val carPlayState = model.carPlaySessionState.capability
+    SettingsGroup(
+        header = SettingsText.pick("Společníci", "Companions", lang),
+        footer = SettingsText.pick(
+            "Hodinky dostávají živé navádění jen přes skutečné spojení telefonu. CarPlay v tomto buildu chybí potřebné oprávnění Apple — navigace běží beze změny na iPhonu.",
+            "The watch receives live guidance only over a real phone link. This build lacks Apple's CarPlay entitlement — navigation keeps running on iPhone unchanged.",
+            lang,
+        ),
+    ) {
+        SettingsValueRow(
+            SettingsText.pick("Apple Watch", "Apple Watch", lang),
+            FeatureRole.DIAGNOSTICS,
+            when (watchState) {
+                WatchConnectionState.UNSUPPORTED -> SettingsText.pick("Nepodporováno", "Unsupported", lang)
+                WatchConnectionState.UNPAIRED -> SettingsText.pick("Není spárováno", "Not paired", lang)
+                WatchConnectionState.WATCH_APP_NOT_INSTALLED -> SettingsText.pick("Aplikace na hodinkách chybí", "Watch app missing", lang)
+                WatchConnectionState.REACHABLE -> SettingsText.pick("Dostupné", "Reachable", lang)
+                WatchConnectionState.BACKGROUND_QUEUED -> SettingsText.pick("Ve frontě na pozadí", "Queued in background", lang)
+                WatchConnectionState.DISCONNECTED -> SettingsText.pick("Odpojeno", "Disconnected", lang)
+            },
+        )
+        HorizontalDivider()
+        Text(
+            SettingsText.pick(
+                "Tento build nemá cíl pro watchOS: telefonní relé posílá navádění jen do již nainstalované aplikace Kite na hodinkách (není-li žádná, hodinky nic nedostanou).",
+                "This build has no watchOS target: the phone relay only sends guidance to an already-installed Kite watch app (with none installed, the watch receives nothing).",
+                lang,
+            ),
+            fontSize = KType.footnote, color = secondaryText,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        )
+        HorizontalDivider()
+        SettingsValueRow(
+            "CarPlay",
+            FeatureRole.DIAGNOSTICS,
+            when (carPlayState) {
+                CarPlayCapabilityState.MISSING_ENTITLEMENT -> SettingsText.pick("Chybí oprávnění Apple", "Missing Apple entitlement", lang)
+                CarPlayCapabilityState.READY_IDLE -> SettingsText.pick("Připraveno", "Ready", lang)
+                CarPlayCapabilityState.CONNECTED -> SettingsText.pick("Připojeno", "Connected", lang)
+                CarPlayCapabilityState.DISCONNECTED_HANDSET_RESUMED -> SettingsText.pick("Navazuje iPhone", "Handset resumed", lang)
+            },
+        )
+        HorizontalDivider()
+        Text(
+            CarPlayTemplateCoordinator.gapExplanation(czech),
+            fontSize = KType.footnote, color = secondaryText,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        )
+    }
 }
 
 /**

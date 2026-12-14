@@ -679,6 +679,8 @@ class AppModel {
         // G1: no navigation is running at construction, so any Live Activity left behind
         // by a crash/force-quit is an orphan — end it immediately on (re)launch.
         DriveSession.stop()
+        // G3: same orphan cleanup for the watch relay (never touches phone guidance).
+        CompanionSession.cleanupWatchOrphans()
         location.onUpdate = { locationChanged(it) }
         // Kite.start() may already have seeded a cached fix before this model existed. Publish a
         // genuinely current one through the same path as a live fix; an old cache must not start
@@ -3219,6 +3221,7 @@ class AppModel {
         rememberTrip(n)
         location.setNavigating(true, walking = n.route.mode == TravelMode.WALK)
         DriveSession.start(n.destination.name)
+        companionStart(n.destination.name)
         location.last?.let { n.handle(it); driveNote(n); followCamera(n, it, animated = false) }
     }
 
@@ -3327,6 +3330,69 @@ class AppModel {
         mapTick++
     }
 
+    /** G3: the watch relay session (handoff state machine lives in core). */
+    var watchSessionState by mutableStateOf(WatchSessionState()); private set
+    /** G4: honest CarPlay capability projection (missing entitlement in this build). */
+    var carPlaySessionState by mutableStateOf(
+        CarPlaySessionState(
+            capability = CompanionSession.carPlayState,
+            entitlementAuthorized = CompanionSession.carPlayState != CarPlayCapabilityState.MISSING_ENTITLEMENT,
+        ),
+    ); private set
+
+    private fun companionStart(destination: String) {
+        watchSessionState = WatchHandoffCoordinator.started(watchSessionState, destination)
+            .copy(connection = CompanionSession.watchState)
+        CompanionSession.startWatch()
+        mapTick++
+    }
+
+    private fun companionUpdate(n: Navigator, state: TurnState) {
+        if (!watchSessionState.guidanceActive) return
+        val synced = watchSessionState.copy(connection = CompanionSession.watchState)
+        val maneuver = n.nextManeuver
+        val maneuverKey = listOfNotNull(
+            maneuver?.type?.name, maneuver?.road, maneuver?.instruction,
+        ).joinToString("|")
+        val payload = WatchGuidancePayload(
+            destination = n.destination.name,
+            symbol = state.symbol,
+            distance = state.distance,
+            instruction = state.instruction,
+            road = state.road,
+            arrival = state.arrival,
+            etaLabel = state.etaLabel,
+            rerouting = state.rerouting,
+            arrived = state.arrived,
+            active = true,
+            hapticCue = WatchHapticPlanner.cueFor(
+                distanceMeters = n.progress?.distanceToNext,
+                maneuverKey = maneuverKey,
+                arrived = state.arrived,
+                rerouting = state.rerouting,
+                previousManeuverKey = synced.lastManeuverKey,
+                previousCue = synced.lastHapticCue,
+            ),
+            generation = synced.generation,
+        )
+        watchSessionState = WatchHandoffCoordinator.applied(synced, payload, maneuverKey)
+        // Only now may anything cross: reachable+activated+paired+installed (relay-gated).
+        if (WatchHandoffCoordinator.canPushNow(watchSessionState)) {
+            CompanionSession.sendWatch(payload)
+        }
+    }
+
+    private fun companionEnd() {
+        if (!watchSessionState.guidanceActive && watchSessionState.destination == null) return
+        val ended = WatchHandoffCoordinator.endPayload(watchSessionState)
+        watchSessionState = WatchHandoffCoordinator.guidanceEnded(watchSessionState)
+        CompanionSession.endWatch()
+        // An explicit inactive context so stale guidance never lingers on the watch.
+        if (WatchHandoffCoordinator.canPushNow(watchSessionState.copy(connection = CompanionSession.watchState))) {
+            CompanionSession.sendWatch(ended)
+        }
+    }
+
     fun endNavigation() {
         // D6 overlays opened over guidance must never outlive the guidance itself.
         showNavSettings = false
@@ -3348,6 +3414,7 @@ class AppModel {
         settings.trip = null
         location.setNavigating(false)
         DriveSession.stop()
+        companionEnd()
         directions = null
         showSteps = false
         browseLook = MapLook.NORTH
@@ -3727,7 +3794,9 @@ class AppModel {
     private fun driveNote(n: Navigator) {
         // G1 review: rerouting/arrival must push even before progress exists.
         if (n.progress == null && !n.rerouting && !n.arrived) return
-        DriveSession.show(TurnStates.of(n))
+        val state = TurnStates.of(n)
+        DriveSession.show(state)
+        companionUpdate(n, state)
     }
 
     private fun tripCheck(n: Navigator) {
