@@ -71,3 +71,78 @@ object ArrivalHelp {
 
     suspend fun mainEntrance(near: LatLng): LatLng? = Overpass.query(entranceQuery(near))?.let { parseEntrance(it, near) }
 }
+
+/** Where a parking save comes from — the overwrite guard below keys on this. */
+enum class ParkingSaveContext {
+    /** The user explicitly tapped Save parking (browse map P button, long-press, …). */
+    EXPLICIT_USER,
+    /** The trip genuinely arrived at its destination and the user tapped Park there. */
+    FINAL_ARRIVAL,
+    /** A brief intermediate stop was reached mid-trip. */
+    INTERMEDIATE_STOP,
+}
+
+/** D9 arrival offers: what may be offered near the destination, each only on confirmation. */
+enum class ArrivalOfferKind { ENTRANCE, PARKING, FINAL_WALK }
+
+/** One confirmable arrival offer. [location] is null only for the final walk (to the destination). */
+data class ArrivalOffer(
+    val kind: ArrivalOfferKind,
+    val label: String?,
+    val location: LatLng?,
+    val walkMeters: Double?,
+)
+
+object ArrivalOffers {
+    /** Offers appear once the remaining drive is this close (or already arrived). */
+    const val OFFER_WITHIN_METERS = 1500.0
+    /** An entrance closer than this to the pin is the pin — offering it would be noise. */
+    const val MIN_ENTRANCE_FROM_PIN_METERS = 40.0
+    /** A brief-stop save only counts as "my car is still here" within this move. */
+    const val BRIEF_STOP_MOVE_METERS = 25.0
+
+    fun nearArrival(remainingMeters: Double?, arrived: Boolean): Boolean =
+        arrived || (remainingMeters != null && remainingMeters.isFinite() &&
+            remainingMeters in 0.0..OFFER_WITHIN_METERS)
+
+    /**
+     * The offers for one destination, from real evidence only: a mapped main entrance at
+     * least [MIN_ENTRANCE_FROM_PIN_METERS] from the pin, the nearest usable car park, and
+     * — only when the walk itself is short — the final-walk transition. Nothing is
+     * applied by listing an offer; the UI requires explicit confirmation per offer.
+     */
+    fun offers(
+        entrance: LatLng?,
+        parking: List<CarPark>,
+        destination: LatLng,
+        walkMeters: Double?,
+        includeFinalWalk: Boolean,
+    ): List<ArrivalOffer> = buildList {
+        if (entrance != null && entrance.distanceTo(destination) >= MIN_ENTRANCE_FROM_PIN_METERS) {
+            add(ArrivalOffer(ArrivalOfferKind.ENTRANCE, null, entrance, entrance.distanceTo(destination)))
+        }
+        parking.firstOrNull()?.let { carPark ->
+            add(ArrivalOffer(ArrivalOfferKind.PARKING, carPark.name, carPark.location, carPark.meters))
+        }
+        if (includeFinalWalk && walkMeters != null && walkMeters.isFinite() &&
+            walkMeters in 0.0..OFFER_WITHIN_METERS
+        ) {
+            add(ArrivalOffer(ArrivalOfferKind.FINAL_WALK, null, null, walkMeters))
+        }
+    }
+
+    /**
+     * D9 saved-car protection: an explicit user save or a genuine final arrival may
+     * replace the saved car; a brief intermediate stop never overwrites a saved car
+     * parked somewhere else (the car did not move just because the trip paused).
+     */
+    fun maySaveParking(
+        context: ParkingSaveContext,
+        existing: Place?,
+        newLocation: LatLng,
+    ): Boolean = when (context) {
+        ParkingSaveContext.EXPLICIT_USER, ParkingSaveContext.FINAL_ARRIVAL -> true
+        ParkingSaveContext.INTERMEDIATE_STOP -> existing == null ||
+            existing.location.distanceTo(newLocation) <= BRIEF_STOP_MOVE_METERS
+    }
+}

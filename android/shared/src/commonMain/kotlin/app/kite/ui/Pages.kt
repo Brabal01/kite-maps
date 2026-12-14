@@ -260,7 +260,10 @@ fun SettingsPage(model: AppModel) {
                 ) {
                     CircleIconButton(Icons.AutoMirrored.Filled.ArrowBack,
                         Modifier.semantics { contentDescription = SettingsText.pick("Zpět na mapu", "Back to map", lang) }) {
-                        model.reloadRoutes(); model.tab = AppTab.MAP
+                        // D6: opened over live guidance this closes back to navigation —
+                        // the planner reload/tab switch must never run mid-drive.
+                        if (model.showNavSettings) model.showNavSettings = false
+                        else { model.reloadRoutes(); model.tab = AppTab.MAP }
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(SettingsCopy.title.text(lang), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)

@@ -208,6 +208,76 @@ class ReturnFlight {
  * maneuver + lanes + urgent alert + GPS notice dominate so the stack never crowds the
  * puck, while Then/also-ahead/rerouting survive whenever the view itself is not tight.
  */
+/**
+ * D6 guidance pause gate (pure core). Pausing suppresses spoken prompts and automatic
+ * rerouting while the trip itself stays alive (fixes, progress and arrival tracking are
+ * untouched — they never consult this gate). Resuming re-arms prompts; the caller marks
+ * already-due stages so nothing stale is re-spoken (see Navigator.setGuidancePaused).
+ */
+class GuidancePause {
+    var paused: Boolean = false
+        private set
+
+    val acceptsVoice: Boolean get() = !paused
+    val acceptsReroute: Boolean get() = !paused
+
+    fun pause() {
+        paused = true
+    }
+
+    /** Returns true when guidance had actually been paused (a real resume transition). */
+    fun resume(): Boolean {
+        val was = paused
+        paused = false
+        return was
+    }
+}
+
+/**
+ * D6 expanded trip-sheet action completeness (pure core). The UI maps each id to its
+ * localized label/icon/action; End navigation is deliberately NOT in this list — it is
+ * rendered separately below the grid with its own confirmation, and collapsing/closing
+ * the sheet never ends guidance.
+ */
+enum class NavTripActionId {
+    STOPS_ITINERARY, ADD_STOP, REPEAT_INSTRUCTION, OTHER_ROUTES, PAUSE_RESUME,
+    MAP_LAYERS, ROUTE_OVERVIEW, SEARCH_ALONG, ALL_STEPS, SHARE_ETA,
+    PREVIEW_TURN, MAP_ANGLE, NAV_SETTINGS, VOICE, MY_LOCATION,
+}
+
+object NavTripActions {
+    fun actions(mode: TravelMode, quickControls: Boolean): List<NavTripActionId> = buildList {
+        add(NavTripActionId.STOPS_ITINERARY)
+        add(NavTripActionId.ADD_STOP)
+        add(NavTripActionId.REPEAT_INSTRUCTION)
+        // D7: live alternatives for driving, walking and cycling.
+        if (PreviewLayout.supportsAlternatives(mode)) add(NavTripActionId.OTHER_ROUTES)
+        add(NavTripActionId.PAUSE_RESUME)
+        add(NavTripActionId.MAP_LAYERS)
+        add(NavTripActionId.ROUTE_OVERVIEW)
+        add(NavTripActionId.SEARCH_ALONG)
+        add(NavTripActionId.ALL_STEPS)
+        add(NavTripActionId.SHARE_ETA)
+        add(NavTripActionId.PREVIEW_TURN)
+        add(NavTripActionId.MAP_ANGLE)
+        add(NavTripActionId.NAV_SETTINGS)
+        // Voice/location live in the collapsed panel when it fits; otherwise here.
+        if (!quickControls) {
+            add(NavTripActionId.VOICE)
+            add(NavTripActionId.MY_LOCATION)
+        }
+    }
+
+    /** Every action the D6 grid must offer in every mode (voice/location placement varies). */
+    val required: Set<NavTripActionId> = setOf(
+        NavTripActionId.STOPS_ITINERARY, NavTripActionId.ADD_STOP, NavTripActionId.REPEAT_INSTRUCTION,
+        NavTripActionId.OTHER_ROUTES, NavTripActionId.PAUSE_RESUME, NavTripActionId.MAP_LAYERS,
+        NavTripActionId.ROUTE_OVERVIEW, NavTripActionId.SEARCH_ALONG, NavTripActionId.ALL_STEPS,
+        NavTripActionId.SHARE_ETA, NavTripActionId.PREVIEW_TURN, NavTripActionId.MAP_ANGLE,
+        NavTripActionId.NAV_SETTINGS,
+    )
+}
+
 enum class HudNotice { MANEUVER, LANES, URGENT_ALERT, GPS_NOTICE, THEN, RISK, JAM, ALSO_AHEAD, REROUTING, VOICE_MISSING }
 
 object NavHudPriority {
@@ -298,7 +368,9 @@ object PreviewLayout {
     fun destinationLabel(name: String, previewing: Boolean): String = if (previewing) "" else name
     fun speedBadgeVisible(following: Boolean): Boolean = following
     fun sideRailVisible(following: Boolean): Boolean = following
-    fun supportsAlternatives(mode: TravelMode) = mode == TravelMode.DRIVE || mode == TravelMode.WALK
+    /** D7: live alternatives are available for driving, walking and cycling alike. */
+    fun supportsAlternatives(mode: TravelMode) =
+        mode == TravelMode.DRIVE || mode == TravelMode.BIKE || mode == TravelMode.WALK
 
     /** The single always-discoverable comparison entry lives on the driving and walking right rail. */
     fun alternativeRoutesActionVisible(

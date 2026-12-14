@@ -298,6 +298,13 @@ fun KiteScreen(model: AppModel = Kite.model) {
         transitLineStatus = model.kiteMap?.transitLineStatus ?: TransitLineFeedStatus(),
     ) { model.showLayers = false }
     if (model.addingStop) StopPicker(model)
+    // D6: a stop picked here becomes a nav-place selection; only its Add stop commits.
+    if (model.addingNavStop) StopPicker(model, forNavStop = true)
+    // D6: Navigation settings over live guidance — closing returns straight back to it.
+    if (model.showNavSettings) {
+        androidx.compose.ui.backhandler.BackHandler { model.showNavSettings = false }
+        SettingsPage(model)
+    }
     if (model.pickingOrigin) StopPicker(model, EndpointPickTarget.ORIGIN)
     if (model.pickingDestination) StopPicker(model, EndpointPickTarget.DESTINATION)
     model.picking?.let { PlacePicker(model, it) }

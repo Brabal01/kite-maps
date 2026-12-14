@@ -18,12 +18,13 @@ class AuroraStageFAlternativesTests {
         Route(TravelMode.DRIVE, line, Geo.length(line), seconds, null, summary, mutableListOf(), source = "test")
 
     @Test
-    fun comparisonOnActiveDrivingAndWalkingRail() {
+    fun comparisonOnActiveDrivingWalkingAndCyclingRail() {
         assertTrue(PreviewLayout.alternativeRoutesActionVisible(TravelMode.DRIVE, false, true, false))
         assertTrue(PreviewLayout.alternativeRoutesActionVisible(TravelMode.WALK, false, true, false))
+        // D7 (Stage D-2a): cycling joins driving/walking for live alternatives.
+        assertTrue(PreviewLayout.alternativeRoutesActionVisible(TravelMode.BIKE, false, true, false))
         assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.WALK, false, true, true))
         assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.WALK, true, true, false))
-        assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.BIKE, false, true, false))
         assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.DRIVE, true, true, false))
         assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.DRIVE, false, false, false))
         assertFalse(PreviewLayout.alternativeRoutesActionVisible(TravelMode.DRIVE, false, true, true))

@@ -66,7 +66,12 @@ private fun String.lowercasedFirst(): String {
  * One drive, walk or ride: follows the user along the route, speaks the turns, and reroutes
  * when they leave it. The same rules as the iPhone app, line for line.
  */
-class Navigator(route0: Route, val destination: Place, stops0: List<Place>, private val scope: CoroutineScope, private val quiet: Boolean = false, stopDwells0: Map<String, Int> = emptyMap()) {
+class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private val scope: CoroutineScope, private val quiet: Boolean = false, stopDwells0: Map<String, Int> = emptyMap()) {
+    /**
+     * D9: the live destination. It only ever changes in [setDestination] after a confirmed
+     * entrance/parking reroute succeeds — never silently, never mid-flight without a token.
+     */
+    var destination by mutableStateOf(destination0); private set
     var route by mutableStateOf(route0); private set
     /**
      * Monotonic identity of the adopted route object. A reroute can keep the same public route id
@@ -90,6 +95,13 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             AppSettings.voiceAlertsOnly = v == VoiceMode.ALERTS
         }
     val muted: Boolean get() = voiceMode == VoiceMode.OFF
+    /** D6: guidance pause gate — prompts and automatic rerouting stop; the trip keeps running. */
+    val pauseGate = GuidancePause()
+    var guidancePaused by mutableStateOf(false); private set
+    /** D9: a confirmed destination change is being routed; errors keep the old destination. */
+    var destChanging by mutableStateOf(false); private set
+    var destinationError by mutableStateOf<String?>(null); private set
+    private var destRequest = 0
     /** Whether what's being said now is a warning, so switching to "Alerts only" doesn't cut it off. */
     private var speakingAlert = false
     /** The camera follows the user until they pan the map. */
@@ -764,6 +776,107 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         stopError = null
     }
 
+    /**
+     * D6 Pause/Resume guidance. Pausing stops spoken prompts (including alerts) and
+     * automatic rerouting/faster offers, and invalidates any in-flight reroute — while
+     * fixes, progress tracking and arrival detection keep the trip alive. Resuming
+     * re-arms prompts from the current position, marking already-due stages as spoken
+     * so nothing stale is re-read; future stages speak normally.
+     */
+    fun setGuidancePaused(value: Boolean) {
+        if (value == pauseGate.paused) {
+            guidancePaused = value
+            return
+        }
+        if (value) {
+            pauseGate.pause()
+            rerouteRequest++
+            rerouting = false
+            fasterOffer = null
+            fasterRoute = null
+            Voice.stop()
+        } else {
+            if (pauseGate.resume()) rearmSpokenStages()
+        }
+        guidancePaused = pauseGate.paused
+    }
+
+    fun toggleGuidancePaused() = setGuidancePaused(!pauseGate.paused)
+
+    private fun rearmSpokenStages() {
+        val p = progress ?: return
+        val i = p.nextIndex ?: return
+        if (i !in route.maneuvers.indices) return
+        val drive = route.mode == TravelMode.DRIVE
+        val nowD = if (drive) max(40.0, speedMps * 4) else 15.0
+        val near = if (drive) max(250.0, speedMps * 12) else 60.0
+        val far = if (drive) max(1000.0, speedMps * 40) else 250.0
+        val d = p.distanceToNext
+        val due = when {
+            d <= nowD -> 3
+            d <= near -> 2
+            d <= far -> 1
+            else -> 0
+        }
+        if (due > 0) spokenStage[i] = maxOf(spokenStage[i] ?: 0, due)
+    }
+
+    /**
+     * D9 confirmed destination change (entrance / car park) or the confirmed final walk.
+     * The old destination and route stay live until routing succeeds; a stale answer, a
+     * changed route generation or a routing failure leaves both untouched and reports
+     * [destinationError]. Explicit user confirmation is the only caller — never automatic.
+     */
+    fun setDestination(p: Place, walkMode: Boolean = false) {
+        if (stopped || arrived) return
+        val from = lastFix?.takeIf { it.ageMs <= 15_000 }?.coord ?: progress?.snapped ?: return
+        val mode = if (walkMode) TravelMode.WALK else route.mode
+        val course = if (mode == TravelMode.DRIVE) lastFix?.let { heading(it) } else null
+        // The final walk goes straight to the destination; a drive keeps remaining stops.
+        val via = if (walkMode) emptyList() else stops.map { it.location }
+        val startGeneration = routeGeneration
+        destRequest++
+        val req = destRequest
+        destChanging = true
+        destinationError = null
+        scope.launch {
+            val r = runCatching {
+                Directions.routes(
+                    from, p.location, mode, routeOptions.avoidHighways, routeOptions.avoidTolls,
+                    !AppSettings.noGoogle, via = via, heading = course,
+                    router = AppSettings.routeProvider,
+                    preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
+                    allowApple = appleBasemap,
+                    options = routeOptions,
+                )
+            }.getOrNull()
+            if (stopped || req != destRequest) return@launch
+            destChanging = false
+            if (routeGeneration != startGeneration) {
+                destinationError = "Your route changed. The destination was not updated."
+                return@launch
+            }
+            val fresh = r?.routes?.firstOrNull()
+            if (fresh == null) {
+                destinationError = "Couldn't update the route. Your current guidance is unchanged."
+                return@launch
+            }
+            destination = p
+            destinationError = null
+            adopt(fresh)
+        }
+    }
+
+    /** Cancelling the confirmation (or the routing) invalidates the in-flight change. */
+    fun cancelDestinationChange() {
+        destRequest++
+        destChanging = false
+    }
+
+    fun clearDestinationError() {
+        destinationError = null
+    }
+
     private fun checkStops(p: RouteTracker.Progress) {
         val next = stops.firstOrNull() ?: return
         val at = Geo.project(next.location, route.polyline)
@@ -1304,7 +1417,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     private fun chime() {
-        if (muted || stopped || Voice.onCall) return
+        if (muted || stopped || pauseGate.paused || Voice.onCall) return
         Voice.chime()
     }
 
@@ -1402,7 +1515,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             TravelMode.BIKE -> 360.0
             TravelMode.WALK -> 600.0
         }
-        if (rerouting || trafficLoading || fasterOffer != null || alternativesOpen || p.offRoute || p.distanceToNext < 60.0 ||
+        if (pauseGate.paused || rerouting || trafficLoading || fasterOffer != null || alternativesOpen || p.offRoute || p.distanceToNext < 60.0 ||
             p.remainingMeters <= 150.0 || since(trafficAt) <= cooldown) return
         if (loc.ageMs > 10_000 || loc.accuracy > 50.0) return
         trafficLoading = true
@@ -1463,7 +1576,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
      * timer only dismisses the card, so an ignored same-speed offer can never change the route.
      */
     private fun offerFaster(fresh: Route, choice: FasterChoice, p: RouteTracker.Progress) {
-        if (alternativesOpen) return
+        if (alternativesOpen || pauseGate.paused) return
         val minutes = max(1, (choice.savingSeconds / 60).roundToInt())
         val clean = AppSettings.cleanCar
         val had = (RoadCharges.on(remainingLineFor(p)) + CleanAirZones.on(remainingLineFor(p), clean)).map { it.name }.toSet()
@@ -1539,7 +1652,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         onAlternativesChanged?.invoke()
         val p = progress
         val loc = lastFix
-        val origin = loc?.let { AlternativeOrigin.snapshot(it.coord, if (route.mode == TravelMode.DRIVE) heading(it) else null, it.accuracy, it.ageMs) }
+        val origin = loc?.let { AlternativeOrigin.snapshot(it.coord, if (route.mode != TravelMode.WALK) heading(it) else null, it.accuracy, it.ageMs) }
         alternativeRequest++
         val req = alternativeRequest
         if (origin == null || p == null) {
@@ -1949,7 +2062,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     }
 
     private fun reroute(loc: Fix, quiet: Boolean = false) {
-        if (this.quiet) return
+        if (this.quiet || pauseGate.paused) return
         clearAlternatives()
         klog("KiteTrace", "reroute from ${loc.lat},${loc.lng}")
         rerouting = true
@@ -2064,7 +2177,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     /** Spoken once on request without changing automatic prompts or advancing guidance. */
     fun repeatInstruction() {
         val step = nextManeuver ?: return
-        if (stopped || arrived || Voice.onCall || (speakingAlert && Voice.isSpeaking)) return
+        if (stopped || arrived || pauseGate.paused || Voice.onCall || (speakingAlert && Voice.isSpeaking)) return
         val distance = progress?.distanceToNext
         val phrase = if (distance != null && distance > 30) {
             val prefix = if (AppLanguageChoice.language == AppLanguage.CS) "Za" else "In"
@@ -2079,7 +2192,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private fun speak(text: String, urgent: Boolean = false, alert: Boolean = false) {
         // Test drives: everything Kite would say goes in the log, even with the voice off.
         if (DemoScript.active) klog("KiteTrace", "say: $text")
-        if (stopped || !(voiceMode == VoiceMode.ALL || (voiceMode == VoiceMode.ALERTS && alert))) return
+        if (stopped || pauseGate.paused || !(voiceMode == VoiceMode.ALL || (voiceMode == VoiceMode.ALERTS && alert))) return
         speakingAlert = alert
         Voice.say(text, urgent)
     }

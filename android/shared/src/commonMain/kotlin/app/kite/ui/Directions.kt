@@ -2417,7 +2417,7 @@ fun ArrivalRows(model: AppModel, state: DirectionsState) {
 
 /** Search for a place to stop at on the way, or choose either trip endpoint. */
 @Composable
-fun StopPicker(model: AppModel, target: EndpointPickTarget? = null) {
+fun StopPicker(model: AppModel, target: EndpointPickTarget? = null, forNavStop: Boolean = false) {
     val s = AppSettings
     var query by remember { mutableStateOf("") }
     var found by remember { mutableStateOf<List<Place>>(emptyList()) }
@@ -2428,7 +2428,9 @@ fun StopPicker(model: AppModel, target: EndpointPickTarget? = null) {
         when (target) {
             EndpointPickTarget.ORIGIN -> model.pickingOrigin = false
             EndpointPickTarget.DESTINATION -> model.pickingDestination = false
-            null -> model.addingStop = false
+            // D6: the navigation variant closes only itself; picking opens the nav-place
+            // card, whose own Add stop is the commit (never a silent route change).
+            null -> if (forNavStop) model.addingNavStop = false else model.addingStop = false
         }
     }
     fun run() {
@@ -2438,7 +2440,7 @@ fun StopPicker(model: AppModel, target: EndpointPickTarget? = null) {
         found = emptyList()
         // Look between you and where you're going, so stops fall along the way.
         val a = model.userLatLng ?: model.viewport.first
-        val b = model.directions?.destination?.location ?: a
+        val b = model.directions?.destination?.location ?: model.nav?.destination?.location ?: a
         val mid = LatLng((a.lat + b.lat) / 2, (a.lng + b.lng) / 2)
         val span = max(a.distanceTo(b) * 1.2, 5_000.0)
         job?.cancel()
@@ -2475,7 +2477,7 @@ fun StopPicker(model: AppModel, target: EndpointPickTarget? = null) {
                 when (target) {
                     EndpointPickTarget.ORIGIN -> model.setOrigin(p)
                     EndpointPickTarget.DESTINATION -> model.setDestination(p)
-                    null -> model.addStop(p)
+                    null -> if (forNavStop) model.openNavPlace(p) else model.addStop(p)
                 }
                 close()
             }

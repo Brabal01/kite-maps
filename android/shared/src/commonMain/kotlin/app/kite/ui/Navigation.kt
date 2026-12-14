@@ -353,12 +353,15 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                     KiteBrandHeader(Modifier.padding(start = 2.dp), compact = true)
                 }
                 if (nav.arrived) {
-                    ArrivedCard(nav.destination.name, if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking() }) else null,
+                    ArrivedCard(nav.destination.name, if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking(ParkingSaveContext.FINAL_ARRIVAL) }) else null,
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
                         model.endNavigation()
                     }
                 } else InstructionBanner(model, nav, showThen = HudNotice.THEN in hudNotices,
                     maxStepsHeight = minOf(h * 0.24f, 210.dp))
+                // D9: entrance/parking/final-walk offers near the destination (drive only);
+                // every one needs explicit confirmation before anything reroutes.
+                if (!nav.arrived && nav.route.mode == TravelMode.DRIVE) ArrivalOfferRow(model, nav)
                 if (!nav.arrived && model.navPlace != null) NavPlaceCard(model, nav)
                 // A traffic jam ahead: a small calm line just under the turn, where the eyes already are.
                 val jam = nav.wazeAhead?.takeIf { it.alert.kind == WazeAlert.Kind.JAM && !nav.arrived && !confirmEnd }
@@ -503,7 +506,17 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 SpeedBadge(nav.speedMps, nav.speedLimitKmh, nav.limitChangeAhead)
             }
         }
-        if (!nav.following && (!previewing || nav.arrived)) {
+        // D6: paused guidance gets its own prominent Resume control above the sheet;
+        // otherwise the existing Back-to-navigation / Re-centre affordance is unchanged.
+        if (nav.guidancePaused && !nav.arrived) {
+            AuroraPrimaryButton(
+                title = NavText.resumeGuidance,
+                icon = Icons.Filled.PlayArrow,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = controlsLift),
+                height = 48.dp,
+                onClick = { nav.setGuidancePaused(false) },
+            )
+        } else if (!nav.following && (!previewing || nav.arrived)) {
             AuroraPrimaryButton(
                 title = if (previewing) NavText.pick("Zpět k navigaci", "Back to navigation") else NavText.pick("Moje poloha", "Re-centre"),
                 icon = Icons.Filled.NearMe,
@@ -580,6 +593,17 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 .background(if (dark) Color(0xFF1A3A63) else Color(0xFFE7F0FF)), contentAlignment = Alignment.Center) {
                                 Icon(modeIc, null, tint = Aurora.accent(dark),
                                     modifier = Modifier.size(NavHudLayout.TripPanelLayout.ICON_GLYPH_DP.dp))
+                            }
+                        }
+                        if (nav.guidancePaused && !nav.arrived) {
+                            Row(
+                                Modifier.clip(CircleShape).background(Vela.chip(dark)).padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Filled.Pause, null, tint = primaryText, modifier = Modifier.size(13.dp))
+                                Text(NavText.guidancePaused, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                    color = primaryText, maxLines = 1)
                             }
                         }
                         if (nav.arrived) {
@@ -677,48 +701,66 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 onKeep = { nav.keepRoute(); expanded = false },
                                 onTake = { nav.takeFaster(); expanded = false })
                             nav.arrived -> ArrivedCard(nav.destination.name,
-                                if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking() }) else null,
+                                if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking(ParkingSaveContext.FINAL_ARRIVAL) }) else null,
                                 note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {
                                 model.endNavigation()
                             }
                             else -> {
                                 HorizontalDivider(color = Aurora.border(dark))
+                                // D6: the complete adaptive grid, driven by the pure-core
+                                // NavTripActions list (completeness is unit-tested there);
+                                // End navigation stays separated below with confirmation.
                                 val actions = remember(nav, nav.route.mode, nav.voiceMode, previewing, quickControls,
-                                    AppSettings.driveLook, nav.route.id) {
-                                    buildList {
-                                        add(TripShortcut("Stops & itinerary", Icons.AutoMirrored.Filled.List, Color(0xFF037DAE)) { model.openItinerary() })
-                                        add(TripShortcut("Repeat instruction", Icons.Filled.Replay, Color(0xFF6254CD)) {
-                                            expanded = false
-                                            nav.repeatInstruction()
-                                        })
-                                        if (nav.route.mode == TravelMode.DRIVE || nav.route.mode == TravelMode.WALK) {
-                                            add(TripShortcut("Other routes", Icons.Filled.AltRoute, Color(0xFF007D79)) {
+                                    AppSettings.driveLook, nav.route.id, nav.guidancePaused) {
+                                    NavTripActions.actions(nav.route.mode, quickControls).map { id ->
+                                        when (id) {
+                                            NavTripActionId.STOPS_ITINERARY -> TripShortcut(NavText.tripStopsItinerary, Icons.AutoMirrored.Filled.List, Color(0xFF037DAE)) { model.openItinerary() }
+                                            NavTripActionId.ADD_STOP -> TripShortcut(NavText.addStopAction, Icons.Filled.AddLocationAlt, Color(0xFF0E7C66)) {
+                                                expanded = false; model.addingNavStop = true
+                                            }
+                                            NavTripActionId.REPEAT_INSTRUCTION -> TripShortcut(NavText.repeatInstructionAction, Icons.Filled.Replay, Color(0xFF6254CD)) {
+                                                expanded = false
+                                                nav.repeatInstruction()
+                                            }
+                                            NavTripActionId.OTHER_ROUTES -> TripShortcut(NavText.otherRoutes, Icons.Filled.AltRoute, Color(0xFF007D79)) {
                                                 model.requestAlternativeRoutes()
-                                            })
-                                        }
-                                        add(TripShortcut("Map layers", Icons.Filled.Layers, Color(0xFF0866C7)) { model.showLayers = true })
-                                        add(TripShortcut("Route overview", Icons.Filled.ZoomOutMap, Color(0xFF375AD2)) {
-                                            expanded = false; model.overviewNav()
-                                        })
-                                        add(TripShortcut("Find on route", Icons.Filled.Search, Color(0xFF007D79)) { showAlong = true })
-                                        add(TripShortcut("All steps", Icons.Filled.FormatListNumbered, Color(0xFF4566C3)) {
-                                            expanded = false; showSteps = true
-                                        })
-                                        add(TripShortcut("Share ETA", Icons.Filled.Share, Color(0xFF8A41BB)) { ctx.share(etaText()) })
-                                        add(TripShortcut(if (previewing) "Follow route" else "Preview turn",
-                                            Icons.Filled.Visibility, Color(0xFF116C9E)) {
-                                            expanded = false
-                                            if (previewing) model.endManeuverPreview(true) else model.previewManeuver(1)
-                                        })
-                                        add(TripShortcut(if (AppSettings.driveLook == MapLook.TILTED) "Switch to 2D" else "Map angle",
-                                            Icons.Filled.ViewInAr, Color(0xFF017986)) { model.cycleDriveLook() })
-                                        if (!quickControls) {
-                                            add(TripShortcut(nav.voiceMode.title, voiceIcon(nav.voiceMode), Color(0xFFAC560F)) {
+                                            }
+                                            NavTripActionId.PAUSE_RESUME -> TripShortcut(
+                                                if (nav.guidancePaused) NavText.resumeGuidance else NavText.pauseGuidance,
+                                                if (nav.guidancePaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                                Color(0xFF7C4DBE),
+                                            ) { nav.toggleGuidancePaused() }
+                                            NavTripActionId.MAP_LAYERS -> TripShortcut(NavText.mapLayersAction, Icons.Filled.Layers, Color(0xFF0866C7)) { model.showLayers = true }
+                                            NavTripActionId.ROUTE_OVERVIEW -> TripShortcut(NavText.routeOverviewAction, Icons.Filled.ZoomOutMap, Color(0xFF375AD2)) {
+                                                expanded = false; model.overviewNav()
+                                            }
+                                            NavTripActionId.SEARCH_ALONG -> TripShortcut(NavText.searchAlongRoute, Icons.Filled.Search, Color(0xFF007D79)) { showAlong = true }
+                                            NavTripActionId.ALL_STEPS -> TripShortcut(NavText.allSteps, Icons.Filled.FormatListNumbered, Color(0xFF4566C3)) {
+                                                expanded = false; showSteps = true
+                                            }
+                                            NavTripActionId.SHARE_ETA -> TripShortcut(NavText.shareEta, Icons.Filled.Share, Color(0xFF8A41BB)) { ctx.share(etaText()) }
+                                            NavTripActionId.PREVIEW_TURN -> TripShortcut(
+                                                if (previewing) NavText.followRoute else NavText.previewTurn,
+                                                Icons.Filled.Visibility, Color(0xFF116C9E),
+                                            ) {
+                                                expanded = false
+                                                if (previewing) model.endManeuverPreview(true) else model.previewManeuver(1)
+                                            }
+                                            NavTripActionId.MAP_ANGLE -> TripShortcut(
+                                                if (AppSettings.driveLook == MapLook.TILTED)
+                                                    NavText.pick("Přepnout na 2D", "Switch to 2D")
+                                                else NavText.pick("Úhel mapy", "Map angle"),
+                                                Icons.Filled.ViewInAr, Color(0xFF017986),
+                                            ) { model.cycleDriveLook() }
+                                            NavTripActionId.NAV_SETTINGS -> TripShortcut(NavText.navigationSettings, Icons.Filled.Settings, Color(0xFF5B6B82)) {
+                                                expanded = false; model.showNavSettings = true
+                                            }
+                                            NavTripActionId.VOICE -> TripShortcut(nav.voiceMode.title, voiceIcon(nav.voiceMode), Color(0xFFAC560F)) {
                                                 nav.voiceMode = nav.voiceMode.next
-                                            })
-                                            add(TripShortcut("My location", Icons.Filled.MyLocation, Color(0xFF315EDB)) {
+                                            }
+                                            NavTripActionId.MY_LOCATION -> TripShortcut(NavText.pick("Moje poloha", "My location"), Icons.Filled.MyLocation, Color(0xFF315EDB)) {
                                                 expanded = false; model.recenterNav()
-                                            })
+                                            }
                                         }
                                     }
                                 }
@@ -755,7 +797,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Icon(Icons.Filled.Close, null, tint = if (dark) hex(0xFCA5A5) else Vela.closed, modifier = Modifier.size(20.dp))
-                                    Text("End trip", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                    Text(NavText.endNavigation, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                                         color = if (dark) hex(0xFCA5A5) else Vela.closed)
                                 }
                             }
@@ -775,7 +817,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         }
     }
 
-    if (showAlong) AlongRouteSheet(nav) { showAlong = false }
+    if (showAlong) AlongRouteSheet(model, nav) { showAlong = false }
     if (showSteps) {
         TripSheet("Your trip", "Done", { showSteps = false }) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -2270,15 +2312,15 @@ fun EndTripCard(destination: String, onKeep: () -> Unit, onEnd: () -> Unit) {
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth().glass(RoundedCornerShape(28.dp)).padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("End this trip?", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
+            Text(NavText.pick("Ukončit tento výlet?", "End this trip?"), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
             Text("to $destination", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Vela.muted(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.weight(1f).heightIn(min = 60.dp).clip(CircleShape).background(Vela.accent(dark)).tap(onKeep).padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Text("Keep going", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(NavText.pick("Pokračovat", "Keep going"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Vela.onAccent(dark), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Box(Modifier.weight(1f).heightIn(min = 60.dp).clip(CircleShape).background(Vela.closed).tap(onEnd).padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Text("End trip", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(NavText.endNavigation, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -2394,6 +2436,118 @@ internal fun distanceParts(m: Double): Pair<String, String> {
     val s = Fmt.distance(m)
     val i = s.lastIndexOf(' ')
     return if (i < 0) s to "" else s.substring(0, i) to s.substring(i + 1)
+}
+
+/**
+ * D9 near-arrival offers (drive mode, remaining < 1.5 km): the mapped main entrance for a
+ * big place, the nearest usable car park, and the final-walk transition. Listing an offer
+ * changes nothing; the confirmed choice reroutes transactionally in the navigator and
+ * any failure keeps the accepted route and destination untouched.
+ */
+@Composable
+private fun ArrivalOfferRow(model: AppModel, nav: Navigator) {
+    val dark = LocalDark.current
+    val destination = nav.destination
+    if (!ArrivalOffers.nearArrival(nav.progress?.remainingMeters, arrived = false)) return
+    var offers by remember(destination.id) { mutableStateOf(emptyList<ArrivalOffer>()) }
+    var fetched by remember(destination.id) { mutableStateOf(false) }
+    var pending by remember(destination.id) { mutableStateOf<ArrivalOffer?>(null) }
+    LaunchedEffect(destination.id) {
+        val parks = withContext(Dispatchers.IO) { ArrivalHelp.parking(destination.location) }.orEmpty()
+        val door = if (ArrivalHelp.isBigPlace(destination.category)) {
+            withContext(Dispatchers.IO) { ArrivalHelp.mainEntrance(destination.location) }
+        } else null
+        offers = ArrivalOffers.offers(
+            entrance = door,
+            parking = parks,
+            destination = destination.location,
+            walkMeters = nav.progress?.remainingMeters,
+            includeFinalWalk = true,
+        )
+        fetched = true
+    }
+    if (!fetched) return
+    val pendingOffer = pending
+    Column(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (pendingOffer == null) {
+            if (offers.isEmpty()) return@Column
+            offers.forEach { offer ->
+                val (icon, label) = when (offer.kind) {
+                    ArrivalOfferKind.ENTRANCE -> Icons.Filled.DoorFront to NavText.arrivalEntrance
+                    ArrivalOfferKind.PARKING -> Icons.Filled.LocalParking to
+                        (offer.label ?: NavText.arrivalParking)
+                    ArrivalOfferKind.FINAL_WALK -> Icons.AutoMirrored.Filled.DirectionsWalk to
+                        (NavText.finalWalk + (offer.walkMeters?.let { " · ${Fmt.distance(it)}" } ?: ""))
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                        .semantics { contentDescription = label }
+                        .tap { pending = offer },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(icon, null, tint = Vela.routeBlue, modifier = Modifier.size(20.dp))
+                    Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(18.dp))
+                }
+            }
+        } else {
+            val label = when (pendingOffer.kind) {
+                ArrivalOfferKind.ENTRANCE -> NavText.arrivalEntrance
+                ArrivalOfferKind.PARKING -> pendingOffer.label ?: NavText.arrivalParking
+                ArrivalOfferKind.FINAL_WALK -> NavText.finalWalk
+            }
+            Text(
+                NavText.arrivalConfirm(pendingOffer.kind, label),
+                fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
+            )
+            if (nav.destChanging) {
+                Row(
+                    Modifier.heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(NavText.pick("Hledám trasu…", "Finding the route…"), fontSize = 14.sp, color = secondaryText)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.accent(dark))
+                            .tap { model.confirmArrivalOffer(pendingOffer); pending = null }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(NavText.confirmAction, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            color = Vela.onAccent(dark), maxLines = 1)
+                    }
+                    Box(
+                        Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
+                            .tap { pending = null; nav.cancelDestinationChange() }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(NavText.cancel, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                    }
+                }
+            }
+        }
+        nav.destinationError?.let { error ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                    .tap { nav.clearDestinationError() },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Warning, null, tint = Color(0xFFB45309), modifier = Modifier.size(18.dp))
+                Text(error, fontSize = 13.sp, color = primaryText, maxLines = 2, modifier = Modifier.weight(1f))
+            }
+        }
+    }
 }
 
 @Composable
@@ -2759,27 +2913,43 @@ fun AverageCheckCard(check: AverageCheck) {
 /** Find a stop ahead without leaving navigation: fuel, food, coffee… near the road still to drive. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AlongRouteSheet(nav: Navigator, close: () -> Unit) {
+fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
     val s = AppSettings
     val scope = rememberCoroutineScope()
     var found by remember { mutableStateOf<List<Pair<Place, Double>>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<String?>(null) }
-    /** How much longer the drive gets with each place as a stop, in seconds (GitHub #60). */
-    var detour by remember { mutableStateOf<Map<String, Double>>(emptyMap()) }
+    /** D8: per-place detour estimates — routed seconds, or an honest straight-line hint. */
+    var detour by remember { mutableStateOf<Map<String, DetourEstimate>>(emptyMap()) }
+    val preview = remember { AlongRoutePreview() }
+    var previewTick by remember { mutableIntStateOf(0) }
     val y = Fmt.yards
-    val kinds = listOf(
-        Triple(if (y) "Petrol" else "Gas", Icons.Filled.LocalGasStation, if (y) "petrol station" else "gas station"),
-        Triple("EV charging", Icons.Filled.EvStation, "ev charging station"),
-        Triple("Coffee", Icons.Filled.LocalCafe, "coffee"), Triple("Food", Icons.Filled.Restaurant, "restaurants"),
-        Triple(if (y) "Supermarket" else "Groceries", Icons.Filled.ShoppingCart, if (y) "supermarket" else "grocery store"),
-        Triple(if (y) "Toilets" else "Restrooms", Icons.Filled.Wc, if (y) "public toilets" else "public restroom"),
-        Triple("Parking", Icons.Filled.LocalParking, "parking"), Triple("Pharmacy", Icons.Filled.LocalPharmacy, "pharmacy"),
-    )
+    val kinds = AlongRouteCategory.entries.map { category ->
+        val icon = when (category) {
+            AlongRouteCategory.FUEL -> Icons.Filled.LocalGasStation
+            AlongRouteCategory.CHARGING -> Icons.Filled.EvStation
+            AlongRouteCategory.FOOD -> Icons.Filled.Restaurant
+            AlongRouteCategory.COFFEE -> Icons.Filled.LocalCafe
+            AlongRouteCategory.GROCERIES -> Icons.Filled.ShoppingCart
+            AlongRouteCategory.PARKING -> Icons.Filled.LocalParking
+            AlongRouteCategory.TOILETS -> Icons.Filled.Wc
+            AlongRouteCategory.REST_STOP -> Icons.Filled.Hotel
+            AlongRouteCategory.PHARMACY -> Icons.Filled.LocalPharmacy
+        }
+        val query = when (category) {
+            AlongRouteCategory.FUEL -> if (y) "petrol station" else "gas station"
+            AlongRouteCategory.GROCERIES -> if (y) "supermarket" else "grocery store"
+            AlongRouteCategory.TOILETS -> if (y) "public toilets" else "public restroom"
+            else -> category.query
+        }
+        Triple(NavText.alongCategory(category), icon, query)
+    }
     fun run(query: String, label: String) {
         picked = label
         searching = true
         found = emptyList()
+        preview.cancel()
+        previewTick++
         val line = nav.route.polyline
         val cum = Geo.cumulative(line)
         val here = nav.progress?.alongMeters ?: 0.0
@@ -2801,12 +2971,48 @@ fun AlongRouteSheet(nav: Navigator, close: () -> Unit) {
             val list = found
             if (list.isEmpty()) return@launch
             val me = Geo.point(line, here, cum)
-            val rejoin = list.map { Geo.point(line, min(here + it.second + 1_500, total), cum) }
-            val extra = withContext(Dispatchers.IO) { OSRM.detours(me, list.map { it.first.location }, rejoin) }
-            if (extra != null && picked == label) detour = list.zip(extra).mapNotNull { (f, e) -> e?.let { f.first.id to it } }.toMap()
+            val offsets = list.associate { (p, _) -> p.id to Geo.project(p.location, line, cum).offset }
+            // Routed detour time, mode-correct: the OSRM duration table is a car profile,
+            // so driving uses it directly while walk/bike route their top candidates for
+            // real. Anything routing cannot answer stays an honest straight-line hint.
+            val routedEstimates: Map<String, DetourEstimate> = when (nav.route.mode) {
+                TravelMode.DRIVE -> {
+                    val rejoin = list.map { Geo.point(line, min(here + it.second + 1_500, total), cum) }
+                    val extra = withContext(Dispatchers.IO) {
+                        OSRM.detours(me, list.map { it.first.location }, rejoin)
+                    }
+                    if (extra == null) emptyMap() else list.zip(extra).mapNotNull { (f, e) ->
+                        val secs = e ?: return@mapNotNull null
+                        AlongRouteDetour.routed(secs, 2.0 * (offsets[f.first.id] ?: 0.0))?.let { f.first.id to it }
+                    }.toMap()
+                }
+                else -> {
+                    val mode = nav.route.mode
+                    list.take(3).map { (p, ahead) ->
+                        val rejoin = Geo.point(line, min(here + ahead + 1_500, total), cum)
+                        val direct = withContext(Dispatchers.IO) {
+                            Directions.routes(me, rejoin, mode, via = emptyList()).routes.firstOrNull()
+                        }
+                        val via = withContext(Dispatchers.IO) {
+                            Directions.routes(me, rejoin, mode, via = listOf(p.location)).routes.firstOrNull()
+                        }
+                        p.id to AlongRouteDetour.fromDurations(
+                            directSeconds = direct?.durationSeconds,
+                            viaSeconds = via?.durationSeconds,
+                            viaMeters = via?.let { v -> direct?.let { d -> v.distanceMeters - d.distanceMeters } },
+                            straightOffsetMeters = offsets[p.id] ?: 0.0,
+                        )
+                    }.toMap()
+                }
+            }
+            if (picked == label) {
+                detour = list.associate { (p, _) ->
+                    p.id to AlongRouteDetour.estimate(routedEstimates[p.id], offsets[p.id] ?: 0.0)
+                }
+            }
         }
     }
-    TripSheet("Search along route", "Close", close) {
+    TripSheet(NavText.searchAlongRoute, NavText.close, close) {
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 FlowRow(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = 2) {
@@ -2822,26 +3028,104 @@ fun AlongRouteSheet(nav: Navigator, close: () -> Unit) {
             }
             if (searching) item {
                 Row(Modifier.padding(18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Text("Looking along your route…", color = secondaryText)
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text(NavText.pick("Hledám podél trasy…", "Looking along your route…"), color = secondaryText)
                 }
             } else if (picked != null && found.isEmpty()) item {
-                Text("Nothing found close to the road ahead.", color = secondaryText, modifier = Modifier.padding(18.dp))
+                Text(NavText.pick("Nic blízko silnice před vámi.", "Nothing found close to the road ahead."), color = secondaryText, modifier = Modifier.padding(18.dp))
+            }
+            // D8 preview-before-insert: tapping a candidate only previews it (and frames
+            // it on the map). Add stop is the single commit path; Back keeps the list,
+            // the accepted route and voice state all untouched.
+            if (previewTick >= 0 && preview.previewing) {
+                item(key = "along-preview") {
+                    val p = preview.place!!
+                    val est = preview.detour!!
+                    val dark = LocalDark.current
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                            .glass(RoundedCornerShape(20.dp)).padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(NavText.detourPreviewTitle, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            color = Vela.accentText(dark))
+                        Text(p.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 2)
+                        val sub = listOfNotNull(
+                            p.address, p.category,
+                            p.rating?.let { fmt("%.1f ★", it) },
+                            p.statusText?.let { Fmt.clock(it) },
+                        ).joinToString(" · ")
+                        if (sub.isNotBlank()) {
+                            Text(sub, fontSize = 13.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        val estSecs = est.extraSeconds
+                        Text(
+                            if (est.routed && estSecs != null) {
+                                NavText.detourRouted(detourShort(estSecs)) +
+                                    " · +${Fmt.distance(est.extraMeters)}"
+                            } else {
+                                NavText.detourHint(Fmt.distance(est.extraMeters))
+                            } + " · " + NavText.after(Fmt.distance(preview.aheadMeters)),
+                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Aurora.ctaGradient)
+                                    .tap {
+                                        val confirmed = preview.confirm()
+                                        previewTick++
+                                        if (confirmed != null) { nav.addStop(confirmed); close() }
+                                    }
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(NavText.addStopAction, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                            }
+                            Box(
+                                Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
+                                    .tap { preview.cancel(); previewTick++ }
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(NavText.backToResults, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
+                            }
+                        }
+                    }
+                }
             }
             if (found.isNotEmpty()) {
-                item { SectionTitle("Ahead on your route") }
+                item { SectionTitle(NavText.pick("Před námi na trase", "Ahead on your route")) }
                 items(found, key = { it.first.id }) { (p, ahead) ->
-                    Row(Modifier.fillMaxWidth().tap { nav.addStop(p); close() }.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().tap {
+                        // Preview first (with map focus); insertion happens only via the
+                        // preview's own Add stop button above.
+                        val routeLine = nav.route.polyline
+                        val routeCum = Geo.cumulative(routeLine)
+                        val hereNow = nav.progress?.alongMeters ?: 0.0
+                        val est = detour[p.id] ?: AlongRouteDetour.straightLineHint(
+                            Geo.project(p.location, routeLine, routeCum).offset
+                        )
+                        if (preview.select(p, est, ahead)) {
+                            previewTick++
+                            model.frame(listOf(p.location, Geo.point(routeLine, min(hereNow + ahead, routeCum.last()), routeCum)))
+                        }
+                    }.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(p.name, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(listOfNotNull(p.rating?.let { fmt("%.1f ★", it) }, p.statusText?.let { Fmt.clock(it) }).joinToString("  "), fontSize = KType.caption,
                                 color = secondaryText, maxLines = 1)
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            detour[p.id]?.let { e ->
-                                Text(detourShort(e), fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = detourColor(e))
+                            detour[p.id]?.let { est ->
+                                val estSecs = est.extraSeconds
+                                if (est.routed && estSecs != null) {
+                                    Text(NavText.detourRouted(detourShort(estSecs)), fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = detourColor(estSecs))
+                                } else {
+                                    Text(NavText.detourHint(Fmt.distance(est.extraMeters)), fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 1)
+                                }
                             }
-                            Text("in ${Fmt.distance(ahead)}", fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
-                            Text("Add stop", fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = Vela.routeBlue)
+                            Text(NavText.after(Fmt.distance(ahead)), fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+                            Text(NavText.addStopAction, fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = Vela.routeBlue)
                         }
                     }
                 }

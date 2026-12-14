@@ -152,6 +152,10 @@ class AppModel {
     private val suggestGate = SuggestionGate()
     /** Voice search stopped for a permission/system reason; the search bar offers Settings. */
     var voiceIssue by mutableStateOf<VoiceIssue?>(null)
+    /** D6: Navigation settings open over live guidance; closing returns straight back to it. */
+    var showNavSettings by mutableStateOf(false)
+    /** D6: the Add-stop picker opened from the navigation sheet (results become a nav stop). */
+    var addingNavStop by mutableStateOf(false)
     /**
      * Real provider toll evidence by route id. Absent means UNKNOWN: the comparison and the toll
      * row never turn missing data into "no tolls". Kept outside [Route] so equality/hashCode stay
@@ -842,10 +846,15 @@ class AppModel {
     }
 
     /** Remember where the car is: here, now, with the street name when one is found. */
-    fun saveParking() {
+    fun saveParking(context: ParkingSaveContext = ParkingSaveContext.EXPLICIT_USER) {
         val me = userLatLngForRoute ?: run {
             notice = if (location.denied) "Location is off for Kite. Turn it on in Settings to save where you parked."
             else "Still finding your location. Try again in a moment."
+            return
+        }
+        // D9: a brief intermediate stop must never overwrite a saved car parked elsewhere.
+        if (!ArrivalOffers.maySaveParking(context, settings.parking, me)) {
+            notice = "Your saved car spot is kept — this stop didn't move it."
             return
         }
         val p = Place(id = "parking:${nowMillis() / 1000}", name = "Parked car", location = me, source = "osm",
@@ -929,6 +938,33 @@ class AppModel {
         nav?.cancelStopAdd()
         navPlaceToken++
         navPlace = null
+    }
+
+    /**
+     * D9: apply one explicitly confirmed arrival offer. Entrance/parking reroute the live
+     * guidance to that point; the final walk first reroutes on foot to the destination.
+     * Nothing changes until routing succeeds inside [Navigator.setDestination].
+     */
+    fun confirmArrivalOffer(offer: ArrivalOffer) {
+        val n = nav ?: return
+        when (offer.kind) {
+            ArrivalOfferKind.FINAL_WALK -> n.setDestination(n.destination, walkMode = true)
+            ArrivalOfferKind.ENTRANCE -> offer.location?.let { loc ->
+                n.setDestination(
+                    Place(id = "entrance:${loc.lat},${loc.lng}", name = "Main entrance", location = loc, source = "osm")
+                )
+            }
+            ArrivalOfferKind.PARKING -> offer.location?.let { loc ->
+                n.setDestination(
+                    Place(
+                        id = "arrival-parking:${loc.lat},${loc.lng}",
+                        name = offer.label ?: "Car park",
+                        location = loc,
+                        source = "osm",
+                    )
+                )
+            }
+        }
     }
 
     /** Explicit "Add stop": the navigator commits the new waypoint only after routing succeeds. */

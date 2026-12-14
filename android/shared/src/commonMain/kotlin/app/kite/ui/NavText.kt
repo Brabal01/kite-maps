@@ -256,6 +256,58 @@ object NavText {
     val elevationUnavailable: String get() = pick("Převýšení není dostupné", "Elevation unavailable")
     fun elevationSummary(ascent: String, descent: String, range: String): String =
         pick("Stoupání $ascent · Klesání $descent · $range", "Ascent $ascent · Descent $descent · $range")
+    // D6 expanded navigation actions + pause/resume.
+    val tripStopsItinerary: String get() = pick("Zastávky a itinerář", "Stops & itinerary")
+    val addStopAction: String get() = pick("Přidat zastávku", "Add stop")
+    val repeatInstructionAction: String get() = pick("Zopakovat pokyn", "Repeat instruction")
+    val otherRoutes: String get() = pick("Jiné trasy", "Other routes")
+    val pauseGuidance: String get() = pick("Pozastavit navádění", "Pause guidance")
+    val resumeGuidance: String get() = pick("Pokračovat v navádění", "Resume guidance")
+    val guidancePaused: String get() = pick("Navádění pozastaveno", "Guidance paused")
+    val navigationSettings: String get() = pick("Nastavení navigace", "Navigation settings")
+    val searchAlongRoute: String get() = pick("Hledat na trase", "Search along route")
+    val allSteps: String get() = pick("Všechny kroky", "All steps")
+    val shareEta: String get() = pick("Sdílet příjezd", "Share ETA")
+    val previewTurn: String get() = pick("Náhled odbočky", "Preview turn")
+    val followRoute: String get() = pick("Následovat trasu", "Follow route")
+    val endNavigation: String get() = pick("Ukončit navigaci", "End navigation")
+    val mapLayersAction: String get() = pick("Vrstvy mapy", "Map layers")
+    val routeOverviewAction: String get() = pick("Přehled trasy", "Route overview")
+
+    // D8 along-route categories + detour honesty.
+    fun alongCategory(category: app.kite.core.AlongRouteCategory): String = when (category) {
+        app.kite.core.AlongRouteCategory.FUEL -> pick("Čerpací stanice", if (Fmt.yards) "Petrol" else "Fuel")
+        app.kite.core.AlongRouteCategory.CHARGING -> pick("Nabíjení", "EV charging")
+        app.kite.core.AlongRouteCategory.FOOD -> pick("Jídlo", "Food")
+        app.kite.core.AlongRouteCategory.COFFEE -> pick("Káva", "Coffee")
+        app.kite.core.AlongRouteCategory.GROCERIES -> pick("Potraviny", if (Fmt.yards) "Supermarket" else "Groceries")
+        app.kite.core.AlongRouteCategory.PARKING -> pick("Parkování", "Parking")
+        app.kite.core.AlongRouteCategory.TOILETS -> pick("WC", if (Fmt.yards) "Toilets" else "Restrooms")
+        app.kite.core.AlongRouteCategory.REST_STOP -> pick("Odpočívadla", "Rest stops")
+        app.kite.core.AlongRouteCategory.PHARMACY -> pick("Lékárna", "Pharmacy")
+    }
+    fun detourRouted(extra: String): String = pick("Navíc $extra (podle trasy)", "+$extra (routed)")
+    /** Straight-line fallback: a distance hint, never presented as routed detour time. */
+    fun detourHint(distance: String): String =
+        pick("Asi $distance z trasy (odhad)", "About $distance off your route (estimate)")
+    val detourPreviewTitle: String get() = pick("Zastávka na trase", "Stop on your route")
+    val backToResults: String get() = pick("Zpět na výsledky", "Back to results")
+
+    // D9 arrival offers (always confirmed before anything changes).
+    val arrivalEntrance: String get() = pick("Hlavní vchod", "Main entrance")
+    val arrivalParking: String get() = pick("Parkování u cíle", "Parking near destination")
+    val finalWalk: String get() = pick("Poslední úsek pěšky", "Final walk")
+    fun arrivalConfirm(kind: app.kite.core.ArrivalOfferKind, label: String): String = when (kind) {
+        app.kite.core.ArrivalOfferKind.ENTRANCE -> pick("Navigovat k hlavnímu vchodu: $label?", "Route to the main entrance: $label?")
+        app.kite.core.ArrivalOfferKind.PARKING -> pick("Navigovat na parkoviště: $label?", "Route to parking: $label?")
+        app.kite.core.ArrivalOfferKind.FINAL_WALK -> pick("Pokračovat pěšky do cíle?", "Continue on foot to the destination?")
+    }
+    val confirmAction: String get() = pick("Potvrdit", "Confirm")
+    val savedCarKept: String get() = pick(
+        "Uložené místo auta zůstává — tato zastávka ho nezměnila.",
+        "Your saved car spot is kept — this stop didn't move it.",
+    )
+
     fun junctionKind(kind: app.kite.core.JunctionKind): String = when (kind) {
         app.kite.core.JunctionKind.ROUNDABOUT -> pick("Kruhový objezd", "Roundabout")
         app.kite.core.JunctionKind.RAMP -> pick("Sjezd/nájezd", "Ramp")
