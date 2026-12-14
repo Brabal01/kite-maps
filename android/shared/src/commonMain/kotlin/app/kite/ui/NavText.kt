@@ -308,6 +308,16 @@ object NavText {
         "Your saved car spot is kept — this stop didn't move it.",
     )
 
+    // E1 traffic coverage: explicit, honest status (never invented from ETA).
+    fun trafficCoverage(status: app.kite.core.TrafficCoverageStatus): String = when (status) {
+        app.kite.core.TrafficCoverageStatus.LIVE_CONGESTED -> pick("Živý provoz · kolona před vámi", "Live traffic · congestion ahead")
+        app.kite.core.TrafficCoverageStatus.LIVE_CLEAR -> pick("Provoz bez kolon", "Traffic clear")
+        app.kite.core.TrafficCoverageStatus.PARTIAL -> pick("Částečná dopravní data", "Partial traffic data")
+        app.kite.core.TrafficCoverageStatus.UNAVAILABLE -> pick("Dopravní data nejsou dostupná", "Traffic unavailable")
+        app.kite.core.TrafficCoverageStatus.STALE -> pick("Dopravní data jsou zastaralá", "Traffic outdated")
+        app.kite.core.TrafficCoverageStatus.DISABLED -> pick("Doprava vypnuta", "Traffic off")
+    }
+
     // D12 walking cues + compass confidence.
     val compassWeak: String get() = pick("Slabý kompas — směr podle trasy", "Weak compass — using route heading")
     fun walkCue(kind: app.kite.core.PedestrianCueKind, distance: String): String = when (kind) {

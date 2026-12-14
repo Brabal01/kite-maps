@@ -84,6 +84,11 @@ data class DirectionsState(
      * setter writes both together.
      */
     val schedule: TripSchedule = TripSchedule.leaveNow(),
+    /** E1: explicit traffic coverage for the selected driving route (honest, never invented). */
+    val trafficCoverage: RouteTrafficCoverage =
+        RouteTrafficCoverage(TrafficCoverageStatus.UNAVAILABLE, null, null, 0),
+    /** E1: last real regional fetch behind [trafficCoverage]; null until one completes. */
+    val trafficFetch: TrafficFlowFetch? = null,
     val trip: Int = 0,
     /** Somewhere else to start from instead of where you are (GitHub #55): to look at a trip, not drive it. */
     val origin: Place? = null,
@@ -1273,15 +1278,25 @@ class AppModel {
         val expectedIds = routes.map { it.id }
         val expectedRevisions = routes.associate { it.id to Geo.revision(it.polyline) }
         flowUpdate = scope.launch {
-            val result = routes.withLiveFlow(plan).associateBy { it.id }
+            val (decorated, fetches) = routes.withLiveFlowResult(plan)
+            val result = decorated.associateBy { it.id }
             if (!settings.traffic || nav != null || !isActive || req != planFlowRequest) return@launch
             edit { state ->
                 val current = state.routes[TravelMode.DRIVE].orEmpty()
                 if (current.map { it.id } != expectedIds) return@edit state
                 if (current.any { Geo.revision(it.polyline) != expectedRevisions[it.id] }) return@edit state
-                state.copy(routes = state.routes + (TravelMode.DRIVE to current.map { route ->
+                val updated = current.map { route ->
                     result[route.id]?.let { route.withFlowFrom(it) } ?: route
-                }))
+                }
+                val selected = updated.getOrNull(state.selected) ?: updated.firstOrNull()
+                val fetch = selected?.let { sel -> fetches[routes.indexOfFirst { it.id == sel.id }.coerceAtLeast(0)] }
+                state.copy(
+                    routes = state.routes + (TravelMode.DRIVE to updated),
+                    trafficFetch = fetch,
+                    trafficCoverage = selected?.let {
+                        RouteTraffic.coverage(it, fetch, nowMillis(), trafficOn = settings.traffic)
+                    } ?: state.trafficCoverage,
+                )
             }
             mapTick++
         }
@@ -1301,7 +1316,49 @@ class AppModel {
                 )
             }
         }
-        edit { it.copy(routes = cleared) }
+        edit { state ->
+            val selected = cleared[TravelMode.DRIVE].orEmpty().getOrNull(state.selected)
+                ?: cleared[TravelMode.DRIVE].orEmpty().firstOrNull()
+            state.copy(
+                routes = cleared,
+                trafficFetch = null,
+                trafficCoverage = selected?.let {
+                    RouteTraffic.coverage(it, null, nowMillis(), trafficOn = settings.traffic)
+                } ?: RouteTrafficCoverage(TrafficCoverageStatus.DISABLED, null, null, 0),
+            )
+        }
+        mapTick++
+    }
+
+    /**
+     * E1: expire stale measured spans on planning routes even when offline (the refresh
+     * loop's network fetch may keep failing) and refresh the coverage status to match.
+     */
+    private fun expirePlanningTraffic() {
+        val d = directions ?: return
+        var changed = false
+        val cleared = d.routes.mapValues { (_, routes) ->
+            routes.map { route ->
+                if (route.measuredTrafficSpans.isEmpty()) route else {
+                    val expired = TrafficFlowRoute.expire(route, nowMillis())
+                    if (expired.measuredTrafficSpans.size != route.measuredTrafficSpans.size) {
+                        changed = true
+                        route.withFlowFrom(expired)
+                    } else route
+                }
+            }
+        }
+        if (!changed) return
+        edit { state ->
+            val selected = cleared[TravelMode.DRIVE].orEmpty().getOrNull(state.selected)
+                ?: cleared[TravelMode.DRIVE].orEmpty().firstOrNull()
+            state.copy(
+                routes = cleared,
+                trafficCoverage = selected?.let {
+                    RouteTraffic.coverage(it, state.trafficFetch, nowMillis(), trafficOn = settings.traffic)
+                } ?: state.trafficCoverage,
+            )
+        }
         mapTick++
     }
 
@@ -1311,6 +1368,8 @@ class AppModel {
             while (isActive) {
                 delay(60_000)
                 val d = directions ?: break
+                // E1: expiry runs even offline / before any network refresh succeeds.
+                expirePlanningTraffic()
                 if (nav != null || !settings.traffic || d.current.isEmpty()) continue
                 refreshPreviewFlow()
             }

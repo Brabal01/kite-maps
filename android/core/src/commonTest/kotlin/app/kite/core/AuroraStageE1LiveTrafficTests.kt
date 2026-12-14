@@ -66,7 +66,7 @@ class AuroraStageE1LiveTrafficTests {
     @Test
     fun fourTierPaletteIsDistinctAndCasingRanksBelowTrafficAboveBase() {
         val colors = (1..4).map { RouteTraffic.colorHex(it) }
-        assertEquals(listOf(0xF59E0BL, 0xF97316L, 0xEF4444L, 0xB91C1CL), colors)
+        assertEquals(listOf(0xFACC15L, 0xF97316L, 0xEF4444L, 0x991B1BL), colors)
         assertEquals(4, colors.distinct().size)
         assertEquals(MapOverlayRole.TRAFFIC_CASING, MapOverlayPlanner.roleOf("casing:traffic-100.0-300.0"))
         assertEquals(39, MapOverlayRole.TRAFFIC_CASING.rank)
@@ -424,7 +424,7 @@ class AuroraStageE1LiveTrafficTests {
         // state, so a fresh renderer (lastRouteKey cleared on style load) repaints the
         // identical traffic without needing any GPS movement.
         assertEquals(key, RouteTraffic.paintKey(withFlow, 0.0, trafficOn = true))
-        assertEquals(0xB91C1CL, RouteTraffic.colorHex(interval.level))
+        assertEquals(0x991B1BL, RouteTraffic.colorHex(interval.level))
         assertEquals(geometryRevision, Geo.sliceRevision(geoHash, interval.startMeters, interval.endMeters))
     }
 }

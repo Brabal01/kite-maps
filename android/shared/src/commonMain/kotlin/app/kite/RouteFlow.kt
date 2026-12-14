@@ -5,8 +5,16 @@ import kotlinx.coroutines.*
 
 /** One independent traffic request per plan, shared by every candidate. Only
  * user endpoints and stops are sent, never another provider's route geometry. */
-suspend fun List<Route>.withLiveFlow(plan: RouteEndpoints?): List<Route> {
-    if (!AppSettings.traffic || none { it.mode == TravelMode.DRIVE }) return this
+suspend fun List<Route>.withLiveFlow(plan: RouteEndpoints?): List<Route> = withLiveFlowResult(plan).first
+
+/**
+ * E1: as [withLiveFlow], plus the per-route regional fetch outcomes aligned by index, so
+ * callers can record the last real fetch state for honest coverage status.
+ */
+suspend fun List<Route>.withLiveFlowResult(plan: RouteEndpoints?): Pair<List<Route>, List<TrafficFlowFetch>> {
+    if (!AppSettings.traffic || none { it.mode == TravelMode.DRIVE }) {
+        return this to List(size) { TrafficFlowFetch(BrnoWazeFlow.source, state = TrafficFlowFetchState.EMPTY) }
+    }
     val google = AppSettings.welcomed && !AppSettings.noGoogle
     val highways = AppSettings.avoidHighways
     val tolls = AppSettings.avoidTolls
@@ -29,9 +37,10 @@ suspend fun List<Route>.withLiveFlow(plan: RouteEndpoints?): List<Route> {
         }
         val regional = map { BrnoWazeFlow.fetch(it.polyline) }
         val links = remote.await()
-        mapIndexed { index, route ->
+        val decorated = mapIndexed { index, route ->
             TrafficFlowRoute.combine(route, regional[index], links, nowMillis())
         }
+        decorated to regional
     }
 }
 

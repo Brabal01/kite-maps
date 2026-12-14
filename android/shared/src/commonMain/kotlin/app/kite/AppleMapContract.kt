@@ -649,6 +649,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                         revision = RouteTraffic.intervalRevision(geo.hash, trafficRevision, interval),
                         alpha = 1.0,
                         casing = true,
+                        casingColorHex = MapLineStyle.selectedCasing(backdrop),
                         geometryRevision = Geo.sliceRevision(geo.hash, interval.startMeters, interval.endMeters),
                     )
                 }

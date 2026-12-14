@@ -794,6 +794,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                         }
                                     }
                                 }
+                                if (nav.route.mode == TravelMode.DRIVE) TrafficCoverageRow(nav.trafficCoverage)
                                 // Stage B: the actual route/guidance provider stays visible in guidance,
                                 // including a Valhalla bundle standing in for an Apple plan.
                                 Text(listOfNotNull(routeSourceLabel(nav.route), nav.route.trafficAttribution).joinToString(" · "),
@@ -1239,6 +1240,35 @@ private fun RowScope.TripAction(icon: ImageVector, title: String, onClick: () ->
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
         Icon(icon, null, tint = primaryText, modifier = Modifier.size(26.dp))
         Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * E1 explicit traffic coverage row: one compact, honest status line (live/clear/partial/
+ * stale/unavailable/off) with attribution when a real source supplied it. Never invents
+ * congestion from whole-route ETA; shown in planner + expanded trip sheet, never collapsed HUD.
+ */
+@Composable
+fun TrafficCoverageRow(coverage: RouteTrafficCoverage) {
+    val (icon, tint) = when (coverage.status) {
+        TrafficCoverageStatus.LIVE_CONGESTED -> Icons.Filled.Warning to hex(0xE37400)
+        TrafficCoverageStatus.LIVE_CLEAR -> Icons.Filled.CheckCircle to Vela.open
+        TrafficCoverageStatus.STALE -> Icons.Filled.History to secondaryText
+        TrafficCoverageStatus.DISABLED -> Icons.Filled.Block to secondaryText
+        TrafficCoverageStatus.PARTIAL, TrafficCoverageStatus.UNAVAILABLE -> Icons.Filled.Info to secondaryText
+    }
+    Row(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
+        Text(
+            NavText.trafficCoverage(coverage.status) +
+                (coverage.attribution?.let { " · $it" } ?: ""),
+            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

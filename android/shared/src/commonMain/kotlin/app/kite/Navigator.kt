@@ -144,6 +144,22 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         get() = if (route.mode == TravelMode.WALK) {
             WalkingCompassPolicy.cuesAhead(route.maneuvers, routeSignals, progress?.alongMeters ?: 0.0).firstOrNull()
         } else null
+    /**
+     * E1: last computed traffic coverage (stored state). Refreshed on flow fetch, expiry,
+     * route adoption and traffic toggle — never computed inside composition getters.
+     */
+    var trafficCoverage by mutableStateOf(
+        RouteTrafficCoverage(TrafficCoverageStatus.UNAVAILABLE, null, null, 0)
+    )
+        private set
+    private var lastTrafficFetch: TrafficFlowFetch? = null
+
+    private fun refreshTrafficCoverage() {
+        trafficCoverage = RouteTraffic.coverage(
+            route, lastTrafficFetch, now(), trafficOn = AppSettings.traffic,
+        )
+    }
+
     /** D6: guidance pause gate — prompts and automatic rerouting stop; the trip keeps running. */
     val pauseGate = GuidancePause()
     var guidancePaused by mutableStateOf(false); private set
@@ -351,6 +367,9 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             if (lost != gpsLost) gpsLost = lost
             // D11: GPS-loss/estimation transitions clear the posted limit (explicit unknown).
             refreshSpeedLimit()
+            // E1: handle() stops firing in a tunnel/offline, so expiry must run here too —
+            // stale congestion clears to neutral cyan instead of freezing on screen.
+            expireTrafficIfStale()
             // GPS lost or estimating from dead reckoning: the split cue's evidence is gone.
             // Retire it here — handle() may not run again for a while (tunnel), and a stale
             // laneAhead must never stay on screen.
@@ -441,6 +460,8 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         retireLaneSplit()
         speedLimitTracker.reset()
         speedLimitKmh = null
+        lastTrafficFetch = null
+        trafficCoverage = RouteTrafficCoverage(TrafficCoverageStatus.UNAVAILABLE, null, null, 0)
         walkingHeading = WalkingHeading(null, CompassSource.LAST_KNOWN, true)
         lastWalkingDeg = null
         stopped = true
@@ -1647,6 +1668,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         val expired = TrafficFlowRoute.expire(route, now())
         if (expired.measuredTrafficSpans.size != route.measuredTrafficSpans.size) {
             route = route.withFlowFrom(expired)
+            refreshTrafficCoverage()
         }
     }
 
@@ -1668,15 +1690,18 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
                 val origin = lastFix?.takeIf { it.freshForRoute }?.coord
                     ?: LocationService.last?.takeIf { it.freshForRoute }?.coord
                 val plan = origin?.let { RouteEndpoints(it, destination.location, stops.map { stop -> stop.location }) }
-                val decorated = listOf(route).withLiveFlow(plan).single()
+                val (decoratedRoutes, fetches) = listOf(route).withLiveFlowResult(plan)
+                val decorated = decoratedRoutes.single()
                 if (request != flowRequest || !AppSettings.traffic) return@launch
                 if (stopped || arrived || route.id != routeId || routeGeneration != generation) return@launch
+                lastTrafficFetch = fetches.firstOrNull()
                 val next = TrafficFlowRoute.expire(decorated, now())
                 if (next.trafficSpans != route.trafficSpans || next.measuredTrafficSpans != route.measuredTrafficSpans ||
                     next.trafficAttribution != route.trafficAttribution
                 ) {
                     route = route.withFlowFrom(next)
                 }
+                refreshTrafficCoverage()
             } finally {
                 if (request == flowRequest) flowLoading = false
             }
@@ -1687,11 +1712,16 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     fun clearMeasuredFlow() {
         flowRequest++
         flowLoading = false
-        if (route.measuredTrafficSpans.isEmpty() && route.trafficAttribution == null) return
+        lastTrafficFetch = null
+        if (route.measuredTrafficSpans.isEmpty() && route.trafficAttribution == null) {
+            refreshTrafficCoverage()
+            return
+        }
         route = route.copy(
             measuredTrafficSpans = emptyList(),
             trafficAttribution = null,
         )
+        refreshTrafficCoverage()
     }
 
     /** Every few minutes, asks the already-authorised provider for another way from here. */
@@ -2351,6 +2381,9 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         // D11: the old route's limits must not survive adoption, even for one frame.
         speedLimitTracker.onRouteChanged(routeGeneration)
         speedLimitKmh = null
+        // E1: coverage resets with the route; the next flow fetch re-verifies it.
+        lastTrafficFetch = null
+        refreshTrafficCoverage()
         // A route adopted from here resolves the deviation that asked for it. A genuinely new
         // off-route after this point must not wait out the old 8-second cooldown.
         reroutePolicy.resolved()

@@ -52,10 +52,10 @@ object RouteTraffic {
      * The cyan base route ([MapLineStyle.activeColor]) is separate and sits UNDER traffic.
      */
     fun colorHex(level: Int): Long = when (level) {
-        1 -> 0xF59E0BL
+        1 -> 0xFACC15L
         2 -> 0xF97316L
         3 -> 0xEF4444L
-        else -> 0xB91C1CL
+        else -> 0x991B1BL
     }
 
     fun intervals(

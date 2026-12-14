@@ -1086,6 +1086,7 @@ fun TripBody(model: AppModel) {
                 TripScheduleControl(model, d)
                 ScheduleNotice(model, d, r)
                 RouteOptionsNotice(model, r)
+                if (r.mode == TravelMode.DRIVE) TrafficCoverageRow(d.trafficCoverage)
                 if (r.mode == TravelMode.DRIVE) RouteCharges(r)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val best = d.current.minOfOrNull { it.durationSeconds } ?: r.durationSeconds

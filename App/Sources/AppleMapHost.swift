@@ -622,7 +622,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             // repaint the attached overlay in place — never detach/recreate the MKPolyline,
             // so there is no blank frame and unchanged neighbors are untouched.
             if count >= 2, let existing, stillOnMap, existing.pointCount == count,
-               item.geometryRevision != 0, existing.geometryRevision == item.geometryRevision {
+               item.geometryRevision != 0, existing.geometryRevision == item.geometryRevision,
+               existing.isDashed == item.dashed, existing.isDotted == item.dotted {
                 existing.colorHex = item.colorHex
                 existing.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
                 existing.revision = item.revision

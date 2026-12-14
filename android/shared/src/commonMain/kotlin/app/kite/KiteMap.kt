@@ -2287,10 +2287,14 @@ class KiteMap(private val model: AppModel) {
         // Full-width measured traffic must occupy exactly the same core as the selected route; the
         // existing wide edge remains its casing.
         for (level in 1..4) style.getLayer("vela-route-traffic-$level")?.setProperties(lineWidth(routeWidth(activeBase)))
-        style.getLayer("vela-route-traffic-casing")?.setProperties(lineWidth(routeWidth(activeBase + 2.6f)))
         // The selected route keeps a contrast edge; while choosing, the picked route is stronger.
         // Satellite imagery gets a wider casing from the shared basemap policy.
         val casingWiden = (RouteAlternativeStyle.casingExtra(backdrop) - 2.2).coerceAtLeast(0.0).toFloat()
+        // E1 traffic casing matches the route edge casing on every backdrop (light/dark/satellite).
+        style.getLayer("vela-route-traffic-casing")?.setProperties(
+            lineColor(c(MapLineStyle.selectedCasing(backdrop))),
+            lineWidth(routeWidth(activeBase + 2.6f + casingWiden)),
+        )
         style.getLayer("vela-route-edge")?.setProperties(
             lineColor(c(MapLineStyle.selectedCasing(backdrop))),
             lineOpacity(if (n == null && alts.isNotEmpty()) 0.9f else 0.55f),
@@ -2357,7 +2361,7 @@ class KiteMap(private val model: AppModel) {
         } ?: emptyList())
         val r = main
         if (r == null) {
-            for (id in listOf("vela-route", "vela-route-traffic", "vela-route-traffic-casing", "vela-route-done", "vela-turn-arrow", "vela-turn-head", "vela-next-road")) setShape(style, id, emptyList())
+            for (id in listOf("vela-route", "vela-route-traffic", "vela-route-done", "vela-turn-arrow", "vela-turn-head", "vela-next-road")) setShape(style, id, emptyList())
             lastHeadKey = ""; lastNextRoadKey = ""
             return
         }
@@ -2374,8 +2378,8 @@ class KiteMap(private val model: AppModel) {
             val piece = Geo.slice(r.polyline, interval.startMeters, interval.endMeters, cum)
             if (piece.size >= 2) polyline(piece, mapOf("level" to interval.level)) else null
         }
+        // One source write feeds both the casing layer and every level layer.
         setShape(style, "vela-route-traffic", trafficFeatures)
-        setShape(style, "vela-route-traffic-casing", trafficFeatures)
         // Turn arrow: 50 m of road before the next turn and 40 m into the new road.
         val m = n?.nextManeuver
         val p = n?.progress
