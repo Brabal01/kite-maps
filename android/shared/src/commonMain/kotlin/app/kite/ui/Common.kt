@@ -513,18 +513,35 @@ fun WazeMapChips(model: AppModel) {
 @Composable
 fun ResumeCard(trip: SavedTrip, onGo: () -> Unit, onClose: () -> Unit) {
     val dark = LocalDark.current
-    Column(Modifier.padding(horizontal = 12.dp).fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Carry on to", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Vela.muted(dark))
-                Text(trip.destination.name + "?", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis, lineHeight = 26.sp)
-                if (trip.stops.isNotEmpty()) Text("via ${trip.stops.joinToString(", ") { it.name }}", fontSize = 15.sp, color = Vela.muted(dark),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            CircleIconButton(Icons.Filled.Close, Modifier.semantics { contentDescription = "Not now" }, onClick = onClose)
+    val lang = SettingsText.language
+    Column(Modifier.padding(horizontal = 12.dp).fillMaxWidth().glass(RoundedCornerShape(22.dp)).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(SettingsText.pick("Pokračovat do", "Carry on to", lang), fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold, color = Vela.muted(dark))
+            Text(trip.destination.name, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 26.sp)
+            if (trip.stops.isNotEmpty()) Text(
+                SettingsText.pick("přes ", "via ", lang) + trip.stops.joinToString(", ") { it.name },
+                fontSize = 15.sp, color = Vela.muted(dark), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
-        AuroraPrimaryButton("Carry on", Icons.Filled.Navigation, modifier = Modifier.fillMaxWidth(), height = 56.dp, onClick = onGo)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AuroraPrimaryButton(
+                SettingsText.pick("Pokračovat", "Resume", lang),
+                Icons.Filled.Navigation,
+                modifier = Modifier.weight(1f),
+                height = 48.dp,
+                onClick = onGo,
+            )
+            PillButton(
+                SettingsText.pick("Zahodit", "Dismiss", lang),
+                Icons.Filled.Close,
+                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = onClose,
+            )
+        }
     }
 }
 

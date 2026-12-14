@@ -2,6 +2,9 @@
 
 package app.kite.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
@@ -13,7 +16,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.kite.*
 import app.kite.core.*
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +35,8 @@ import kotlin.time.Clock
  * Adapted from Ausbloke's Kite fork (github.com/NotDiscordOfficial/kite-maps), GPL-3.0.
  * Tests use a fixed spot in central London, never your position.
  */
+private data class DiagnosticResult(val preview: String, val zipPath: String)
+
 @Composable
 fun DiagnosticsSettings(model: AppModel) {
     val lang = SettingsText.language
@@ -35,7 +44,7 @@ fun DiagnosticsSettings(model: AppModel) {
     var includeMap by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(SettingsText.pick("Připraveno", "Ready", lang)) }
-    var report by remember { mutableStateOf<String?>(null) }
+    var report by remember { mutableStateOf<DiagnosticResult?>(null) }
     // Each check with a tick or a cross once it's done (null while it runs).
     var checks by remember { mutableStateOf<List<Pair<String, Boolean?>>>(emptyList()) }
 
@@ -92,13 +101,38 @@ fun DiagnosticsSettings(model: AppModel) {
         }
         HorizontalDivider()
         Text(status, fontSize = KType.footnote, color = secondaryText, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
-        report?.let { file ->
+        report?.let { result ->
+            HorizontalDivider()
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    SettingsText.pick("Náhled v aplikaci", "In-app preview", lang),
+                    fontSize = KType.headline, fontWeight = FontWeight.Bold, color = primaryText,
+                )
+                Text(
+                    SettingsText.pick(
+                        "Redigováno ve výchozím stavu: souřadnice, osobní místa, e-maily, telefony, identifikátory, odkazy a tokeny jsou odstraněny.",
+                        "Redacted by default: coordinates, personal places, emails, phones, identifiers, links and tokens are removed.",
+                        lang,
+                    ),
+                    fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = Vela.open,
+                )
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState())
+                        .clip(RoundedCornerShape(12.dp)).background(Vela.chip(LocalDark.current))
+                        .padding(10.dp),
+                ) {
+                    Text(result.preview, fontSize = 11.sp, color = primaryText)
+                }
+            }
             HorizontalDivider()
             SettingsActionRow(
                 title = SettingsText.pick("Sdílet diagnostiku", "Share diagnostics", lang),
                 role = FeatureRole.CREDITS,
                 showChevron = false,
-                onClick = { Phone.shareFile(file, "application/zip", "Share diagnostics") },
+                onClick = {
+                    Phone.shareFile(result.zipPath, "application/zip",
+                        SettingsText.pick("Sdílet diagnostiku", "Share diagnostics", lang))
+                },
             )
         }
     }    // Moved here from Road alerts: whether Waze is answering, for bug reports.
@@ -194,7 +228,7 @@ private fun MapDiagnosticsGroup(model: AppModel) {
             detail = if (copied) SettingsText.pick("Zkopírováno.", "Copied.") else null,
             showChevron = false,
             onClick = {
-                Phone.copy(buildMapDiagnosticsReport(model))
+                Phone.copy(DiagnosticRedactor.redact(buildMapDiagnosticsReport(model), diagnosticRedactionContext()))
                 copied = true
             },
         )
@@ -263,7 +297,19 @@ internal fun buildMapDiagnosticsReport(model: AppModel): String {
     ).joinToString("\n")
 }
 
-private suspend fun runDiagnostics(model: AppModel, includeMap: Boolean, progress: (String, Boolean?) -> Unit): String? {
+/** One redaction context for every diagnostics export (never prints personal names). */
+private fun diagnosticRedactionContext(): RedactionContext {
+    val s = AppSettings
+    return RedactionContext(
+        home = s.home?.name,
+        work = s.work?.name,
+        savedPlaceNames = s.saved.map { it.name },
+        tripHistoryPlaceNames = s.tripHistory.flatMap { listOf(it.originName, it.destinationName) },
+        customStrings = listOfNotNull(s.parking?.name, s.trip?.destination?.name),
+    )
+}
+
+private suspend fun runDiagnostics(model: AppModel, includeMap: Boolean, progress: (String, Boolean?) -> Unit): DiagnosticResult? {
     val s = AppSettings
     val map = if (includeMap) model.mapPicture() else null
     val lines = mutableListOf(
@@ -282,6 +328,9 @@ private suspend fun runDiagnostics(model: AppModel, includeMap: Boolean, progres
         "Map picture included: ${map != null} (it can show where you are).",
         "No GPS position, searches, saved places or accounts are in this file.",
         "",
+        model.coldStartSnapshot.summary(czech = AppSettings.appLanguage == AppLanguage.CS),
+        PerformanceProfiler.summarize(),
+        "",
         "Service tests (fixed box in central London):",
     )
     suspend fun <T> timed(name: String, work: suspend () -> T?, describe: (T) -> String) {
@@ -296,9 +345,13 @@ private suspend fun runDiagnostics(model: AppModel, includeMap: Boolean, progres
     timed("Speed cameras (OpenStreetMap)", { Overpass.cameras(51.49, -0.15, 51.53, -0.08, speed = true, plate = true) }) { "${it.size} cameras" }
 
     return withContext(Dispatchers.IO) {
-        val files = listOf("diagnostics.txt" to lines.joinToString("\n").encodeToByteArray()) + listOfNotNull(map?.let { "map.png" to it })
+        // I7: preview and packaged text are the SAME redacted string.
+        val redacted = DiagnosticRedactor.redact(lines.joinToString("\n"), diagnosticRedactionContext())
+        val files = listOf("diagnostics.txt" to redacted.encodeToByteArray()) +
+            listOfNotNull(map?.let { "map.png" to it })
         val path = cacheDir() + "/shared/Kite-diagnostics.zip"
-        path.takeIf { Disk.write(it, storedZip(files)) }
+        val written = path.takeIf { Disk.write(it, storedZip(files)) }
+        written?.let { DiagnosticResult(redacted, it) }
     }
 }
 

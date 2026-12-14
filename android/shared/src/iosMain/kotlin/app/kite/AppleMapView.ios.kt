@@ -458,6 +458,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
         val s = AppSettings
         var snapshotBuilds = 0
         var lastSnapshotMs = 0L
+        var lastDelivered: MapRenderSnapshot? = null
         snapshotFlow {
             // Read every state value that affects map rendering.
             model.mapTick
@@ -533,8 +534,13 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             lastSnapshotMs = nowMillis() - started
             snapshotBuilds++
             built
-        }.distinctUntilChanged().conflate().collect { snap ->
+        }.conflate().collect { snap ->
             if (disposed[0]) return@collect
+            if (snap == lastDelivered) {
+                PerformanceProfiler.recordSnapshotSkippedUnchanged()
+                return@collect
+            }
+            lastDelivered = snap
             snapshotTicket[0] += 1
             if (isDebugBuild && snapshotBuilds % 30 == 0) {
                 klog("KiteSnapshot", "builds=$snapshotBuilds last=${lastSnapshotMs}ms " +

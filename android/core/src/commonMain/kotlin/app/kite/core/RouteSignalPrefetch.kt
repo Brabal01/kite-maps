@@ -72,6 +72,21 @@ object RouteSignalPrefetch {
     private var retryJob: Job? = null
     private var ownerScope: CoroutineScope? = null
     private var pendingViewport: SignalBounds? = null
+    private val cacheLock = KLock()
+    private val recentEvidence = LinkedHashMap<String, List<RoadSignal>>()
+
+    /** I3: bounded LRU of recently prefetched route evidence (oldest evicted first). */
+    fun cacheEvidence(routeId: String, signals: List<RoadSignal>) {
+        if (routeId.isBlank()) return
+        cacheLock.locked {
+            recentEvidence.remove(routeId)
+            recentEvidence[routeId] = signals
+            CacheLimits.trimOldest(recentEvidence, CacheLimits.MAX_CACHED_ROUTES)
+        }
+    }
+
+    fun cachedRouteCount(): Int = cacheLock.locked { recentEvidence.size }
+    fun isCached(routeId: String): Boolean = cacheLock.locked { routeId in recentEvidence }
 
     /** When the newest signal evidence actually landed (epoch ms), null before any. */
     var lastUpdatedAtMs: Long? = null
@@ -227,6 +242,8 @@ object RouteSignalPrefetch {
             return
         }
         if (key != route.id) readyCallback = null
+        // I3: moving to another route keeps the old evidence only in the bounded LRU.
+        if (key != null && loaded) cacheEvidence(key!!, ready)
         key = route.id
         loaded = false
         ready = emptyList()
@@ -471,6 +488,8 @@ object RouteSignalPrefetch {
     }
 
     fun invalidate() {
+        val previousKey = key
+        if (previousKey != null && loaded) cacheEvidence(previousKey, ready)
         key = null
         loaded = false
         ready = emptyList()

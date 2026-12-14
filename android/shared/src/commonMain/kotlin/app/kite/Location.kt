@@ -10,6 +10,7 @@ import app.kite.core.GpsStatusRules
 import app.kite.core.HeadingSmoother
 import app.kite.core.LatLng
 import app.kite.core.LocationIntake
+import app.kite.core.PerformanceProfiler
 import kotlin.math.abs
 
 /** A GPS fix as the app uses it. */
@@ -129,6 +130,7 @@ object LocationService {
     }
 
     private fun handle(f: Fix, fromGps: Boolean) {
+        PerformanceProfiler.recordGpsReceived()
         if (simulating) return
         val age = elapsedRealtime() - f.elapsedMs
         // The delegate can replay Core Location's cached measurement after startUpdatingLocation().

@@ -895,6 +895,7 @@ class KiteMap(private val model: AppModel) {
         val style = style ?: return
         if (!styleReady) return
         val started = now()
+        PerformanceProfiler.recordMapRenderPass()
         renderPasses++
         val s = model.settings
         val navigating = model.nav != null
@@ -962,6 +963,7 @@ class KiteMap(private val model: AppModel) {
         loadTransitStops(m)
         loadTransitVehicles(m)
         lastRenderMillis = now() - started
+        PerformanceProfiler.recordTickMs(lastRenderMillis.toDouble())
         if (isDebugBuild && renderPasses % 30 == 0) {
             klog("KiteRender", "passes=$renderPasses last=${lastRenderMillis}ms " +
                 "mode=${model.tab} layers=${model.showLayers} nav=${model.nav != null}")
@@ -1034,8 +1036,9 @@ class KiteMap(private val model: AppModel) {
         val shown = if (hidden) emptyList() else SavedPins.visible(all, bounds)
         // The label too, so a renamed place shows its new name.
         val key = shown.joinToString(",") { it.place.id + it.kind + it.label } + "|" + (selected?.id ?: "") + "|" + far
-        if (key == lastMineKey) return
+        if (key == lastMineKey) { PerformanceProfiler.recordOverlaySkippedNoOp(); return }
         lastMineKey = key
+        PerformanceProfiler.recordOverlayUpdate()
         setShape(style, "vela-mine", shown.map { pin ->
             point(pin.place.location, mapOf(
                 "id" to pin.place.id,
@@ -1078,8 +1081,9 @@ class KiteMap(private val model: AppModel) {
         // While driving, only what's on your way stands out: everything off the route fades back.
         val driving = model.nav?.route?.mode == TravelMode.DRIVE
         val key = "${s.speedCameras}${s.plateCameras}${s.surveillanceCameras}${surveillance.size}${cameras.size}${cameraVersion}${line.size}${line.firstOrNull()?.lat ?: 0}$waze${WazeCameras.shared.version}$driving$hidden"
-        if (key == lastCameraKey) return
+        if (key == lastCameraKey) { PerformanceProfiler.recordOverlaySkippedNoOp(); return }
         lastCameraKey = key
+        PerformanceProfiler.recordOverlayUpdate()
         if (hidden) { setShape(style, "vela-cameras", emptyList()); return }
         val mapped = cameras.values.filter { if (it.kind == RoadCamera.Kind.SPEED) s.speedCameras else s.plateCameras }
         // Waze's speed cameras join OpenStreetMap's; one both maps hold shows once.
@@ -1122,8 +1126,9 @@ class KiteMap(private val model: AppModel) {
     private fun renderGpx(style: Style) {
         val doc = model.gpxPreview
         val key = doc?.let { "${it.name}:${it.segmentCount}:${it.drawableSegments.size}:${it.pointCount}" } ?: ""
-        if (key == lastGpxKey) return
+        if (key == lastGpxKey) { PerformanceProfiler.recordOverlaySkippedNoOp(); return }
         lastGpxKey = key
+        PerformanceProfiler.recordOverlayUpdate()
         setShape(style, "vela-gpx", doc?.drawableSegments.orEmpty()
             .filter { it.size >= 2 }
             .map { segment -> polyline(segment.map { it.point }) })
@@ -1327,8 +1332,9 @@ class KiteMap(private val model: AppModel) {
         // A stable revision of the whole set: size + first point missed a changed second light.
         val revision = Signals.revision(lights)
         val key = "${lights.size}:$revision:${selection.inViewport}:${model.searchActive}"
-        if (key == lastSignalsKey) return
+        if (key == lastSignalsKey) { PerformanceProfiler.recordOverlaySkippedNoOp(); return }
         lastSignalsKey = key
+        PerformanceProfiler.recordOverlayUpdate()
         setShape(style, "vela-signals", lights.map {
             point(it.location, mapOf(
                 "id" to it.id,
@@ -1354,8 +1360,9 @@ class KiteMap(private val model: AppModel) {
         // While driving, reports off your route fade back so the ones you'll meet stand out.
         val route = if (model.nav?.route?.mode == TravelMode.DRIVE) model.nav?.route?.polyline ?: emptyList() else emptyList()
         val key = "${s.wazeOn}${s.wazeOnMap}${s.wazeHeatmap}${s.wazeMaxAge}$kinds$wazeAt${history.size}${live.joinToString("") { it.id }}${route.size}${route.firstOrNull()?.lat ?: 0}${model.searchActive}"
-        if (key == lastWazeKey) return
+        if (key == lastWazeKey) { PerformanceProfiler.recordOverlaySkippedNoOp(); return }
         lastWazeKey = key
+        PerformanceProfiler.recordOverlayUpdate()
         if (model.searchActive) {
             setShape(style, "vela-waze", emptyList())
             setShape(style, "vela-waze-group", emptyList())
@@ -2278,8 +2285,9 @@ class KiteMap(private val model: AppModel) {
         } == true
         val committedCategory = model.resultsCategoryKey
         val key = "${list.joinToString(",") { it.id + ":" + MapIcons.iconName(it, committedCategory) }}|${committedCategory ?: ""}|${target?.id ?: ""}|${model.directions?.reversed ?: false}|${model.nav == null}|${stops.joinToString(",") { it.id }}|${model.previewIndex ?: -1}|${model.transitJourney?.phaseIndex ?: -1}|${model.transitRideStatus?.currentStopId ?: model.transitRideStatus?.currentStopName}/${model.transitRideStatus?.nextStopId ?: model.transitRideStatus?.nextStopName}"
-        if (key == lastResultsKey) return
+        if (key == lastResultsKey) { PerformanceProfiler.recordOverlaySkippedNoOp(); return }
         lastResultsKey = key
+        PerformanceProfiler.recordOverlayUpdate()
         setShape(style, "vela-results", list.mapIndexedNotNull { i, p ->
             if (p.id == target?.id) return@mapIndexedNotNull null
             val rating = p.rating?.let { fmt("%.1f", it) }
@@ -2416,8 +2424,9 @@ class KiteMap(private val model: AppModel) {
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
             (if (n?.alternativesOpen == true) n.alternativeCandidates.joinToString("|") { it.signature } else "") +
             "a${n?.alternativePreviewIndex ?: -1}c${main?.colorHex ?: 0L}b${backdrop.name}"
-        if (key == lastRouteKey) return
+        if (key == lastRouteKey) { PerformanceProfiler.recordOverlaySkippedNoOp(); return }
         lastRouteKey = key
+        PerformanceProfiler.recordOverlayUpdate()
         // A transit ride keeps its line colour; ordinary routes use the cyan selected token. The
         // driven part shares the exact core width so a progress slice cannot show a step at a bend.
         // Match the native Apple core's modestly wider navigation stroke; transit keeps its own

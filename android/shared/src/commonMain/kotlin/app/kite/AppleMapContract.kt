@@ -386,6 +386,7 @@ data class MapRenderSnapshot(
 
 /** Projects Kite's single [AppModel] + [AppSettings] + [LocationService] state into a renderer-neutral snapshot. */
 fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRenderSnapshot {
+    PerformanceProfiler.recordSnapshotBuilt()
     val s = model.settings
     val nav = model.nav
     val dir = model.directions

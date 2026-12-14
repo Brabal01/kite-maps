@@ -676,10 +676,29 @@ class AppModel {
     /** Stage D adaptive follow zoom (hysteresis bands); advanced only while follow owns the camera. */
     private val driveCameraPolicy = DriveCameraPolicy()
     private val routeRequests = LatestRequest()
+    private val networkDedupe = InFlightDeduplicator()
     private var transitRequest = 0
     private var transitLoadedAt = 0L
     private var searchTask: Job? = null
     private val searchRequests = LatestRequest()
+
+    private fun workState(): WorkState = when {
+        nav != null -> WorkState.ACTIVE_GUIDANCE
+        location.visible -> WorkState.FOREGROUND_BROWSE
+        else -> WorkState.OFFSCREEN_OR_BACKGROUND
+    }
+
+    private fun workBudget(): WorkBudget = WorkBudgetPolicy.forState(workState())
+
+    /** I4: launch timing + deferred nonessential startup queue. */
+    val coldStart = ColdStartScheduler()
+    val coldStartSnapshot: ColdStartSnapshot get() = coldStart.snapshot()
+
+    /** Called once by KiteScreen after the first usable map/search frame composes. */
+    fun onFirstUsableFrame() {
+        coldStart.markFirstUsableFrame()
+        coldStart.runDeferred()
+    }
 
     init {
         AppLanguageChoice.language = AppSettings.appLanguage
@@ -690,27 +709,57 @@ class AppModel {
         // Register the state listener and probe activation at launch so Diagnostics and
         // reconnect-flush work even before the first drive.
         CompanionSession.setWatchStateListener { connection -> onWatchConnectionChanged(connection) }
-        CompanionSession.startWatch()
-        CompanionSession.cleanupWatchOrphans()
-        // G3 review: a download interrupted by a kill/crash must not stay DOWNLOADING.
-        val recoveredRegions = OfflineRegionStore.recoverInterrupted(settings.offlineRegions)
-        if (recoveredRegions != settings.offlineRegions) settings.offlineRegions = recoveredRegions
+        // I4: watch activation, orphan cleanup and offline disk reconciliation are deferred until
+        // the first usable map/search frame; none of them run inside AppModel.init.
+        coldStart.defer("companion-watch-start") { CompanionSession.startWatch() }
+        coldStart.defer("companion-watch-orphans") { CompanionSession.cleanupWatchOrphans() }
+        coldStart.defer("offline-region-recovery") {
+            val current = settings.offlineRegions
+            scope.launch(Dispatchers.IO) {
+                val recovered = OfflineRegionStore.recoverInterrupted(current)
+                if (recovered != current) withContext(Dispatchers.Main) {
+                    settings.offlineRegions = recovered
+                    mapTick++
+                }
+            }
+        }
         location.onUpdate = { locationChanged(it) }
         // Kite.start() may already have seeded a cached fix before this model existed. Publish a
         // genuinely current one through the same path as a live fix; an old cache must not start
         // the drive view or a stale camera. The map itself still reads LocationService.last.
         location.last?.let { if (it.usableForRoute && it.ageMs <= 10_000L) locationChanged(it) }
-        // A drive cut short (the app closed, the phone restarted): offer it again, for two hours.
+        // I6: a drive cut short may be offered again only when its persisted state is valid and
+        // fresh; invalid/expired/ended/simulated state is discarded atomically.
         settings.trip?.let { t ->
-            if (!DemoScript.active && nowMillis() - t.atMillis < 2 * 3600_000L) resumeOffer = t else settings.trip = null
+            val candidate = TripRecoveryCandidate(
+                destinationName = t.destination.name,
+                destinationLat = t.destination.location.lat,
+                destinationLng = t.destination.location.lng,
+                stops = t.stops.map { it.location.lat to it.location.lng },
+                mode = t.mode,
+                atMillis = t.atMillis,
+                nowMillis = nowMillis(),
+            )
+            val decision = TripRecoveryPolicy.decide(candidate)
+            if (!DemoScript.active && decision == TripRecoveryDecision.OFFER_RESUME) resumeOffer = t
+            else settings.trip = null
         }
     }
 
     /** "Carry on": the same place, stops and way of travelling, started as soon as the route arrives. */
     fun resumeTrip() {
         val t = resumeOffer ?: return
+        // Clear the offer and persisted trip before any work: double-taps are idempotent.
         resumeOffer = null
         settings.trip = null
+        Voice.stop()
+        DriveSession.stop()
+        networkDedupe.clear()
+        searchTask?.cancel(); searchTask = null
+        suggestTask?.cancel()
+        previewFlowJob?.cancel(); previewFlowJob = null
+        flowUpdate?.cancel(); flowUpdate = null
+        pendingPlanJob?.cancel(); pendingPlanJob = null
         selected = null
         results = emptyList()
         resultsCategoryKey = null
@@ -727,6 +776,8 @@ class AppModel {
     }
 
     private fun rememberTrip(n: Navigator) {
+        // G20/I6: simulated drives are never persisted as resumable real trips.
+        if (!TripRecoveryPolicy.shouldSave(simulation.active)) return
         tripSavedAt = nowMillis()
         settings.trip = SavedTrip(n.destination, n.stops, n.route.mode.raw, tripSavedAt)
     }
@@ -794,7 +845,10 @@ class AppModel {
         searchAnchorSpan = vp.second
         val useGoogle = !settings.noGoogle
         val user = userLatLng
+        val dedupeKey = "search:$q:${fmt("%.4f", vp.first.lat)},${fmt("%.4f", vp.first.lng)}:${vp.second?.toInt() ?: -1}"
+        if (!networkDedupe.tryStart(dedupeKey)) return
         searchTask = scope.launch {
+            try {
             val r = PlaceSearch.search(q, vp.first, vp.second, useGoogle)
             // Cleared, replaced or cancelled while it was loading: leave the screen to the newer one.
             ensureActive()
@@ -813,6 +867,9 @@ class AppModel {
             if (places.size == 1) select(places[0]) else {
                 detent = SheetDetent.HALF
                 frame(nearbyToFrame(places, vp.first, vp.second))
+            }
+            } finally {
+                networkDedupe.finish(dedupeKey)
             }
         }
     }
@@ -1725,6 +1782,7 @@ class AppModel {
 
     fun refreshPreviewFlow() {
         val d = directions ?: return
+        if (workState() != WorkState.FOREGROUND_BROWSE) return
         if (!settings.traffic || nav != null || d.mode != TravelMode.DRIVE || d.transit) return
         val plan = RoutePlanning.endpoints(d.origin?.location, d.destination.location,
             userLatLngForRoute, d.reversed, d.stops.map { it.location })
@@ -2193,6 +2251,7 @@ class AppModel {
     /** Transit trips for the current trip, leaving now or at the picked time. */
     fun loadTransit() {
         val d = directions ?: return
+        if (!workBudget().allows(PollKind.TRANSIT)) return
         val me = d.origin?.location ?: userLatLngForRoute ?: run {
             location.requestFresh()
             edit { it.copy(trips = null, tripsError = "Still finding your current location…", trip = 0) }
@@ -2219,6 +2278,8 @@ class AppModel {
         val to = plan.to
         val destId = d.destination.id
         val req = transitRequest
+        val dedupeKey = "transit:${d.destination.id}:${d.origin?.id}:${d.transitTime}:${d.arriveBy}"
+        if (!networkDedupe.tryStart(dedupeKey)) return
         edit { it.copy(trips = null, tripsError = null, trip = 0) }
         scope.launch {
             try {
@@ -2246,6 +2307,8 @@ class AppModel {
             } catch (e: Exception) {
                 if (directions?.destination?.id != destId || transitRequest != req) return@launch
                 edit { it.copy(trips = emptyList(), tripsError = Connectivity.explain("Couldn't reach the transit planner.")) }
+            } finally {
+                networkDedupe.finish(dedupeKey)
             }
             if (directions?.transit == true) frameRoute()
         }
@@ -3314,6 +3377,12 @@ class AppModel {
         val d = directions ?: return
         val route = d.route ?: return
         if (d.previewOnly) return
+        // I3: route changes must not leave stale planner/search/flow jobs running.
+        searchTask?.cancel(); searchTask = null
+        suggestTask?.cancel()
+        previewFlowJob?.cancel(); previewFlowJob = null
+        flowUpdate?.cancel(); flowUpdate = null
+        networkDedupe.clear()
         if (route.source == "apple" && !appleBasemap()) {
             notice = "Apple Maps guidance needs the Apple basemap. Switch the renderer back to Apple Maps."
             return
@@ -3903,19 +3972,28 @@ class AppModel {
     private var weatherFetchedAt = 0L
 
     fun maybeFetchRouteWeather(route: Route, departureMillis: Long) {
+        val budget = workBudget()
+        if (!budget.allows(PollKind.WEATHER)) return
         val key = RouteWeatherPolicy.cacheBucketKey(route.id, departureMillis)
-        if (weatherRouteKey == key && routeWeather != null && nowMillis() - weatherFetchedAt < 15 * 60_000L) return
+        val freshMs = budget.weatherRefreshMs.coerceAtLeast(5 * 60_000L)
+        if (weatherRouteKey == key && routeWeather != null && nowMillis() - weatherFetchedAt < freshMs) return
+        val dedupeKey = "weather:$key"
+        if (!networkDedupe.tryStart(dedupeKey)) return
         weatherRouteKey = key
         val points = RouteWeatherPolicy.checkpoints(route.polyline, departureMillis, route.durationSeconds)
-        if (points.isEmpty()) return
+        if (points.isEmpty()) { networkDedupe.finish(dedupeKey); return }
         scope.launch {
-            val fetched = RouteWeatherClient.fetch(
-                points, czech = AppSettings.appLanguage == AppLanguage.CS,
-            )
-            if (weatherRouteKey == key) {
-                routeWeather = fetched.copy(routeId = route.id)
-                weatherFetchedAt = nowMillis()
-                mapTick++
+            try {
+                val fetched = RouteWeatherClient.fetch(
+                    points, czech = AppSettings.appLanguage == AppLanguage.CS,
+                )
+                if (weatherRouteKey == key) {
+                    routeWeather = fetched.copy(routeId = route.id)
+                    weatherFetchedAt = nowMillis()
+                    mapTick++
+                }
+            } finally {
+                networkDedupe.finish(dedupeKey)
             }
         }
     }
@@ -3923,6 +4001,7 @@ class AppModel {
     /** G13: compatible chargers near the selected route (real Overpass fetch). */
     var evChargers by mutableStateOf<List<EvCharger>>(emptyList()); private set
     private var evChargeRouteKey: String? = null
+    private var evFetchedAt = 0L
 
     fun setEvProfile(profile: EvVehicleProfile?) {
         settings.evProfile = profile
@@ -3930,7 +4009,12 @@ class AppModel {
     }
 
     fun refreshEvChargers(route: Route) {
-        if (evChargeRouteKey == route.id && evChargers.isNotEmpty()) return
+        val budget = workBudget()
+        if (!budget.allows(PollKind.EV)) return
+        if (evChargeRouteKey == route.id && evChargers.isNotEmpty() &&
+            nowMillis() - evFetchedAt < budget.evRefreshMs.coerceAtLeast(60_000L)) return
+        val dedupeKey = "ev:${route.id}"
+        if (!networkDedupe.tryStart(dedupeKey)) return
         evChargeRouteKey = route.id
         val bounds = SignalBounds(
             north = route.polyline.maxOf { it.lat } + 0.05,
@@ -3939,16 +4023,21 @@ class AppModel {
             west = route.polyline.minOf { it.lng } - 0.05,
         )
         scope.launch {
-            val box = fmt("(%.5f,%.5f,%.5f,%.5f)", bounds.south, bounds.west, bounds.north, bounds.east)
-            val query = "[out:json][timeout:40];" +
-                "(node[\"amenity\"=\"charging_station\"]$box;way[\"amenity\"=\"charging_station\"]$box;);" +
-                "out center tags 12000;"
-            val data = runCatching {
-                Overpass.firstAnswer(query) { EvCharging.parseOverpassChargers(it, route.polyline).isNotEmpty() }
-            }.getOrNull()
-            if (evChargeRouteKey != route.id) return@launch
-            evChargers = data?.let { EvCharging.parseOverpassChargers(it, route.polyline) }.orEmpty()
-            mapTick++
+            try {
+                val box = fmt("(%.5f,%.5f,%.5f,%.5f)", bounds.south, bounds.west, bounds.north, bounds.east)
+                val query = "[out:json][timeout:40];" +
+                    "(node[\"amenity\"=\"charging_station\"]$box;way[\"amenity\"=\"charging_station\"]$box;);" +
+                    "out center tags 12000;"
+                val data = runCatching {
+                    Overpass.firstAnswer(query) { EvCharging.parseOverpassChargers(it, route.polyline).isNotEmpty() }
+                }.getOrNull()
+                if (evChargeRouteKey != route.id) return@launch
+                evChargers = data?.let { EvCharging.parseOverpassChargers(it, route.polyline) }.orEmpty()
+                evFetchedAt = nowMillis()
+                mapTick++
+            } finally {
+                networkDedupe.finish(dedupeKey)
+            }
         }
     }
 
@@ -4257,6 +4346,10 @@ class AppModel {
         glide.stop()
         nav = null
         previewFlowJob?.cancel(); previewFlowJob = null
+        flowUpdate?.cancel(); flowUpdate = null
+        searchTask?.cancel(); searchTask = null
+        suggestTask?.cancel()
+        networkDedupe.clear()
         clearPreview()
         settings.trip = null
         location.setNavigating(false)
@@ -4561,6 +4654,7 @@ class AppModel {
     private fun locationChanged(f: Fix) {
         // G20 isolation: while a simulation owns navigation, real GPS fixes never steer it.
         if (SimulationIsolationPolicy.blocksRealGps(simulation.active)) return
+        PerformanceProfiler.recordGpsAccepted()
         onConnectivityObserved()
         updateTravelMode(f)
         // An explicit "centre on me" may legitimately accept a fresh approximate fix even when the
@@ -4677,6 +4771,7 @@ class AppModel {
     }
 
     private fun tripCheck(n: Navigator) {
+        if (simulation.active) return
         if (n.arrived) {
             if (settings.trip != null) settings.trip = null
         } else if (nowMillis() - tripSavedAt > 60_000 || settings.trip?.stops?.size != n.stops.size) {

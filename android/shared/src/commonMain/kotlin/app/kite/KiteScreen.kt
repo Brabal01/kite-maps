@@ -178,6 +178,8 @@ fun KiteScreen(model: AppModel = Kite.model) {
             }
         }
     }
+    // I4: release deferred nonessential startup work only after the first usable frame composes.
+    LaunchedEffect(Unit) { model.onFirstUsableFrame() }
     // The iPhone keyboard and clock follow Kite's theme, so dark mode gets a dark keyboard.
     val darkLook = LocalDark.current
     LaunchedEffect(darkLook) { matchSystemLook(darkLook) }

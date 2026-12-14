@@ -35,8 +35,10 @@ class RoadCache(private val file: String? = defaultFile) {
         @Volatile var defaultFile: String? = null
         val shared: RoadCache by lazy { RoadCache() }
 
-        /** About a county's worth of roads; past that the oldest-added half goes. */
-        const val maxWays = 40_000
+        /** Legacy name; hard cap is now [CacheLimits.MAX_WAYS]. */
+        const val maxWays = CacheLimits.MAX_WAYS
+        const val maxCameras = CacheLimits.MAX_CAMERAS
+        const val maxSignals = CacheLimits.MAX_SIGNALS
 
         /**
          * Camera records before this version were classified by "has coordinates and is not a
@@ -125,6 +127,10 @@ class RoadCache(private val file: String? = defaultFile) {
             // A damaged file starts the cache over.
         }
         store = s
+        // I3: even a hand-edited or legacy file cannot exceed the hard caps.
+        CacheLimits.trimOldest(s.ways, maxWays)
+        CacheLimits.trimOldest(s.cameras, maxCameras)
+        CacheLimits.trimOldest(s.signals, maxSignals)
         // The old file is not rewritten here: a concurrent save could race the first new answer.
         // It is overwritten by the next normal add/flush, while this load already hides the old
         // unverifiable camera list.
@@ -163,10 +169,9 @@ class RoadCache(private val file: String? = defaultFile) {
                     s.signals[g.id] = SignalRecord(g, incomingBearings, incomingLines, nowMillis())
                 }
             }
-            if (s.ways.size > maxWays) {
-                // The map keeps the order roads were first remembered in: the oldest half goes.
-                for (id in s.ways.keys.take(s.ways.size - maxWays / 2)) s.ways.remove(id)
-            }
+            if (s.ways.size > maxWays) CacheLimits.trimOldest(s.ways, maxWays)
+            if (s.cameras.size > maxCameras) CacheLimits.trimOldest(s.cameras, maxCameras)
+            if (s.signals.size > maxSignals) CacheLimits.trimOldest(s.signals, maxSignals)
             start = !saving && file != null
             if (start) saving = true
         }
@@ -224,6 +229,12 @@ class RoadCache(private val file: String? = defaultFile) {
     fun recordCount(): Int = lock.locked {
         val s = loaded()
         s.ways.size + s.cameras.size + s.signals.size
+    }
+
+    /** I3 stress/diagnostics: individual caps after insert/load. */
+    fun counts(): Triple<Int, Int, Int> = lock.locked {
+        val s = loaded()
+        Triple(s.ways.size, s.cameras.size, s.signals.size)
     }
 
     /** H5 privacy summary: cached on-disk size, a pure in-memory lookup. */
