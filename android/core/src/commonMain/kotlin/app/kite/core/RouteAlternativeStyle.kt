@@ -50,8 +50,8 @@ object RouteAlternativeStyle {
         RouteBackdrop.SATELLITE -> 3.4
     }
 
-    /** Diverged stretches get a visibly thicker stroke and casing, never a new meaning. */
-    const val DIVERGED_EXTRA_WIDTH = 5.0
+    /** Diverged stretches get a visibly thicker stroke and casing, still thinner than selected. */
+    const val DIVERGED_EXTRA_WIDTH = 0.8
 
     fun backdrop(dark: Boolean, satellite: Boolean): RouteBackdrop = when {
         satellite -> RouteBackdrop.SATELLITE
@@ -329,5 +329,45 @@ object RouteHitTesting {
             return selectedIndex
         }
         return nearestAlternative
+    }
+}
+
+/**
+ * Coarse identity for a label placement. A 60fps pan/GPS tick must not re-run the 21-sample
+ * projection across every route; placement is recomputed only when the route set/labels, a
+ * meaningful zoom/rotation/tilt step, or a quarter-viewport pan bucket changes.
+ */
+object RouteLabelCacheKey {
+    const val ZOOM_STEP = 0.5
+    const val ANGLE_STEP_DEGREES = 15.0
+    const val PAN_FRACTION = 0.25
+    const val PROGRESS_STEP_METERS = 100.0
+
+    fun build(
+        routeIds: List<String>,
+        labels: List<String>,
+        selectedId: String?,
+        previewIndex: Int?,
+        center: LatLng?,
+        zoom: Double,
+        bearing: Double,
+        tilt: Double,
+        north: Double,
+        south: Double,
+        east: Double,
+        west: Double,
+        progressMeters: Double = 0.0,
+    ): String {
+        val zoomBucket = (zoom / ZOOM_STEP).toInt()
+        val bearingBucket = (((bearing % 360.0) + 360.0) % 360.0 / ANGLE_STEP_DEGREES).toInt()
+        val tiltBucket = (tilt.coerceAtLeast(0.0) / ANGLE_STEP_DEGREES).toInt()
+        val latStep = ((north - south).coerceAtLeast(0.0)) * PAN_FRACTION
+        val lngStep = ((east - west).coerceAtLeast(0.0)) * PAN_FRACTION
+        val latBucket = if (center != null && latStep > 0.0) (center.lat / latStep).toInt() else 0
+        val lngBucket = if (center != null && lngStep > 0.0) (center.lng / lngStep).toInt() else 0
+        val progressBucket = (progressMeters / PROGRESS_STEP_METERS).toInt()
+        val routePart = routeIds.zip(labels).joinToString("|") { (id, label) -> "$id:$label" }
+        return "$routePart:${selectedId.orEmpty()}:${previewIndex ?: -1}:" +
+            "z$zoomBucket:b$bearingBucket:t$tiltBucket:p$latBucket,$lngBucket:r$progressBucket"
     }
 }

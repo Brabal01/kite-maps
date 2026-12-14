@@ -1626,6 +1626,13 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         onAlternativesChanged?.invoke()
     }
 
+    /** Tapping the current route's own label/line returns the comparison to the accepted route. */
+    fun clearAlternativePreview() {
+        if (alternativePreviewIndex == null) return
+        alternativePreviewIndex = null
+        onAlternativesChanged?.invoke()
+    }
+
     /**
      * Explicit confirmation of the previewed row. [NavAlternatives.confirm] re-checks the request,
      * route generation and waypoint sequence before the validated [adopt] path replaces the route.

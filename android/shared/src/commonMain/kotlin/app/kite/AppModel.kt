@@ -130,11 +130,20 @@ class AppModel {
     private val suggestGate = SuggestionGate()
     /** Voice search stopped for a permission/system reason; the search bar offers Settings. */
     var voiceIssue by mutableStateOf<VoiceIssue?>(null)
-    /** Bumped when a provider toll answer lands, so comparison rows re-read the evidence. */
-    var tollEvidenceTick by mutableIntStateOf(0)
+    /**
+     * Real provider toll evidence by route id. Absent means UNKNOWN: the comparison and the toll
+     * row never turn missing data into "no tolls". Kept outside [Route] so equality/hashCode stay
+     * the geometry identity.
+     */
+    var tollInfoById by mutableStateOf<Map<String, RouteTollInfo>>(emptyMap())
         private set
 
-    fun noteTollEvidence() { tollEvidenceTick++ }
+    fun tollInfoFor(routeId: String): RouteTollInfo = tollInfoById[routeId] ?: RouteTollInfo()
+
+    fun setTollInfo(routeId: String, info: RouteTollInfo) {
+        if (tollInfoById[routeId] == info) return
+        tollInfoById = tollInfoById + (routeId to info)
+    }
     var results by mutableStateOf<List<Place>>(emptyList())
     var resultsTitle by mutableStateOf("")
     /** Semantic marker key of the committed category chip, or null for an ordinary text search. */
@@ -2296,6 +2305,11 @@ class AppModel {
 
     fun confirmAlternativeRoute() {
         nav?.confirmAlternative()
+    }
+
+    /** A main route label/line tap while previewing an alternative returns to the live route. */
+    fun clearAlternativePreview() {
+        nav?.clearAlternativePreview()
     }
 
     fun dismissAlternativeRoutes() {

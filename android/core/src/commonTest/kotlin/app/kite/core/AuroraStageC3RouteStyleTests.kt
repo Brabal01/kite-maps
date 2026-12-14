@@ -73,8 +73,12 @@ class AuroraStageC3RouteStyleTests {
                 assertTrue(paint.casingWidth > paint.coreWidth)
                 assertTrue(paint.coreWidth == RouteAlternativeStyle.ALT_WIDTH)
             }
-            // Diverged stretches are visibly thicker than the normal alternative.
-            assertTrue(RouteAlternativeStyle.divergedWidth(0, backdrop) > first.coreWidth + 3.0)
+            // Diverged stretches are visibly thicker than the normal alternative but never
+            // thicker than the selected route.
+            val diverged = RouteAlternativeStyle.divergedWidth(0, backdrop)
+            assertTrue(diverged > first.coreWidth)
+            assertTrue(diverged < RouteAlternativeStyle.selected(backdrop).coreWidth,
+                "diverged $diverged must stay below selected on $backdrop")
         }
     }
 
@@ -170,6 +174,45 @@ class AuroraStageC3RouteStyleTests {
         assertTrue(picks.all { it.alongMeters > 0.0 })
         assertTrue(picks[0].point.distanceTo(picks[1].point) >= RouteLabelPlanner.MIN_LABEL_GAP_METERS,
             "labels stay apart even before a projection is available")
+    }
+
+    @Test
+    fun labelCacheKeyCoarsensPanButNotZoomRotationOrLabels() {
+        fun key(
+            center: LatLng = LatLng(50.0025, 14.0025),
+            zoom: Double = 14.1,
+            bearing: Double = 200.0,
+            tilt: Double = 30.0,
+            labels: List<String> = listOf("12 min", "15 min"),
+            routes: List<String> = listOf("a", "b"),
+            progress: Double = 150.0,
+        ) = RouteLabelCacheKey.build(
+            routeIds = routes,
+            labels = labels,
+            selectedId = "a",
+            previewIndex = null,
+            center = center,
+            zoom = zoom,
+            bearing = bearing,
+            tilt = tilt,
+            north = 50.0125,
+            south = 49.9925,
+            east = 14.0125,
+            west = 13.9925,
+            progressMeters = progress,
+        )
+
+        val base = key()
+        // A 10 m pan and a 40 m progress tick stay inside the coarse buckets.
+        assertEquals(base, key(center = LatLng(50.0035, 14.0035), progress = 190.0))
+        // A half-zoom step, a 15° rotation, a 15° tilt step and new label text all recompute.
+        assertNotEquals(base, key(zoom = 14.6))
+        assertNotEquals(base, key(bearing = 215.1))
+        assertNotEquals(base, key(tilt = 45.1))
+        assertNotEquals(base, key(labels = listOf("13 min", "15 min")))
+        assertNotEquals(base, key(routes = listOf("a", "c")))
+        // A real half-viewport pan crosses a bucket.
+        assertNotEquals(base, key(center = LatLng(50.0105, 14.0025)))
     }
 
     // ------------------------------------------------------------ hit testing

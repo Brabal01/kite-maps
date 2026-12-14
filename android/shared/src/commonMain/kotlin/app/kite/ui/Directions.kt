@@ -577,8 +577,8 @@ fun TripHeader(model: AppModel) {
         val saved = AppSettings.isSaved(d.destination)
         // C4: one comparison model for planning cards and live alternatives. Deltas are always
         // relative to the route picked now; toll evidence is copied, never inferred.
-        val comparisons = remember(d.current, d.selected, model.tollEvidenceTick) {
-            RouteComparison.planningRows(d.current, d.selected, nowMillis()).associateBy { it.routeId }
+        val comparisons = remember(d.current, d.selected, model.tollInfoById) {
+            RouteComparison.planningRows(d.current, d.selected, nowMillis(), model.tollInfoById).associateBy { it.routeId }
         }
         // C4: when avoiding tolls, ask the map matcher once per drive route so the comparison has
         // real evidence. A null/unknown answer is never turned into "no tolls".
@@ -586,15 +586,12 @@ fun TripHeader(model: AppModel) {
         LaunchedEffect(avoidTolls, d.current.map { it.id }) {
             if (!avoidTolls) return@LaunchedEffect
             d.current
-                .filter { it.mode == TravelMode.DRIVE && it.tollEvidence == TollEvidence.UNKNOWN }
+                .filter { it.mode == TravelMode.DRIVE && model.tollInfoFor(it.id).evidence == TollEvidence.UNKNOWN }
                 .take(3)
                 .forEach { route ->
                     val names = withContext(Dispatchers.IO) { Valhalla.tolls(route.polyline) }
-                    val info = TollEvidencePolicy.fromMapMatch(names)
-                    route.tollEvidence = info.evidence
-                    route.tollNames = info.names
+                    model.setTollInfo(route.id, TollEvidencePolicy.fromMapMatch(names))
                 }
-            model.noteTollEvidence()
         }
         Column(Modifier.padding(horizontal = KSpace.md).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ModeTabs(model, d)
@@ -968,8 +965,8 @@ fun TripBody(model: AppModel) {
         when {
             d.transit -> TransitBody(model, d)
             r != null -> {
-                val comparisons = remember(d.current, d.selected, model.tollEvidenceTick) {
-                    RouteComparison.planningRows(d.current, d.selected, nowMillis()).associateBy { it.routeId }
+                val comparisons = remember(d.current, d.selected, model.tollInfoById) {
+                    RouteComparison.planningRows(d.current, d.selected, nowMillis(), model.tollInfoById).associateBy { it.routeId }
                 }
                 if (r.mode == TravelMode.DRIVE) RouteCharges(r)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -977,7 +974,9 @@ fun TripBody(model: AppModel) {
                     val lead = if (r.durationSeconds <= best + 30) (if (r.trafficSeconds != null) "Fastest route now" else "Best route") else "Slower route"
                     // The road and any traffic hold-up are on the card above; this just says how it compares.
                     Text(lead, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = primaryText)
-                    if (r.mode == TravelMode.DRIVE) Box(Modifier.padding(top = 2.dp)) { RouteTolls(r) }
+                    if (r.mode == TravelMode.DRIVE) Box(Modifier.padding(top = 2.dp)) {
+                        RouteTolls(model.tollInfoFor(r.id))
+                    }
                     if (r.mode == TravelMode.DRIVE) Box(Modifier.padding(top = 2.dp)) { ArrivalRows(model, d) }
                     if (r.mode == TravelMode.DRIVE && d.avoidNames.isEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1088,10 +1087,10 @@ fun RouteCharges(route: Route) {
  * UNKNOWN answer shows nothing rather than claiming a toll-free route.
  */
 @Composable
-fun RouteTolls(route: Route) {
+fun RouteTolls(info: RouteTollInfo) {
     if (!AppSettings.avoidTolls) return
-    val t = RouteTollsDemo.tolls ?: when (route.tollEvidence) {
-        TollEvidence.HAS_TOLLS -> route.tollNames
+    val t = RouteTollsDemo.tolls ?: when (info.evidence) {
+        TollEvidence.HAS_TOLLS -> info.names
         TollEvidence.TOLL_FREE_CONFIRMED -> emptyList()
         TollEvidence.UNKNOWN -> return
     }

@@ -235,8 +235,13 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                             val index = model.directions?.current?.indexOfFirst { it.id == id } ?: -1
                             if (index >= 0) { haptic(); model.selectRoute(index) }
                         } else if (nav.alternativesOpen) {
-                            val index = nav.alternativeCandidates.indexOfFirst { it.route.id == id }
-                            if (index >= 0) { haptic(); model.previewAlternativeRoute(index) }
+                            if (id == nav.route.id) {
+                                // The current route's own label returns from any preview.
+                                model.clearAlternativePreview()
+                            } else {
+                                val index = nav.alternativeCandidates.indexOfFirst { it.route.id == id }
+                                if (index >= 0) { haptic(); model.previewAlternativeRoute(index) }
+                            }
                         }
                     }
                     pinId.startsWith("result:") -> {
@@ -293,6 +298,11 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                 if (model.nav?.alternativesOpen == true && isAlternative && routeIndex >= 0) {
                     haptic()
                     model.previewAlternativeRoute(routeIndex)
+                    return
+                }
+                if (model.nav?.alternativesOpen == true && !isAlternative) {
+                    // The current route's own line is the way back from a preview.
+                    model.clearAlternativePreview()
                     return
                 }
                 if (model.nav != null || model.directions == null) return

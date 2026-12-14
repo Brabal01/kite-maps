@@ -70,8 +70,8 @@ object RouteComparison {
         /** Planning uses the full route; live passes the remaining ETA/distance for the accepted route. */
         val durationSeconds: Double = route.durationSeconds,
         val distanceMeters: Double = route.distanceMeters,
-        val tollEvidence: TollEvidence = route.tollEvidence,
-        val tollNames: List<String> = route.tollNames,
+        val tollEvidence: TollEvidence = TollEvidence.UNKNOWN,
+        val tollNames: List<String> = emptyList(),
     )
 
     fun rows(
@@ -88,8 +88,9 @@ object RouteComparison {
             val isSelected = c.route.id == selected.route.id
             val delay = delaySeconds(c)
             val benefits = buildList {
-                if (c.durationSeconds <= fastest + 0.5) add(RouteBenefit.FASTEST)
-                if (c.distanceMeters <= shortest + 0.5) add(RouteBenefit.SHORTEST)
+                // "Fastest"/"Shortest" are relative badges: a lone route must not claim them.
+                if (candidates.size > 1 && c.durationSeconds <= fastest + 0.5) add(RouteBenefit.FASTEST)
+                if (candidates.size > 1 && c.distanceMeters <= shortest + 0.5) add(RouteBenefit.SHORTEST)
                 if (!isSelected && delay != null && selectedDelay != null &&
                     delay <= selectedDelay - LESS_DELAY_SECONDS
                 ) {
@@ -123,11 +124,24 @@ object RouteComparison {
     }
 
     /** Planning rows over the whole mode's list, with [selectedIndex] resolving to [Route.id]. */
-    fun planningRows(routes: List<Route>, selectedIndex: Int, nowMillis: Long): List<RouteComparisonRow> {
+    fun planningRows(
+        routes: List<Route>,
+        selectedIndex: Int,
+        nowMillis: Long,
+        tollInfo: Map<String, RouteTollInfo> = emptyMap(),
+    ): List<RouteComparisonRow> {
         if (routes.isEmpty()) return emptyList()
         val selected = routes.getOrNull(selectedIndex) ?: routes.first()
         return rows(
-            candidates = routes.mapIndexed { i, r -> Candidate(r, i) },
+            candidates = routes.mapIndexed { i, r ->
+                val toll = tollInfo[r.id] ?: RouteTollInfo()
+                Candidate(
+                    route = r,
+                    index = i,
+                    tollEvidence = toll.evidence,
+                    tollNames = toll.names,
+                )
+            },
             selectedId = selected.id,
             nowMillis = nowMillis,
         )

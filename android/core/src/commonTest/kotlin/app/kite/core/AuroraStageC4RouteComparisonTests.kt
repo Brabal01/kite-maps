@@ -12,6 +12,9 @@ import kotlin.test.assertTrue
  * into "no tolls".
  */
 class AuroraStageC4RouteComparisonTests {
+    /** A route plus the provider toll answer kept outside [Route] so equality stays geometry-only. */
+    private data class Entry(val route: Route, val toll: RouteTollInfo = RouteTollInfo())
+
     private fun route(
         id: String,
         seconds: Double,
@@ -19,24 +22,38 @@ class AuroraStageC4RouteComparisonTests {
         trafficSeconds: Double? = null,
         toll: TollEvidence = TollEvidence.UNKNOWN,
         tollNames: List<String> = emptyList(),
-    ): Route = Route(
-        mode = TravelMode.DRIVE,
-        polyline = listOf(LatLng(50.0, 14.0), LatLng(50.0, 14.02)),
-        distanceMeters = meters,
-        typicalSeconds = seconds,
-        trafficSeconds = trafficSeconds,
-        summary = null,
-        maneuvers = mutableListOf(),
-        source = "osm",
-        id = id,
-    ).also {
-        it.tollEvidence = toll
-        it.tollNames = tollNames
-    }
+    ): Entry = Entry(
+        route = Route(
+            mode = TravelMode.DRIVE,
+            polyline = listOf(LatLng(50.0, 14.0), LatLng(50.0, 14.02)),
+            distanceMeters = meters,
+            typicalSeconds = seconds,
+            trafficSeconds = trafficSeconds,
+            summary = null,
+            maneuvers = mutableListOf(),
+            source = "osm",
+            id = id,
+        ),
+        toll = RouteTollInfo(toll, tollNames),
+    )
 
-    private fun rows(vararg routes: Route, selected: String, now: Long = 1_700_000_000_000L) =
+    private fun candidate(
+        entry: Entry,
+        index: Int,
+        durationSeconds: Double? = null,
+        distanceMeters: Double? = null,
+    ): RouteComparison.Candidate = RouteComparison.Candidate(
+        route = entry.route,
+        index = index,
+        durationSeconds = durationSeconds ?: entry.route.durationSeconds,
+        distanceMeters = distanceMeters ?: entry.route.distanceMeters,
+        tollEvidence = entry.toll.evidence,
+        tollNames = entry.toll.names,
+    )
+
+    private fun rows(vararg entries: Entry, selected: String, now: Long = 1_700_000_000_000L) =
         RouteComparison.rows(
-            candidates = routes.mapIndexed { i, r -> RouteComparison.Candidate(r, i) },
+            candidates = entries.mapIndexed { i, entry -> candidate(entry, i) },
             selectedId = selected,
             nowMillis = now,
         ).associateBy { it.routeId }
@@ -95,10 +112,10 @@ class AuroraStageC4RouteComparisonTests {
         val alternative = route("alt", seconds = 480.0, meters = 4_800.0)
         val live = RouteComparison.rows(
             candidates = listOf(
-                RouteComparison.Candidate(accepted, index = -1, durationSeconds = 600.0, distanceMeters = 5_000.0),
-                RouteComparison.Candidate(alternative, index = 0),
+                candidate(accepted, index = -1, durationSeconds = 600.0, distanceMeters = 5_000.0),
+                candidate(alternative, index = 0),
             ),
-            selectedId = accepted.id,
+            selectedId = accepted.route.id,
             nowMillis = 1_700_000_000_000L,
         ).associateBy { it.routeId }
         assertEquals(-120.0, live.getValue("alt").deltaSeconds)
@@ -114,10 +131,10 @@ class AuroraStageC4RouteComparisonTests {
         val free = route("free", 600.0, 5_100.0, toll = TollEvidence.TOLL_FREE_CONFIRMED)
         val live = RouteComparison.rows(
             candidates = listOf(
-                RouteComparison.Candidate(accepted, index = -1, durationSeconds = 600.0, distanceMeters = 5_000.0),
-                RouteComparison.Candidate(free, index = 0),
+                candidate(accepted, index = -1, durationSeconds = 600.0, distanceMeters = 5_000.0),
+                candidate(free, index = 0),
             ),
-            selectedId = accepted.id,
+            selectedId = accepted.route.id,
             nowMillis = 1_000L,
         ).associateBy { it.routeId }
         assertTrue(live.getValue("free").sameTime)
@@ -207,15 +224,47 @@ class AuroraStageC4RouteComparisonTests {
     }
 
     @Test
+    fun aLoneRouteDoesNotClaimFastestOrShortest() {
+        val only = route("only", 1_200.0, 10_000.0)
+        val row = RouteComparison.rows(
+            candidates = listOf(candidate(only, 0)),
+            selectedId = only.route.id,
+            nowMillis = 1_000L,
+        ).single()
+        assertFalse(row.benefits.contains(RouteBenefit.FASTEST))
+        assertFalse(row.benefits.contains(RouteBenefit.SHORTEST))
+        // Factual/status benefits still apply to one route.
+        assertTrue(row.isSelected)
+    }
+
+    @Test
+    fun planningRowsCarryTollEvidenceFromTheMap() {
+        val selected = route("sel", 1_200.0, 10_000.0)
+        val free = route("free", 1_260.0, 10_400.0, toll = TollEvidence.TOLL_FREE_CONFIRMED)
+        val paidInfo = mapOf(
+            "sel" to RouteTollInfo(TollEvidence.HAS_TOLLS, listOf("M6 Toll")),
+            "free" to free.toll,
+        )
+        val by = RouteComparison.planningRows(
+            routes = listOf(selected.route, free.route),
+            selectedIndex = 0,
+            nowMillis = 1_000L,
+            tollInfo = paidInfo,
+        ).associateBy { it.routeId }
+        assertTrue(by.getValue("sel").benefits.contains(RouteBenefit.USES_TOLLS))
+        assertTrue(by.getValue("free").benefits.contains(RouteBenefit.AVOIDS_TOLLS))
+    }
+
+    @Test
     fun planningRowsResolveTheSelectedIndexSafely() {
         val a = route("a", 1_200.0, 10_000.0)
         val b = route("b", 1_400.0, 11_000.0)
-        val normal = RouteComparison.planningRows(listOf(a, b), selectedIndex = 1, nowMillis = 1_000L)
-        assertEquals(b.id, normal.first { it.isSelected }.routeId)
+        val normal = RouteComparison.planningRows(listOf(a.route, b.route), selectedIndex = 1, nowMillis = 1_000L)
+        assertEquals(b.route.id, normal.first { it.isSelected }.routeId)
         assertEquals(200.0, normal.first { it.routeId == "b" }.deltaSeconds - normal.first { it.routeId == "a" }.deltaSeconds)
         // An out-of-range index falls back to the first route rather than crashing.
-        val fallback = RouteComparison.planningRows(listOf(a, b), selectedIndex = 9, nowMillis = 1_000L)
-        assertEquals(a.id, fallback.first { it.isSelected }.routeId)
+        val fallback = RouteComparison.planningRows(listOf(a.route, b.route), selectedIndex = 9, nowMillis = 1_000L)
+        assertEquals(a.route.id, fallback.first { it.isSelected }.routeId)
         assertNull(RouteComparison.planningRows(emptyList(), 0, 1_000L).firstOrNull())
     }
 }

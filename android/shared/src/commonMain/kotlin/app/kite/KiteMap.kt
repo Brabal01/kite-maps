@@ -478,10 +478,13 @@ class KiteMap(private val model: AppModel) {
 
         val done = line("vela-route-done", "vela-route-done", c(0x64748B), 10f)
             .withProperties(lineOpacity(0.5f), lineWidth(routeWidth(10f)))
-        // C3: diverged alternatives get a wider stroke in the same hue, under the normal core.
+        // C3: diverged alternatives get a slightly wider casing and core, still thinner than the
+        // selected route. Both layers share this source; the casing sits under the alt edge.
         src("vela-route-alt-diverged")
-        val altDiverged = line("vela-route-alt-diverged", "vela-route-alt-diverged", c(0xFFFFFF), 11f)
-            .withProperties(lineColor(toColor(get("color"))), lineWidth(routeWidth(11f)), lineOpacity(0.95f))
+        val altDivergedEdge = line("vela-route-alt-diverged-edge", "vela-route-alt-diverged", c(0x000000), 9.8f)
+            .withProperties(lineWidth(routeWidth(9.8f)), lineOpacity(1f))
+        val altDivergedLine = line("vela-route-alt-diverged-line", "vela-route-alt-diverged", c(0xFFFFFF), 7.2f)
+            .withProperties(lineColor(toColor(get("color"))), lineWidth(routeWidth(7.2f)), lineOpacity(0.95f))
         // Routes you could take instead: violet or contrasting blue and thinner, so the picked
         // cyan one stands out. The casing is set per basemap in renderRoutes.
         val altEdge = line("vela-route-alt-edge", "vela-route-alt", c(0x334155), 9f)
@@ -497,7 +500,7 @@ class KiteMap(private val model: AppModel) {
             symbolPlacement(Property.SYMBOL_PLACEMENT_LINE), symbolSpacing(70f), iconImage("route-chevron"),
             iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP), iconAllowOverlap(true), iconIgnorePlacement(true),
             iconKeepUpright(false), iconOpacity(0.55f), visibility(Property.NONE)).apply { minZoom = 13f }
-        listOf(done, altDiverged, altEdge, altFill, edge, fill, chevrons).forEach { insert(it) }
+        listOf(done, altDivergedEdge, altEdge, altDivergedLine, altFill, edge, fill, chevrons).forEach { insert(it) }
 
         src("vela-transit")
         val walk = line("vela-transit-walk", "vela-transit",
@@ -2283,7 +2286,11 @@ class KiteMap(private val model: AppModel) {
             lineColor(c(MapLineStyle.alternativeCasing(backdrop))),
             lineWidth(routeWidth(9f + casingWiden)),
         )
-        style.getLayer("vela-route-alt-diverged")?.setProperties(lineWidth(routeWidth(13f + casingWiden)))
+        style.getLayer("vela-route-alt-diverged-edge")?.setProperties(
+            lineColor(c(MapLineStyle.alternativeCasing(backdrop))),
+            lineWidth(routeWidth(9.8f + casingWiden)),
+        )
+        style.getLayer("vela-route-alt-diverged-line")?.setProperties(lineWidth(routeWidth(7.2f)))
         val optional = if (n != null && n.fasterOffer != null) n.fasterGeometry else null
         data class AltEntry(val route: Route, val selectIndex: Int, val colorIndex: Int)
         val altEntries: List<AltEntry> = if (n == null) {
@@ -2319,10 +2326,10 @@ class KiteMap(private val model: AppModel) {
         }
         setShape(style, "vela-route-alt-diverged",
             if (main == null) emptyList()
-            else altEntries.flatMap { (route, selectIndex, _) ->
+            else altEntries.flatMap { (route, selectIndex, colorIndex) ->
                 divergenceByRoute[route.id].orEmpty().map { part ->
                     polyline(part, mapOf(
-                        "color" to hex(MapLineStyle.alternativeCasing(backdrop)),
+                        "color" to hex(altColor(colorIndex)),
                         "idx" to selectIndex,
                     ))
                 }
@@ -2432,11 +2439,22 @@ class KiteMap(private val model: AppModel) {
             }
         }
         val camera = model.map?.cameraPosition
-        val key = routes.joinToString("|") { "${it.first.id}:${it.second}:${labels(it.first, it.second)}" } +
-            ":${selectedId.orEmpty()}:${n?.alternativePreviewIndex ?: -1}:" +
-            fmt("%.5f,%.5f,%.2f,%.1f,%.1f", camera?.target?.lat ?: 0.0, camera?.target?.lng ?: 0.0,
-                camera?.zoom ?: 0.0, camera?.bearing ?: 0.0, camera?.tilt ?: 0.0) +
-            ":" + ((n?.progress?.alongMeters ?: 0.0) / 100.0).toInt()
+        val bounds = model.map?.visibleBounds
+        val key = RouteLabelCacheKey.build(
+            routeIds = routes.map { it.first.id },
+            labels = routes.map { labels(it.first, it.second) },
+            selectedId = selectedId,
+            previewIndex = n?.alternativePreviewIndex,
+            center = camera?.target,
+            zoom = camera?.zoom ?: 0.0,
+            bearing = camera?.bearing ?: 0.0,
+            tilt = camera?.tilt ?: 0.0,
+            north = bounds?.latitudeNorth ?: 0.0,
+            south = bounds?.latitudeSouth ?: 0.0,
+            east = bounds?.longitudeEast ?: 0.0,
+            west = bounds?.longitudeWest ?: 0.0,
+            progressMeters = n?.progress?.alongMeters ?: 0.0,
+        )
         if (key == lastRouteLabelKey) return
         lastRouteLabelKey = key
         val points = RouteLabelPlanner.plan(
@@ -2539,7 +2557,12 @@ class KiteMap(private val model: AppModel) {
         if (bubble != null) {
             val idx = bubble.number("idx")?.toInt() ?: return false
             if (bubble.number("nav") == 1.0) {
-                if (idx >= 0) { haptic(); model.previewAlternativeRoute(idx) }
+                if (idx >= 0) {
+                    haptic(); model.previewAlternativeRoute(idx)
+                } else {
+                    // Tapping the current route's own time bubble returns to it.
+                    model.clearAlternativePreview()
+                }
                 return true
             }
             if (d != null && idx in d.current.indices) {
@@ -2547,8 +2570,13 @@ class KiteMap(private val model: AppModel) {
             }
             return true
         }
-        val altHits = m.at(box, "vela-route-alt", "vela-route-alt-edge", "vela-route-alt-diverged")
-            .filter { it.has("idx") }
+        val altHits = m.at(
+            box,
+            "vela-route-alt",
+            "vela-route-alt-edge",
+            "vela-route-alt-diverged-edge",
+            "vela-route-alt-diverged-line",
+        ).filter { it.has("idx") }
         val mainHit = m.at(box, "vela-route-line", "vela-route-edge").isNotEmpty()
         if (altHits.isEmpty() && !mainHit) return false
         val mainRoute = nav?.route ?: d?.route
@@ -2569,7 +2597,12 @@ class KiteMap(private val model: AppModel) {
             }
             return true
         }
-        if (nav == null && mainHit) model.askAvoid(at)
+        if (nav != null) {
+            // The selected route owns this tap (shared corridor or its own line): return to it.
+            if (mainHit && nav.alternativePreviewIndex != null) model.clearAlternativePreview()
+            return true
+        }
+        if (mainHit) model.askAvoid(at)
         return true
     }
 
@@ -2636,8 +2669,15 @@ class KiteMap(private val model: AppModel) {
                 if (stop != null) { haptic(); model.selectTransitStop(stop); return true }
             }
         }
-        if (model.nav != null || model.directions != null) {
-            if (routeTap(m, box, at, model.nav, model.directions)) return true
+        val nav = model.nav
+        if (nav != null) {
+            // Active guidance: only the alternatives sheet can consume a route/label tap. An
+            // empty-map tap stays an empty-map tap, exactly as before C3.
+            if (nav.alternativesOpen && routeTap(m, box, at, nav, model.directions)) return true
+            return false
+        }
+        if (model.directions != null) {
+            routeTap(m, box, at, null, model.directions)
             return true
         }
         // Police and crashes sit on top and never join a bubble: a tap that touches one opens it,

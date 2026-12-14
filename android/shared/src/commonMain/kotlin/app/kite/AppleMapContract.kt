@@ -457,16 +457,30 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     route.copy(polyline = Geo.slice(route.polyline, nav.progress?.alongMeters ?: 0.0, Geo.length(route.polyline)))
                 else route
             }.filter { it.polyline.size >= 2 }
-            // C3: one shared collision-aware placement for both renderers. Recomputed when the
-            // route set, its label text or the projection (camera) moves.
-            val labelKey = visible.joinToString("|") { route ->
+            // C3: one shared collision-aware placement for both renderers. The cache key is
+            // coarse (half-zoom, 15° angles, quarter-viewport pan) so a smooth pan/GPS tick does
+            // not re-project every route at 60fps.
+            val labels = visible.map { route ->
                 val seconds = if (nav != null && route.id == mainRoute.id)
                     nav.progress?.remainingSeconds ?: route.durationSeconds
                 else route.durationSeconds
-                "${route.id}:${Fmt.duration(seconds)}"
-            } + ":" + fmt("%.5f,%.5f,%.2f,%.1f,%.1f", center?.lat ?: 0.0, center?.lng ?: 0.0, cameraZoom,
-                model.map?.cameraPosition?.bearing ?: 0.0, model.map?.cameraPosition?.tilt ?: 0.0) +
-                ":" + ((nav?.progress?.alongMeters ?: 0.0) / 100.0).toInt()
+                Fmt.duration(seconds)
+            }
+            val labelKey = RouteLabelCacheKey.build(
+                routeIds = visible.map { it.id },
+                labels = labels,
+                selectedId = mainRoute.id,
+                previewIndex = nav?.alternativePreviewIndex,
+                center = center,
+                zoom = cameraZoom,
+                bearing = model.map?.cameraPosition?.bearing ?: 0.0,
+                tilt = model.map?.cameraPosition?.tilt ?: 0.0,
+                north = viewport?.latitudeNorth ?: 0.0,
+                south = viewport?.latitudeSouth ?: 0.0,
+                east = viewport?.longitudeEast ?: 0.0,
+                west = viewport?.longitudeWest ?: 0.0,
+                progressMeters = nav?.progress?.alongMeters ?: 0.0,
+            )
             if (labelKey != timeLabelKey) {
                 timeLabelKey = labelKey
                 timeLabelPoints = RouteLabelPlanner.plan(
@@ -520,8 +534,8 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                     coords = route.polyline,
                     colorHex = alt.color,
                     width = when {
-                        alt.explicit && nav?.alternativePreviewIndex == alt.index -> MapLineStyle.ALT_WIDTH + 1.6
-                        alt.explicit -> MapLineStyle.ALT_WIDTH + 1.2
+                        alt.explicit && nav?.alternativePreviewIndex == alt.index -> MapLineStyle.ALT_WIDTH + 0.7
+                        alt.explicit -> MapLineStyle.ALT_WIDTH + 0.4
                         else -> MapLineStyle.ALT_WIDTH
                     },
                     dashed = false,

@@ -192,12 +192,6 @@ data class Route(
     val id: String = newId(),
     /** Transit line colour while an active ride follows a provider shape; null for ordinary routes. */
     var colorHex: Long? = null,
-    /**
-     * Provider/matcher toll evidence for this route. Defaults to UNKNOWN: missing data is never
-     * promoted to "no tolls". [tollNames] is empty unless [tollEvidence] is HAS_TOLLS.
-     */
-    var tollEvidence: TollEvidence = TollEvidence.UNKNOWN,
-    var tollNames: List<String> = emptyList(),
 ) {
     val durationSeconds: Double get() = trafficSeconds ?: typicalSeconds
 

@@ -147,10 +147,9 @@ object NavText {
         RouteBenefit.USES_TOLLS -> pick("Mýtné", "Tolls")
     }
 
-    /** "Avoids tolls" already implies no tolls; the two statuses are not shown side by side. */
+    /** "Avoids tolls" already implies no tolls; the two toll statuses are not shown side by side. */
     fun displayBenefits(benefits: List<RouteBenefit>): List<RouteBenefit> =
         benefits.filter {
-            it != RouteBenefit.FASTEST &&
-                !(it == RouteBenefit.TOLL_FREE && RouteBenefit.AVOIDS_TOLLS in benefits)
+            !(it == RouteBenefit.TOLL_FREE && RouteBenefit.AVOIDS_TOLLS in benefits)
         }
 }
