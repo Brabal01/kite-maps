@@ -99,7 +99,7 @@ object CarPlayTemplateCoordinator {
         return CarPlayTripEstimate(
             durationSeconds = duration,
             distanceMeters = route.distanceMeters,
-            arrivalEpochMillis = duration?.let { nowMillis + (it * 1000).toLong() },
+            arrivalEpochMillis = nowMillis + (duration * 1000).toLong(),
             trafficDelaySeconds = trafficSeconds?.let { it - route.typicalSeconds },
         )
     }

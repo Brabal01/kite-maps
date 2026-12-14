@@ -17,4 +17,5 @@ actual object CompanionSession {
     actual fun sendWatch(payload: WatchGuidancePayload) = Unit
     actual fun endWatch() = Unit
     actual fun cleanupWatchOrphans() = Unit
+    actual fun setWatchStateListener(listener: ((WatchConnectionState) -> Unit)?) = Unit
 }

@@ -41,8 +41,9 @@ object WatchHapticPlanner {
         previousManeuverKey: String,
         previousCue: WatchHapticCue,
     ): WatchHapticCue {
-        if (arrived) return WatchHapticCue.ARRIVED
-        if (rerouting) return WatchHapticCue.REROUTING
+        // Each transition buzzes exactly ONCE: repeats of the same cue stay silent.
+        if (arrived) return if (previousCue == WatchHapticCue.ARRIVED) WatchHapticCue.NONE else WatchHapticCue.ARRIVED
+        if (rerouting) return if (previousCue == WatchHapticCue.REROUTING) WatchHapticCue.NONE else WatchHapticCue.REROUTING
         if (maneuverKey.isEmpty() || distanceMeters == null) return WatchHapticCue.NONE
         val sameManeuver = maneuverKey == previousManeuverKey
         return when {
@@ -88,9 +89,14 @@ data class WatchSessionState(
 
 object WatchHandoffCoordinator {
 
-    /** Push now only when the link can carry it (paired + installed + reachable). */
+    /**
+     * Push now when the link can carry it: reachable immediately, or background-queued
+     * (activated + paired + installed — the relay's application-context push lands
+     * under exactly those conditions).
+     */
     fun canPushNow(state: WatchSessionState): Boolean =
-        state.connection == WatchConnectionState.REACHABLE
+        state.connection == WatchConnectionState.REACHABLE ||
+            state.connection == WatchConnectionState.BACKGROUND_QUEUED
 
     fun onConnectionChanged(state: WatchSessionState, connection: WatchConnectionState): WatchSessionState =
         state.copy(connection = connection)
@@ -121,8 +127,15 @@ object WatchHandoffCoordinator {
         payload: WatchGuidancePayload,
         maneuverKey: String = "",
     ): WatchSessionState {
+        // Dedup memory: a NONE tick on the same maneuver must NOT erase the last real
+        // cue (that re-armed TURN_APPROACHING every other tick). A new maneuver resets.
+        val rememberedCue = when {
+            maneuverKey != state.lastManeuverKey -> payload.hapticCue
+            payload.hapticCue != WatchHapticCue.NONE -> payload.hapticCue
+            else -> state.lastHapticCue
+        }
         val base = state.copy(
-            lastHapticCue = payload.hapticCue,
+            lastHapticCue = rememberedCue,
             lastManeuverKey = maneuverKey,
             queuedPayload = if (canPushNow(state)) null else payload,
         )

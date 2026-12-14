@@ -11,17 +11,22 @@ import WatchConnectivity
  * Payloads cross only when the session is activated, paired, and the watch app is
  * installed; ending guidance pushes an explicit inactive context.
  */
-@available(iOS 16.2, *)
 final class WatchRelay: NSObject, WCSessionDelegate, WatchRelayBridge {
-    private let session: WCSession = .default
+    // Optional: WCSession.default must NEVER be touched on unsupported devices
+    // (e.g. iPad asserts/crashes) — only created when actually supported.
+    private var session: WCSession?
 
     override init() {
         super.init()
-        session.delegate = self
+        if WCSession.isSupported() {
+            let shared = WCSession.default
+            shared.delegate = self
+            session = shared
+        }
     }
 
     func start() {
-        guard WCSession.isSupported() else {
+        guard let session else {
             report("unsupported")
             return
         }
@@ -30,7 +35,7 @@ final class WatchRelay: NSObject, WCSessionDelegate, WatchRelayBridge {
     }
 
     func send(payload: WatchGuidancePayload) {
-        guard canSend() else { return }
+        guard let session, canSend(session) else { return }
         let context: [String: Any] = [
             "active": payload.active,
             "destination": payload.destination,
@@ -52,7 +57,7 @@ final class WatchRelay: NSObject, WCSessionDelegate, WatchRelayBridge {
     }
 
     func end() {
-        guard canSend() else { return }
+        guard let session, canSend(session) else { return }
         let ended: [String: Any] = [
             "active": false,
             "destination": "",
@@ -102,15 +107,14 @@ final class WatchRelay: NSObject, WCSessionDelegate, WatchRelayBridge {
 
     // MARK: - Helpers
 
-    private func canSend() -> Bool {
-        WCSession.isSupported()
-            && session.activationState == .activated
+    private func canSend(_ session: WCSession) -> Bool {
+        session.activationState == .activated
             && session.isPaired
             && session.isWatchAppInstalled
     }
 
     private func currentStateKey() -> String {
-        if !WCSession.isSupported() { return "unsupported" }
+        guard let session else { return "unsupported" }
         if !session.isPaired { return "unpaired" }
         if !session.isWatchAppInstalled { return "watch_app_not_installed" }
         if session.isReachable { return "reachable" }
@@ -119,12 +123,14 @@ final class WatchRelay: NSObject, WCSessionDelegate, WatchRelayBridge {
     }
 
     private func report(_ key: String) {
-        WatchStateCallbacks.shared.callback?.onWatchState(key: key)
+        // Delegate callbacks arrive on a background queue; Compose state mutates on main.
+        DispatchQueue.main.async {
+            WatchStateCallbacks.shared.callback?.onWatchState(key: key)
+        }
     }
 }
 #else
 /// WatchConnectivity unavailable: honest no-op relay (state stays UNSUPPORTED in Kotlin).
-@available(iOS 16.2, *)
 final class WatchRelay: NSObject, WatchRelayBridge {
     func start() {}
     func send(payload: WatchGuidancePayload) {}

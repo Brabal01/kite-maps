@@ -19,11 +19,13 @@ struct KiteApp: App {
             LiveTurns.shared.bridge = liveTurn
             // G1: a Live Activity left by a crash/force-quit is an orphan — clean it now.
             liveTurn.cleanupOrphans()
-            // G3: register the WatchConnectivity relay (phone side only, no new targets).
-            let watchRelay = WatchRelay()
-            WatchRelays.shared.bridge = watchRelay
-            watchRelay.cleanupOrphans()
         }
+        // G3: register the WatchConnectivity relay (phone side only, no new targets).
+        // WatchConnectivity is available well below the Live Activity gate, and the
+        // relay itself no-ops honestly on unsupported devices (iPad-safe).
+        let watchRelay = WatchRelay()
+        WatchRelays.shared.bridge = watchRelay
+        watchRelay.cleanupOrphans()
     }
 
     var body: some Scene {

@@ -89,6 +89,49 @@ class AuroraStageG2CompanionTests {
     }
 
     @Test
+    fun hapticDedupThroughCoordinatorAcrossConsecutiveTicks() {
+        // Integration through the REAL coordinator memory (not hand-tracked test state):
+        // APPROACHING/IMMINENT/REROUTING/ARRIVED each buzz strictly ONCE per transition.
+        assertTrue(
+            WatchHandoffCoordinator.canPushNow(
+                WatchSessionState(connection = WatchConnectionState.BACKGROUND_QUEUED),
+            ),
+            "background-queued (activated+paired+installed) may push application context",
+        )
+        var state = WatchHandoffCoordinator.started(
+            WatchSessionState(connection = WatchConnectionState.REACHABLE), "Home",
+        )
+        fun tick(
+            distance: Double,
+            key: String,
+            rerouting: Boolean = false,
+            arrived: Boolean = false,
+        ): WatchHapticCue {
+            val cue = WatchHapticPlanner.cueFor(
+                distance, key, arrived, rerouting, state.lastManeuverKey, state.lastHapticCue,
+            )
+            val applied = payload(distance = "${distance.toInt()} m", rerouting = rerouting, arrived = arrived, cue = cue)
+            state = WatchHandoffCoordinator.applied(state, applied, key)
+            return cue
+        }
+        val maneuver = "turn-left|main"
+        assertEquals(WatchHapticCue.TURN_APPROACHING, tick(290.0, maneuver))
+        assertEquals(WatchHapticCue.NONE, tick(260.0, maneuver), "tick 2 must not erase dedup memory")
+        assertEquals(WatchHapticCue.NONE, tick(230.0, maneuver), "tick 3 must not re-buzz APPROACHING")
+        assertEquals(WatchHapticCue.TURN_IMMINENT, tick(70.0, maneuver))
+        assertEquals(WatchHapticCue.NONE, tick(50.0, maneuver))
+        assertEquals(WatchHapticCue.NONE, tick(30.0, maneuver))
+        // Three consecutive rerouting ticks buzz once.
+        assertEquals(WatchHapticCue.REROUTING, tick(30.0, maneuver, rerouting = true))
+        assertEquals(WatchHapticCue.NONE, tick(30.0, maneuver, rerouting = true))
+        assertEquals(WatchHapticCue.NONE, tick(30.0, maneuver, rerouting = true))
+        // Three consecutive arrived ticks buzz once.
+        assertEquals(WatchHapticCue.ARRIVED, tick(0.0, maneuver, arrived = true))
+        assertEquals(WatchHapticCue.NONE, tick(0.0, maneuver, arrived = true))
+        assertEquals(WatchHapticCue.NONE, tick(0.0, maneuver, arrived = true))
+    }
+
+    @Test
     fun watchHandoffQueuesLossReconnectsAndEndsCleanly() {
         var state = WatchHandoffCoordinator.started(
             WatchSessionState(connection = WatchConnectionState.UNPAIRED), "Home",

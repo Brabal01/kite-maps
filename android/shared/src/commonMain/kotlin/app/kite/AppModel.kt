@@ -680,6 +680,10 @@ class AppModel {
         // by a crash/force-quit is an orphan — end it immediately on (re)launch.
         DriveSession.stop()
         // G3: same orphan cleanup for the watch relay (never touches phone guidance).
+        // Register the state listener and probe activation at launch so Diagnostics and
+        // reconnect-flush work even before the first drive.
+        CompanionSession.setWatchStateListener { connection -> onWatchConnectionChanged(connection) }
+        CompanionSession.startWatch()
         CompanionSession.cleanupWatchOrphans()
         location.onUpdate = { locationChanged(it) }
         // Kite.start() may already have seeded a cached fix before this model existed. Publish a
@@ -3339,6 +3343,21 @@ class AppModel {
             entitlementAuthorized = CompanionSession.carPlayState != CarPlayCapabilityState.MISSING_ENTITLEMENT,
         ),
     ); private set
+
+    /** G3 review: live connection reports update the session and flush any queued payload. */
+    private fun onWatchConnectionChanged(connection: WatchConnectionState) {
+        var state = watchSessionState.copy(connection = connection)
+        if (connection == WatchConnectionState.DISCONNECTED) {
+            state = WatchHandoffCoordinator.connectionLost(state)
+        }
+        watchSessionState = state
+        val queued = state.queuedPayload
+        if (queued != null && WatchHandoffCoordinator.canPushNow(state)) {
+            watchSessionState = WatchHandoffCoordinator.applied(state, queued, state.lastManeuverKey)
+            CompanionSession.sendWatch(queued)
+        }
+        mapTick++
+    }
 
     private fun companionStart(destination: String) {
         watchSessionState = WatchHandoffCoordinator.started(watchSessionState, destination)

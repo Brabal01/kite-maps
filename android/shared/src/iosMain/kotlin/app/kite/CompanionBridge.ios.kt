@@ -40,14 +40,24 @@ actual object CompanionSession {
 
     private var listenerRegistered = false
 
+    private var stateListener: ((WatchConnectionState) -> Unit)? = null
+
     private fun ensureListener() {
         if (listenerRegistered) return
         listenerRegistered = true
         WatchStateCallbacks.callback = object : WatchStateCallback {
             override fun onWatchState(key: String) {
-                watchStateValue = WatchConnectionState.of(key)
+                val state = WatchConnectionState.of(key)
+                watchStateValue = state
+                // Swift reports on the main queue; forward immediately (e.g. flush queue).
+                stateListener?.invoke(state)
             }
         }
+    }
+
+    actual fun setWatchStateListener(listener: ((WatchConnectionState) -> Unit)?) {
+        ensureListener()
+        stateListener = listener
     }
 
     actual fun startWatch() {

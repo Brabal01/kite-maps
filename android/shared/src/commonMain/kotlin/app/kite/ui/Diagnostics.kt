@@ -116,7 +116,8 @@ fun DiagnosticsSettings(model: AppModel) {
 private fun CompanionGroup(model: AppModel) {
     val lang = SettingsText.language
     val czech = lang == AppLanguage.CS
-    val watchState = model.watchSessionState.connection
+    // Live relay state (probed at launch), so this is true even before the first drive.
+    val watchState = CompanionSession.watchState
     val carPlayState = model.carPlaySessionState.capability
     SettingsGroup(
         header = SettingsText.pick("Společníci", "Companions", lang),

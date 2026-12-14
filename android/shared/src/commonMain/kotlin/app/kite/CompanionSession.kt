@@ -21,4 +21,7 @@ expect object CompanionSession {
     fun sendWatch(payload: WatchGuidancePayload)
     fun endWatch()
     fun cleanupWatchOrphans()
+
+    /** Invoked on the main thread whenever the relay reports a connection change. */
+    fun setWatchStateListener(listener: ((WatchConnectionState) -> Unit)?)
 }
