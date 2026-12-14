@@ -399,8 +399,10 @@ fun AuroraMintButton(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
         if (icon != null) Icon(icon, null, tint = Aurora.mintOnFill, modifier = Modifier.size(22.dp))
-        Column(horizontalAlignment = Alignment.Start) {
-            Text(title, color = Aurora.mintOnFill, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1)
+        // Icon + label are centred as one group (matching AuroraPrimaryButton): the label
+        // column centres under its own width instead of hugging the icon.
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, color = Aurora.mintOnFill, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) {
                 Text(subtitle, color = Aurora.mintOnFill.copy(alpha = 0.82f), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
             }

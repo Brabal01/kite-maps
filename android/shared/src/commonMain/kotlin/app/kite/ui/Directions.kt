@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +47,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -88,7 +89,7 @@ fun DirectionsOverlay(model: AppModel) {
         Box(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(safeSides).onSizeChanged {
             model.directionsBottomInsetDp = with(density) { it.height.toDp().value }
         }) {
-            BottomSheet(model.detent, { model.detent = it }, full, tripPeek(d),
+            BottomSheet(model.detent, { model.detent = it }, full, panelKey = "directions", peekHeight = tripPeek(d),
                 minimumHeight = 112.dp,
                 onPeekMeasured = { model.measurePlanPeek(it.value) },
                 fixedAction = if (d != null && !d.transit && d.route != null) {
@@ -1169,16 +1170,39 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
         val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
         val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val minimumH = 74.dp + navBottom
-        val collapsedH = 112.dp + navBottom
+        // Measured compact content (grabber + header row + hint/Start row), measured UNCLAMPED
+        // below: the old fixed 112dp collapsed height was smaller than its own content, so the
+        // Start/hint row clipped on first open. Fallbacks are the typical natural heights; the
+        // measured values replace them as soon as the rows lay out (and at large Dynamic Type).
+        val tripKey = state.tripId + ":" + (state.boarding?.tripId ?: "")
+        var measuredHeaderPx by remember(tripKey) { mutableIntStateOf(0) }
+        var measuredCompactRowPx by remember(tripKey) { mutableIntStateOf(0) }
+        val collapsedContentDp = FirstOpenLayout.compactHeaderHeightDp(
+            grabberDp = 30f,
+            headerNaturalDp = if (measuredHeaderPx > 0) with(density) { measuredHeaderPx.toDp().value } else 44f,
+            compactRowDp = if (measuredCompactRowPx > 0) with(density) { measuredCompactRowPx.toDp().value } else 40f,
+            spacingDp = 8f,
+            bottomPaddingDp = 12f,
+        ).dp
+        val collapsedH = maxOf(112.dp, collapsedContentDp) + navBottom
         val midH = maxOf(collapsedH + 42.dp, maxHeight * 0.44f)
         val expandedH = (maxHeight - statusTop - 12.dp).coerceAtLeast(midH)
         val usableHeights = listOf(minimumH, collapsedH, midH, expandedH)
         val usable = PanelDetents.distinctIndices(usableHeights.map { it.value }, 24f).map { usableHeights[it] }
-        var panelHeight by remember(state.tripId, maxHeight) {
+        var panelHeight by remember(tripKey, maxHeight) {
             mutableStateOf(usable.getOrElse(1) { usable.first() })
         }
+        // If the measured collapse height grows (async trip load, larger type) while the panel
+        // still sits at the previous collapsed height, follow it — never fight a user drag.
+        var previousCollapsedH by remember(tripKey) { mutableStateOf(collapsedH) }
+        LaunchedEffect(collapsedH) {
+            if (panelHeight == previousCollapsedH) panelHeight = collapsedH
+            previousCollapsedH = collapsedH
+        }
         val compact = panelHeight <= collapsedH + 18.dp
-        val listState = rememberLazyListState()
+        // A different trip (or boarding run) starts its stop list at the top; the same trip
+        // keeps its scroll position across refreshes.
+        val listState = remember(tripKey) { LazyListState() }
         fun settle(velocity: Float) {
             val target = when {
                 velocity < -450f -> expandedH
@@ -1236,7 +1260,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                 Modifier.fillMaxWidth().weight(1f).padding(horizontal = 18.dp).padding(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth().onSizeChanged { measuredHeaderPx = it.height }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (ride != null) LineChip(ride)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(if (state.loading && trip == null && ride == null) "Loading line…" else "Line detail",
@@ -1270,7 +1294,14 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                         ?: state.mine?.rides?.firstOrNull()
                     val chosenStop = state.selectedStopId ?: mineRide?.toStopId ?: boardingRide?.toStopId
                     val canStart = trip != null && !state.loading && (!exactDeparture || state.selectedStopId != null)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    Row(Modifier.fillMaxWidth().layout { measurable, constraints ->
+                        // Second row in the column: panel remaining-height would clamp it, so
+                        // measure unclamped and place clamped (same seam as BottomSheet).
+                        val placed = measurable.measure(constraints.copy(maxHeight = Constraints.Infinity))
+                        if (measuredCompactRowPx != placed.height) measuredCompactRowPx = placed.height
+                        val h = minOf(placed.height, constraints.maxHeight)
+                        layout(placed.width, h) { placed.placeRelative(0, 0) }
+                    }, verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Tap or drag up for stops and start", fontSize = KType.caption, color = secondaryText,
                             maxLines = 2, modifier = Modifier.weight(1f))
@@ -1580,7 +1611,7 @@ fun ArrivalRows(model: AppModel, state: DirectionsState) {
         }
     }
     if (showParks) {
-        ModalBottomSheet(onDismissRequest = { showParks = false }, containerColor = Vela.sheet(dark), dragHandle = { AuroraSheetGrabber() }) {
+        ModalBottomSheet(onDismissRequest = { showParks = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Vela.sheet(dark), dragHandle = { AuroraSheetGrabber() }) {
             Column(Modifier.padding(20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Parking near ${place.name}", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,

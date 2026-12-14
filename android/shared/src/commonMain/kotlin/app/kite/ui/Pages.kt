@@ -1328,7 +1328,7 @@ fun LayersSheet(
     }
     val apple = appleMapsAvailable && s.mapEngine == MapEngineKind.APPLE
     val pureImagery = apple && s.satellite && !s.satelliteLabels
-    ModalBottomSheet(onDismissRequest = close, containerColor = Vela.sheet(dark),
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Vela.sheet(dark),
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
         dragHandle = { Box(Modifier.padding(vertical = 10.dp)) { AuroraSheetGrabber() } }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),

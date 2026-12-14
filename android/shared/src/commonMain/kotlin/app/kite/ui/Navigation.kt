@@ -2398,7 +2398,7 @@ fun RouteWazeSummary(route: Route, onShow: ((WazeAlert) -> Unit)? = null, onFoun
     }
     val kind = picked ?: return
     // Where each one is along the way; tap one to see it on the map.
-    ModalBottomSheet(onDismissRequest = { picked = null }, containerColor = Vela.sheet(dark), dragHandle = { AuroraSheetGrabber() }) {
+    ModalBottomSheet(onDismissRequest = { picked = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Vela.sheet(dark), dragHandle = { AuroraSheetGrabber() }) {
         Column(Modifier.padding(20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(wazeLabel(kind, 2).replaceFirstChar { it.uppercase() } + " on this route", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,

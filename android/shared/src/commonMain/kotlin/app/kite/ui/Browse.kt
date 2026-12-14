@@ -215,7 +215,7 @@ fun BrowseOverlay(model: AppModel) {
                 val place = model.selected
                 if (place != null) {
                     key(place.id) {
-                        BottomSheet(model.detent, { model.detent = it }, full, 240.dp,
+                        BottomSheet(model.detent, { model.detent = it }, full, panelKey = "place:${place.id}", peekHeight = 240.dp,
                             minimumHeight = 112.dp,
                             minimumAction = {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -232,7 +232,7 @@ fun BrowseOverlay(model: AppModel) {
                             header = { PlaceHeader(model, place) }, content = { PlaceBody(model, place) })
                     }
                 } else {
-                    BottomSheet(model.detent, { model.detent = it }, full, 230.dp,
+                    BottomSheet(model.detent, { model.detent = it }, full, panelKey = "results", peekHeight = 230.dp,
                         minimumHeight = 96.dp,
                         minimumAction = {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
