@@ -158,7 +158,12 @@ fun PlaceBody(model: AppModel, place: Place) {
         if (d <= 300 || d >= far) return@LaunchedEffect
         val s = model.settings
         var r: List<Route>? = null
-        if (!s.noGoogle) r = runCatching { GoogleClient.shared.directions(from, place.location, mode, s.avoidHighways, s.avoidTolls) }.getOrNull()
+        if (!s.noGoogle) r = runCatching {
+            GoogleClient.shared.directions(
+                from, place.location, mode, s.avoidHighways, s.avoidTolls,
+                avoidFerries = s.avoidFerries,
+            )
+        }.getOrNull()
         if (r.isNullOrEmpty()) r = runCatching { OSRM.route(from, place.location, mode) }.getOrNull()
         driveSeconds = r?.minOfOrNull { it.durationSeconds }
     }

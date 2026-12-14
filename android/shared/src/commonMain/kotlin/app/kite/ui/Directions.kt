@@ -463,16 +463,98 @@ private fun RouteOptionsButton(model: AppModel) {
     val dark = LocalDark.current
     val s = AppSettings
     var menu by remember { mutableStateOf(false) }
+    val d = model.directions
+    val mode = d?.mode ?: TravelMode.DRIVE
+    val appleAvoid = NativeRouteProviders.apple?.supportsAvoidOptions() == true
+    val options = model.routeOptions
+    val report = d?.route?.let { RouteOptionSupport.report(options, it.source, it.mode, appleAvoid) }
+    val unsupported = (report?.unsupported ?: RouteOptionSupport.unsupported(options, s.routeProvider, mode, appleAvoid))
+        .sortedBy { it.ordinal }
+    val noticeEngine = report?.engine ?: RouteOptionSupport.engineFor(s.routeProvider)
     Box {
         Box(Modifier.size(48.dp).clip(CircleShape).background(Vela.chip(dark)).tap { menu = true }, contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.Tune, "Route options", tint = primaryText, modifier = Modifier.size(22.dp))
         }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem(text = { Text("Avoid tolls") }, trailingIcon = { Checkbox(s.avoidTolls, null) },
-                onClick = { s.avoidTolls = !s.avoidTolls; model.reloadRoutes() })
-            DropdownMenuItem(text = { Text("Avoid ${Fmt.motorways}") }, trailingIcon = { Checkbox(s.avoidHighways, null) },
-                onClick = { s.avoidHighways = !s.avoidHighways; model.reloadRoutes() })
+            @Composable
+            fun toggle(label: String, on: Boolean, set: (Boolean) -> Unit) {
+                DropdownMenuItem(
+                    text = { Text(label, maxLines = 2) },
+                    trailingIcon = { Checkbox(on, null) },
+                    onClick = { set(!on); model.reloadRoutes() },
+                )
+            }
+            when (mode) {
+                TravelMode.DRIVE -> {
+                    toggle(NavText.avoidTolls, s.avoidTolls) { s.avoidTolls = it }
+                    toggle(NavText.avoidHighways, s.avoidHighways) { s.avoidHighways = it }
+                    toggle(NavText.avoidFerries, s.avoidFerries) { s.avoidFerries = it }
+                    toggle(NavText.avoidUnpaved, s.avoidUnpaved) { s.avoidUnpaved = it }
+                }
+                TravelMode.BIKE -> {
+                    toggle(NavText.avoidFerries, s.avoidFerries) { s.avoidFerries = it }
+                    toggle(NavText.avoidUnpaved, s.avoidUnpaved) { s.avoidUnpaved = it }
+                }
+                TravelMode.WALK -> {
+                    toggle(NavText.avoidFerries, s.avoidFerries) { s.avoidFerries = it }
+                    toggle(NavText.avoidStairs, s.avoidStairs) { s.avoidStairs = it }
+                }
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(NavText.fastest) },
+                trailingIcon = { if (s.routePreference == RoutePreference.FASTEST) Icon(Icons.Filled.Check, null) },
+                onClick = {
+                    if (s.routePreference != RoutePreference.FASTEST) {
+                        s.routePreference = RoutePreference.FASTEST
+                        model.reloadRoutes()
+                    }
+                    menu = false
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(NavText.shortest) },
+                trailingIcon = { if (s.routePreference == RoutePreference.SHORTEST) Icon(Icons.Filled.Check, null) },
+                onClick = {
+                    if (s.routePreference != RoutePreference.SHORTEST) {
+                        s.routePreference = RoutePreference.SHORTEST
+                        model.reloadRoutes()
+                    }
+                    menu = false
+                },
+            )
+            if (unsupported.isNotEmpty()) {
+                Text(
+                    NavText.routeOptionsNotApplied(noticeEngine, unsupported).orEmpty(),
+                    fontSize = 12.sp, color = secondaryText, maxLines = 3,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
         }
+    }
+}
+
+/** A compact, localized warning when the actual provider could not enforce an active option. */
+@Composable
+private fun RouteOptionsNotice(model: AppModel, route: Route) {
+    val actual = RouteOptionSupport.report(
+        options = model.routeOptions,
+        source = route.source,
+        mode = route.mode,
+        appleAvoidOptions = NativeRouteProviders.apple?.supportsAvoidOptions() == true,
+    ) ?: return
+    if (actual.clean) return
+    val text = NavText.routeOptionsNotApplied(
+        actual.engine,
+        actual.unsupported.sortedBy { it.ordinal },
+    ) ?: return
+    Row(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(14.dp)).padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(Icons.Filled.Warning, null, tint = Color(0xFFB45309), modifier = Modifier.size(18.dp))
+        Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = primaryText, maxLines = 3)
     }
 }
 
@@ -968,6 +1050,7 @@ fun TripBody(model: AppModel) {
                 val comparisons = remember(d.current, d.selected, model.tollInfoById) {
                     RouteComparison.planningRows(d.current, d.selected, nowMillis(), model.tollInfoById).associateBy { it.routeId }
                 }
+                RouteOptionsNotice(model, r)
                 if (r.mode == TravelMode.DRIVE) RouteCharges(r)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val best = d.current.minOfOrNull { it.durationSeconds } ?: r.durationSeconds

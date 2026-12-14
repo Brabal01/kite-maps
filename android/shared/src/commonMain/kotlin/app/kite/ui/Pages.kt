@@ -545,13 +545,50 @@ private fun DrivingSettings() {
             { SettingsText.travelMode(it, lang) },
         ) { s.defaultMode = it }
     }
-    SettingsGroup(SettingsText.pick("Trasy", "Routes", lang)) {
+    SettingsGroup(
+        header = SettingsText.pick("Trasy", "Routes", lang),
+        footer = SettingsText.pick(
+            "Někteří poskytovatelé trasy neumějí všechny volby použít. Plánovač vždy řekne, kterou volbu daný poskytovatel nerespektoval.",
+            "Some route providers can't enforce every option. The planner always says which choice the provider could not apply.",
+            lang,
+        ),
+    ) {
         ToggleRow(SettingsText.pick("Vyhnout se mýtnému", "Avoid tolls", lang), FeatureRole.TOLLS, s.avoidTolls) { s.avoidTolls = it }
         RowDivider()
         ToggleRow(
             SettingsText.pick("Vyhnout se dálnicím", "Avoid ${Fmt.motorways}", lang),
             FeatureRole.MOTORWAY, s.avoidHighways,
         ) { s.avoidHighways = it }
+        RowDivider()
+        ToggleRow(
+            SettingsText.pick("Vyhnout se trajektům", "Avoid ferries", lang),
+            FeatureRole.FERRY, s.avoidFerries,
+        ) { s.avoidFerries = it }
+        RowDivider()
+        ToggleRow(
+            SettingsText.pick("Vyhnout se nezpevněným cestám", "Avoid unpaved roads", lang),
+            FeatureRole.UNPAVED, s.avoidUnpaved,
+        ) { s.avoidUnpaved = it }
+        RowDivider()
+        ToggleRow(
+            SettingsText.pick("Vyhnout se schodům", "Avoid stairs", lang),
+            FeatureRole.STAIRS, s.avoidStairs,
+        ) { s.avoidStairs = it }
+        RowDivider()
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingLabel(SettingsText.pick("Preference trasy", "Route preference", lang), FeatureRole.PREFERENCE)
+            Segmented(
+                RoutePreference.entries,
+                s.routePreference,
+                {
+                    SettingsText.pick(
+                        if (it == RoutePreference.FASTEST) "Nejrychlejší" else "Nejkratší",
+                        if (it == RoutePreference.FASTEST) "Fastest" else "Shortest",
+                        lang,
+                    )
+                },
+            ) { s.routePreference = it }
+        }
         RowDivider()
         ToggleRow(
             SettingsText.pick("Mé auto splňuje pravidla nízkoemisních zón", "My car meets clean air zone rules", lang),

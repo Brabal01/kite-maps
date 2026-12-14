@@ -109,6 +109,16 @@ class AppModel {
     val location = LocationService
     val scope = MainScope()
 
+    /** C5: the one snapshot every planner/reroute/provider call uses. */
+    val routeOptions: RouteOptions get() = RouteOptions(
+        avoidHighways = settings.avoidHighways,
+        avoidTolls = settings.avoidTolls,
+        avoidFerries = settings.avoidFerries,
+        avoidUnpaved = settings.avoidUnpaved,
+        avoidStairs = settings.avoidStairs,
+        preference = settings.routePreference,
+    )
+
     var query by mutableStateOf("")
     /** Whether the home search bar is currently focused (also triggered by bottom Search tab). */
     var searchFocused by mutableStateOf(false)
@@ -1389,6 +1399,7 @@ class AppModel {
                         router = settings.routeProvider,
                         preferApple = settings.routeProvider == RouterChoice.AUTO && m == TravelMode.DRIVE && appleAllowed,
                         allowApple = appleAllowed,
+                        options = routeOptions,
                     )
                 }.getOrElse { Directions.Result(emptyList(), it.message) }
                 if (directions?.destination?.id != d.destination.id || !routeRequests.isCurrent(req)) return@launch
@@ -1516,6 +1527,7 @@ class AppModel {
                             endpoints.first, endpoints.second, TravelMode.WALK,
                             useGoogle = !settings.noGoogle, alternatives = false,
                             router = settings.routeProvider, allowApple = appleBasemap(),
+                            options = routeOptions,
                         ).routes.firstOrNull()
                     }
                 } catch (e: CancellationException) {
@@ -2064,6 +2076,7 @@ class AppModel {
                         from, to, TravelMode.WALK,
                         useGoogle = !settings.noGoogle, alternatives = false,
                         router = settings.routeProvider, allowApple = appleBasemap(),
+                        options = routeOptions,
                     ).routes.firstOrNull()
                 }.getOrNull()
             } else null
@@ -2330,6 +2343,23 @@ class AppModel {
 
     fun removeItineraryStop(index: Int) {
         nav?.removeItineraryStop(index)
+    }
+
+    /** C6: dwell, order preview and its explicit confirm are draft-only until Apply changes. */
+    fun setItineraryDwell(index: Int, minutes: Int) {
+        nav?.setItineraryDwell(index, minutes)
+    }
+
+    fun previewItineraryOptimization() {
+        nav?.previewItineraryOptimization()
+    }
+
+    fun applyItineraryOptimization() {
+        nav?.applyItineraryOptimization()
+    }
+
+    fun cancelItineraryOptimization() {
+        nav?.cancelItineraryOptimization()
     }
 
     fun applyItinerary() {

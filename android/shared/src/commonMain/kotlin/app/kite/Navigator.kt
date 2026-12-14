@@ -146,6 +146,8 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     var itineraryApplying by mutableStateOf(false); private set
     var itineraryError by mutableStateOf<StopAddError?>(null); private set
     private var itineraryRequest = 0
+    /** Dwell minutes by stop id, kept across itinerary openings and successful applies. */
+    private var stopDwells by mutableStateOf<Map<String, Int>>(emptyMap())
     var cameraAhead by mutableStateOf<CameraAlert?>(null); private set
     /** How far along the route the card's camera is. */
     private var cameraAheadAt = 0.0
@@ -218,8 +220,14 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
     private var stopped = false
     /** Roads tapped away on the plan (a point on each): reroutes and faster ways keep off them too. */
     var avoid: List<LatLng> = emptyList()
-    private val avoidHighways = AppSettings.avoidHighways
-    private val avoidTolls = AppSettings.avoidTolls
+    private val routeOptions = RouteOptions(
+        avoidHighways = AppSettings.avoidHighways,
+        avoidTolls = AppSettings.avoidTolls,
+        avoidFerries = AppSettings.avoidFerries,
+        avoidUnpaved = AppSettings.avoidUnpaved,
+        avoidStairs = AppSettings.avoidStairs,
+        preference = AppSettings.routePreference,
+    )
     /** Apple's driving route is automatic only while the Apple basemap is actually visible. */
     private val appleBasemap: Boolean
         get() = appleMapsAvailable && AppSettings.mapEngine == MapEngineKind.APPLE
@@ -698,10 +706,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         scope.launch {
             var r = runCatching {
                 Directions.routes(
-                    from, destination.location, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    from, destination.location, mode, routeOptions.avoidHighways, routeOptions.avoidTolls, !AppSettings.noGoogle,
                     proposed.map { it.location }, course, router = AppSettings.routeProvider,
                     preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
                     allowApple = appleBasemap,
+                    options = routeOptions,
                 )
             }.getOrNull()
             val first = r?.routes?.firstOrNull()
@@ -1410,10 +1419,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         scope.launch {
             val result = runCatching {
                 Directions.routes(
-                    from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    from, to, mode, routeOptions.avoidHighways, routeOptions.avoidTolls, !AppSettings.noGoogle,
                     via = via, heading = course, alternatives = true, router = AppSettings.routeProvider,
                     preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
                     allowApple = appleBasemap,
+                    options = routeOptions,
                 )
             }.getOrNull()
             trafficLoading = false
@@ -1562,11 +1572,12 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         scope.launch {
             val result = runCatching {
                 Directions.routes(
-                    origin.location, destination.location, mode, avoidHighways, avoidTolls,
+                    origin.location, destination.location, mode, routeOptions.avoidHighways, routeOptions.avoidTolls,
                     !AppSettings.noGoogle, via = stopsSnapshot.map { it.location },
                     heading = origin.heading, alternatives = true, router = AppSettings.routeProvider,
                     preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
                     allowApple = appleBasemap,
+                    options = routeOptions,
                 )
             }.getOrNull()
             // A newer request owns the panel; an older answer must not clear or fill it.
@@ -1700,15 +1711,52 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         if (stopped || arrived || stopAdding || itinerary != null) return
         clearAlternatives()
         itineraryRequest++
+        val dwells = stops.mapNotNull { stop -> stopDwells[stop.id]?.let { stop.id to it } }.toMap()
         itinerary = ItineraryDraft(
             stops = stops,
             destination = destination,
             baseStops = stops,
             routeGeneration = routeGeneration,
             requestId = itineraryRequest,
+            dwells = dwells,
+            baseDwells = dwells,
         )
         itineraryApplying = false
         itineraryError = null
+        onItineraryChanged?.invoke()
+    }
+
+    /** Set a draft stop's dwell without touching the accepted route or starting a request. */
+    fun setItineraryDwell(index: Int, minutes: Int) {
+        if (itineraryApplying) return
+        val next = itinerary?.setDwell(index, minutes) ?: return
+        itinerary = next
+        onItineraryChanged?.invoke()
+    }
+
+    /** Build the exact-order preview; the draft order is unchanged until an explicit Apply. */
+    fun previewItineraryOptimization() {
+        if (itineraryApplying) return
+        val draft = itinerary ?: return
+        val from = lastFix?.takeIf { it.ageMs <= 15_000 }?.coord ?: progress?.snapped
+        itinerary = draft.copy(
+            optimization = StopItineraryPlanner.optimize(draft.stops, from, draft.destination),
+        )
+        onItineraryChanged?.invoke()
+    }
+
+    /** Adopt the previewed order into the draft only; route recalculation still needs Apply changes. */
+    fun applyItineraryOptimization() {
+        if (itineraryApplying) return
+        val next = itinerary?.adoptOptimization() ?: return
+        itinerary = next
+        onItineraryChanged?.invoke()
+    }
+
+    fun cancelItineraryOptimization() {
+        val draft = itinerary ?: return
+        if (draft.optimization == null) return
+        itinerary = draft.copy(optimization = null)
         onItineraryChanged?.invoke()
     }
 
@@ -1739,6 +1787,17 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
             cancelItinerary()
             return
         }
+        // Dwell is itinerary metadata, not a routing constraint: apply it without a provider
+        // request (and without any risk to the accepted route or voice state).
+        if (draft.stops == draft.baseStops) {
+            stopDwells = draft.dwells
+            itinerary = null
+            itineraryApplying = false
+            itineraryError = null
+            onItineraryChanged?.invoke()
+            speak("Stop times updated.")
+            return
+        }
         val originFix = lastFix?.takeIf { it.ageMs <= 15_000 }
         val from = originFix?.coord ?: progress?.snapped ?: route.polyline.firstOrNull()
         if (from == null) {
@@ -1763,10 +1822,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         scope.launch {
             var r = runCatching {
                 Directions.routes(
-                    from, destination.location, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    from, destination.location, mode, routeOptions.avoidHighways, routeOptions.avoidTolls, !AppSettings.noGoogle,
                     proposed.map { it.location }, course, router = AppSettings.routeProvider,
                     preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
                     allowApple = appleBasemap,
+                    options = routeOptions,
                 )
             }.getOrNull()
             if (req == itineraryRequest) {
@@ -1817,6 +1877,7 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
                 return@launch
             }
             stops = proposed
+            stopDwells = proposed.associate { it.id to (requestDraft.dwells[it.id] ?: 0) }
             itinerary = null
             itineraryApplying = false
             itineraryError = null
@@ -1919,10 +1980,11 @@ class Navigator(route0: Route, val destination: Place, stops0: List<Place>, priv
         scope.launch {
             var r = runCatching {
                 Directions.routes(
-                    from, to, mode, avoidHighways, avoidTolls, !AppSettings.noGoogle,
+                    from, to, mode, routeOptions.avoidHighways, routeOptions.avoidTolls, !AppSettings.noGoogle,
                     stopsSnapshot.map { it.location }, course, router = AppSettings.routeProvider,
                     preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleAllowed,
                     allowApple = appleAllowed,
+                    options = routeOptions,
                 )
             }.getOrNull()
             // The new way goes back along a road tapped away on the plan: the way round it instead,

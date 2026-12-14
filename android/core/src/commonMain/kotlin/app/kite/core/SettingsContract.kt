@@ -105,6 +105,10 @@ enum class FeatureRole(val key: String, val color: Long) {
     AUTO_DRIVE("auto-drive", 0x0F766E),
     VOICE("voice", 0x0F766E),
     CONNECTION("connection", 0x475569),
+    FERRY("ferry", 0x0369A1),
+    UNPAVED("unpaved", 0x92400E),
+    STAIRS("stairs", 0x7C3AED),
+    PREFERENCE("preference", 0x0F766E),
 }
 
 /** Exact roles Stage E's Layers sheet uses. */
@@ -377,6 +381,11 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("highContrastDayNav", "false"),
         // Stage A-2/B optional additions (backward-compatible defaults; historical keys above frozen).
         SettingsPreferenceSpec("quickShortcutOrder", "default"),
+        // Stage C-2a optional additions (backward-compatible defaults; historical keys above frozen).
+        SettingsPreferenceSpec("avoidFerries", "false"),
+        SettingsPreferenceSpec("avoidUnpaved", "false"),
+        SettingsPreferenceSpec("avoidStairs", "false"),
+        SettingsPreferenceSpec("routePreference", "fastest"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

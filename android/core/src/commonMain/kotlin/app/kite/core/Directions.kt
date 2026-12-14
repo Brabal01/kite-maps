@@ -34,6 +34,7 @@ object DirectionsPb {
     fun build(
         origin: LatLng, destination: LatLng, mode: TravelMode,
         avoidHighways: Boolean = false, avoidTolls: Boolean = false, waypoints: List<LatLng> = emptyList(),
+        avoidFerries: Boolean = false,
     ): String {
         var pb = template
         if (waypoints.isNotEmpty()) {
@@ -52,12 +53,15 @@ object DirectionsPb {
             val span = max((n - s) * 111_320, (e - w) * 111_320 * cos(lat * PI / 180))
             pb = pb.replaceRange(m.range, "!3m12!1m3!1d${max(span * 1.35, 1500.0)}!2d${lng.plain()}!3d${lat.plain()}")
         }
-        if (mode == TravelMode.DRIVE && (avoidHighways || avoidTolls)) {
+        if (mode == TravelMode.DRIVE && (avoidHighways || avoidTolls || avoidFerries)) {
             val key = "!6m56!1m5!18b1!30b1!31m1!1b1!34e1!2m4"
             val i = pb.indexOf(key)
             if (i >= 0) {
-                val flags = (if (avoidHighways) "!1b1" else "") + (if (avoidTolls) "!2b1" else "")
-                val added = (if (avoidHighways) 1 else 0) + (if (avoidTolls) 1 else 0)
+                val flags = (if (avoidHighways) "!1b1" else "") +
+                    (if (avoidTolls) "!2b1" else "") +
+                    (if (avoidFerries) "!3b1" else "")
+                val added = (if (avoidHighways) 1 else 0) + (if (avoidTolls) 1 else 0) +
+                    (if (avoidFerries) 1 else 0)
                 pb = pb.substring(0, i) + "!6m${56 + added}!1m5!18b1!30b1!31m1!1b1!34e1!2m${4 + added}$flags" + pb.substring(i + key.length)
             }
         }

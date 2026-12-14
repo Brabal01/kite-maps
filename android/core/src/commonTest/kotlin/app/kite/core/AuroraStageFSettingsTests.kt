@@ -151,6 +151,8 @@ class AuroraStageFSettingsTests {
             "highContrastDayNav",
             // Stage A-2/B optional addition (default order; historical keys/defaults unchanged).
             "quickShortcutOrder",
+            // Stage C-2a optional additions (defaults keep the historical route).
+            "avoidFerries", "avoidUnpaved", "avoidStairs", "routePreference",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
@@ -161,6 +163,10 @@ class AuroraStageFSettingsTests {
         assertEquals("120", SettingsPreferenceContract.spec("wazeMaxAge")?.defaultValue)
         assertEquals("POLICE,ACCIDENT,HAZARD,WEATHER", SettingsPreferenceContract.spec("wazeKinds")?.defaultValue)
         assertEquals("platform-default", SettingsPreferenceContract.spec("mapEngine")?.defaultValue)
+        assertEquals("false", SettingsPreferenceContract.spec("avoidFerries")?.defaultValue)
+        assertEquals("false", SettingsPreferenceContract.spec("avoidUnpaved")?.defaultValue)
+        assertEquals("false", SettingsPreferenceContract.spec("avoidStairs")?.defaultValue)
+        assertEquals("fastest", SettingsPreferenceContract.spec("routePreference")?.defaultValue)
     }
 
     @Test

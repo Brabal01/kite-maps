@@ -78,6 +78,10 @@ fun featureIconVector(role: FeatureRole): ImageVector = when (role) {
     FeatureRole.AUTO_DRIVE -> Icons.Filled.DirectionsCar
     FeatureRole.VOICE -> Icons.AutoMirrored.Filled.VolumeUp
     FeatureRole.CONNECTION -> Icons.Filled.Sync
+    FeatureRole.FERRY -> Icons.Filled.DirectionsBoat
+    FeatureRole.UNPAVED -> Icons.Filled.Terrain
+    FeatureRole.STAIRS -> Icons.Filled.Stairs
+    FeatureRole.PREFERENCE -> Icons.Filled.Bolt
 }
 
 fun featureColor(role: FeatureRole): Color = Color(0xFF000000L or role.color)

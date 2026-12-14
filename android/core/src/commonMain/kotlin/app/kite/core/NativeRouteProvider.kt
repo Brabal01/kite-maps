@@ -8,6 +8,8 @@ package app.kite.core
 interface NativeRouteProvider {
     fun supports(mode: TravelMode): Boolean
     fun supportsAvoid(avoidHighways: Boolean, avoidTolls: Boolean): Boolean = !avoidHighways && !avoidTolls
+    /** True when highway/toll preferences can be passed through on this OS version. */
+    fun supportsAvoidOptions(): Boolean = false
     suspend fun routes(
         a: LatLng,
         b: LatLng,
@@ -15,6 +17,8 @@ interface NativeRouteProvider {
         via: List<LatLng> = emptyList(),
         alternatives: Boolean = false,
         heading: Double? = null,
+        avoidHighways: Boolean = false,
+        avoidTolls: Boolean = false,
     ): Directions.Result?
 }
 

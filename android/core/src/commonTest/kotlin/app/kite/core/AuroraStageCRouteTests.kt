@@ -174,6 +174,7 @@ class AuroraStageCRouteTests {
         override fun supports(mode: TravelMode): Boolean = true
         override suspend fun routes(
             a: LatLng, b: LatLng, mode: TravelMode, via: List<LatLng>, alternatives: Boolean, heading: Double?,
+            avoidHighways: Boolean, avoidTolls: Boolean,
         ): Directions.Result? {
             calls++
             return result

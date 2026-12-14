@@ -491,11 +491,18 @@ object Directions {
         preferApple: Boolean = false,
         /** False while MapLibre is the visible map; Apple geometry must never be drawn there. */
         allowApple: Boolean = true,
+        /** C5 options; the legacy avoid booleans remain the fallback for older callers. */
+        options: RouteOptions? = null,
     ): Result = withContext(Dispatchers.Default) {
+        val opts = options ?: RouteOptions(avoidHighways = avoidHighways, avoidTolls = avoidTolls)
+        val appleAvoidOptions = NativeRouteProviders.apple?.supportsAvoidOptions() == true
         // Apple Maps is an explicit provider: its geometry, steps, duration and distance all come
         // from the same MKDirections result. A failure never silently borrows another router.
         val appleRequested = router == RouterChoice.APPLE
         val appleAutomatic = router == RouterChoice.AUTO && preferApple && mode == TravelMode.DRIVE
+        val appleUnsupported = RouteOptionSupport.unsupported(
+            opts, RouterChoice.APPLE, mode, appleAvoidOptions,
+        )
         if (appleRequested && !allowApple) {
             return@withContext Result(
                 emptyList(),
@@ -503,15 +510,23 @@ object Directions {
                 "Apple Maps data belongs on the Apple map. Switch the map renderer back to Apple Maps, or choose Automatic, Valhalla or OSRM for MapLibre.",
             )
         }
-        if (appleRequested || appleAutomatic) {
+        if (appleRequested || (appleAutomatic && appleUnsupported.isEmpty())) {
             val apple = NativeRouteProviders.apple
             val supported = apple != null && apple.supports(mode)
-            val avoidSupported = supported && apple.supportsAvoid(avoidHighways, avoidTolls)
+            val avoidSupported = supported && apple.supportsAvoid(opts.avoidHighways, opts.avoidTolls)
             if (appleRequested && !supported) {
                 return@withContext Result(
                     emptyList(),
                     "Apple Maps routing isn't available for this trip.",
                     "Apple Maps doesn't provide this profile on this device. Choose Automatic, Valhalla or OSRM in Settings.",
+                )
+            }
+            if (appleRequested && appleUnsupported.isNotEmpty()) {
+                return@withContext Result(
+                    emptyList(),
+                    "Apple Maps can't apply these avoid options.",
+                    "Apple Maps can't enforce: " + appleUnsupported.joinToString(", ") { it.key } +
+                        ". Choose Automatic, Valhalla or OSRM, or turn those options off.",
                 )
             }
             if (appleRequested && !avoidSupported) {
@@ -540,7 +555,10 @@ object Directions {
                     }
                 } else null
                 val native = try {
-                    apple.routes(a, b, mode, via, alternatives, heading)
+                    apple.routes(
+                        a, b, mode, via, alternatives, heading,
+                        avoidHighways = opts.avoidHighways, avoidTolls = opts.avoidTolls,
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -588,7 +606,9 @@ object Directions {
         // Off the main thread: fitting the open router's steps onto a long route (a drive across the
         // country) is millions of sums, enough to freeze the screen for seconds.
         if (router != RouterChoice.OSRM) {
-            val valhalla = ValhallaRouting.routes(a, b, mode, avoidHighways, avoidTolls, via, alternatives, heading)
+            val valhalla = ValhallaRouting.routes(
+                a, b, mode, opts.avoidHighways, opts.avoidTolls, via, alternatives, heading, options = opts,
+            )
             if (valhalla != null && valhalla.isNotEmpty()) return@withContext Result(valhalla)
             if (router == RouterChoice.VALHALLA) {
                 return@withContext Result(
@@ -604,10 +624,12 @@ object Directions {
         var err: String? = null
         if (googleAllowed) {
             try {
-                var g = GoogleClient.shared.directions(a, b, mode, avoidHighways, avoidTolls, via).toMutableList()
+                var g = GoogleClient.shared.directions(
+                    a, b, mode, opts.avoidHighways, opts.avoidTolls, via, opts.avoidFerries,
+                ).toMutableList()
                 if (heading != null) {
                     var ahead = g.filter { !startsBehind(it.polyline, heading) }
-                    if (ahead.isEmpty() && (avoidHighways || avoidTolls)) ahead = g
+                    if (ahead.isEmpty() && (opts.avoidHighways || opts.avoidTolls || opts.avoidFerries)) ahead = g
                     g = (if (alternatives) ahead else ahead.take(1)).toMutableList()
                 }
                 if (g.isNotEmpty()) {

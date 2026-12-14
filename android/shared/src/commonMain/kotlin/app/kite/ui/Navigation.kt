@@ -633,6 +633,10 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 onLocate = { index -> model.focusItineraryStop(index) },
                                 onMove = { from, to -> model.moveItineraryStop(from, to) },
                                 onRemove = { index -> model.removeItineraryStop(index) },
+                                onDwell = { index, minutes -> model.setItineraryDwell(index, minutes) },
+                                onOptimize = { model.previewItineraryOptimization() },
+                                onApplyOrder = { model.applyItineraryOptimization() },
+                                onCancelOrder = { model.cancelItineraryOptimization() },
                                 onApply = { model.applyItinerary() },
                                 onCancel = { model.cancelItinerary(); expanded = false })
                             alternativesOpen -> AlternativeRoutesCard(nav,
@@ -2005,12 +2009,22 @@ private fun ItineraryCard(
     onLocate: (Int) -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: (Int) -> Unit,
+    onDwell: (Int, Int) -> Unit,
+    onOptimize: () -> Unit,
+    onApplyOrder: () -> Unit,
+    onCancelOrder: () -> Unit,
     onApply: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val dark = LocalDark.current
     val draft = nav.itinerary ?: return
     val rows = draft.rows
+    val timing = draft.timing(
+        from = nav.progress?.snapped ?: nav.lastFix?.coord,
+        nowMillis = nowMillis(),
+        totalSeconds = nav.progress?.remainingSeconds ?: nav.route.durationSeconds,
+    )
+    val dwellTotal = timing.stops.sumOf { it.dwellMinutes }
     Column(
         Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp).fillMaxWidth()
             .glass(RoundedCornerShape(28.dp)).padding(18.dp),
@@ -2030,56 +2044,123 @@ private fun ItineraryCard(
         }
         rows.forEachIndexed { index, entry ->
             val stopIndex = entry.stopNumber?.minus(1)
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(if (entry.next) Vela.tonal(dark) else Color.Transparent)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (entry.stopNumber != null) {
-                    Box(Modifier.size(26.dp).clip(CircleShape).background(Aurora.accent(dark)),
-                        contentAlignment = Alignment.Center) {
-                        Text("${entry.stopNumber}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
-                            color = Vela.onAccent(dark))
+            val stopTiming = stopIndex?.let { timing.stops.getOrNull(it) }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(if (entry.next) Vela.tonal(dark) else Color.Transparent)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (entry.stopNumber != null) {
+                        Box(Modifier.size(26.dp).clip(CircleShape).background(Aurora.accent(dark)),
+                            contentAlignment = Alignment.Center) {
+                            Text("${entry.stopNumber}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
+                                color = Vela.onAccent(dark))
+                        }
+                    } else {
+                        Box(Modifier.size(26.dp).clip(CircleShape).background(Vela.tonal(dark)),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Flag, null, tint = Aurora.accent(dark), modifier = Modifier.size(15.dp))
+                        }
                     }
-                } else {
-                    Box(Modifier.size(26.dp).clip(CircleShape).background(Vela.tonal(dark)),
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Flag, null, tint = Aurora.accent(dark), modifier = Modifier.size(15.dp))
+                    Column(Modifier.weight(1f).tap { onLocate(index) }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(entry.place.name, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            when {
+                                entry.next && !entry.isDestination -> "Next stop"
+                                entry.isDestination -> "Final destination · retained"
+                                else -> "Stop ${entry.stopNumber}"
+                            },
+                            fontSize = 11.sp, color = secondaryText, maxLines = 1,
+                        )
+                        if (stopTiming != null) {
+                            Text(
+                                "${NavText.arrivalTime(Fmt.time(stopTiming.arrivalAtMillis))} · " +
+                                    "${NavText.minutes(stopTiming.dwellMinutes)} · " +
+                                    NavText.departureTime(Fmt.time(stopTiming.departureAtMillis)),
+                                fontSize = 10.sp, color = secondaryText, maxLines = 2,
+                            )
+                        } else if (entry.isDestination) {
+                            Text(
+                                NavText.estimatedArrival(Fmt.time(timing.destinationArrivalAtMillis)),
+                                fontSize = 10.sp, color = secondaryText, maxLines = 2,
+                            )
+                        }
                     }
-                }
-                Column(Modifier.weight(1f).tap { onLocate(index) }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(entry.place.name, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                        color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        when {
-                            entry.next && !entry.isDestination -> "Next stop"
-                            entry.isDestination -> "Final destination · retained"
-                            else -> "Stop ${entry.stopNumber}"
-                        },
-                        fontSize = 11.sp, color = secondaryText, maxLines = 1,
-                    )
+                    if (stopIndex != null && !nav.itineraryApplying) {
+                        Box(Modifier.size(44.dp).clip(CircleShape).tap { onMove(stopIndex, stopIndex - 1) },
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.KeyboardArrowUp, "Move stop up", tint = if (stopIndex > 0) primaryText else secondaryText.copy(alpha = 0.35f),
+                                modifier = Modifier.size(20.dp))
+                        }
+                        Box(Modifier.size(44.dp).clip(CircleShape).tap {
+                            if (stopIndex < draft.stops.lastIndex) onMove(stopIndex, stopIndex + 1)
+                        }, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.KeyboardArrowDown, "Move stop down",
+                                tint = if (stopIndex < draft.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
+                                modifier = Modifier.size(20.dp))
+                        }
+                        Box(Modifier.size(44.dp).clip(CircleShape).tap { onRemove(stopIndex) },
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Close, "Remove stop", tint = Vela.muted(dark), modifier = Modifier.size(18.dp))
+                        }
+                    }
                 }
                 if (stopIndex != null && !nav.itineraryApplying) {
-                    Box(Modifier.size(44.dp).clip(CircleShape).tap { if (stopIndex > 0) onMove(stopIndex, stopIndex - 1) },
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.KeyboardArrowUp, "Move stop up", tint = if (stopIndex > 0) primaryText else secondaryText.copy(alpha = 0.35f),
-                            modifier = Modifier.size(20.dp))
-                    }
-                    Box(Modifier.size(44.dp).clip(CircleShape).tap {
-                        if (stopIndex < draft.stops.lastIndex) onMove(stopIndex, stopIndex + 1)
-                    }, contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.KeyboardArrowDown, "Move stop down",
-                            tint = if (stopIndex < draft.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
-                            modifier = Modifier.size(20.dp))
-                    }
-                    Box(Modifier.size(44.dp).clip(CircleShape).tap { onRemove(stopIndex) },
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Close, "Remove stop", tint = Vela.muted(dark), modifier = Modifier.size(18.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 34.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DwellButton(draft.dwell(stopIndex)) { onDwell(stopIndex, it) }
                     }
                 }
             }
+        }
+        if (timing.stops.isNotEmpty()) {
+            Text(
+                NavText.estimatedArrival(Fmt.time(timing.destinationArrivalAtMillis)) +
+                    if (dwellTotal > 0) " · ${NavText.dwell} ${NavText.minutes(dwellTotal)}" else "",
+                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 2,
+            )
+        }
+        val optimization = draft.optimization
+        if (optimization != null) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Vela.tonal(dark))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(NavText.currentOrder, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text(
+                    draft.stops.joinToString(" → ") { it.name },
+                    fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(NavText.suggestedOrder, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText)
+                Text(
+                    optimization.proposed.joinToString(" → ") { it.name },
+                    fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (optimization.improved) {
+                        NavText.savingsMeters(optimization.savedMeters, Fmt.distance(optimization.savedMeters))
+                    } else {
+                        NavText.alreadyOptimal
+                    },
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton(NavText.cancel, Icons.Filled.Close, onClick = onCancelOrder)
+                    if (optimization.improved) {
+                        PillButton(NavText.applyOrder, Icons.Filled.Check, filled = true, onClick = onApplyOrder)
+                    }
+                }
+            }
+        } else if (draft.stops.size > 1 && !nav.itineraryApplying) {
+            PillButton(NavText.optimizeOrder, Icons.Filled.SwapVert, onClick = onOptimize)
         }
         if (nav.itineraryApplying) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -2094,14 +2175,45 @@ private fun ItineraryCard(
             StopAddError.POSITION_CHANGED -> Text(NavText.positionChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
             null -> {}
         }
-        if (!nav.itineraryApplying) {
+        if (!nav.itineraryApplying && optimization == null) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton("Cancel", Icons.Filled.Close, onClick = onCancel)
+                PillButton(NavText.cancel, Icons.Filled.Close, onClick = onCancel)
                 if (draft.changed) {
                     PillButton("Apply changes", Icons.Filled.Check, filled = true, onClick = onApply)
                 } else {
                     PillButton("Done", Icons.Filled.Check, filled = true, onClick = onCancel)
                 }
+            }
+        }
+    }
+}
+
+/** A 44dp dwell control; the actual choice sheet stays inside the itinerary card. */
+@Composable
+private fun DwellButton(minutes: Int, onPick: (Int) -> Unit) {
+    val dark = LocalDark.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
+                .tap { open = true }.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Icons.Filled.Schedule, null, tint = secondaryText, modifier = Modifier.size(16.dp))
+            Text(
+                "${NavText.dwell} ${NavText.minutes(minutes)}",
+                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
+            )
+            Icon(Icons.Filled.ArrowDropDown, null, tint = secondaryText, modifier = Modifier.size(16.dp))
+        }
+        DropdownMenu(open, { open = false }) {
+            StopItineraryPlanner.DWELL_CHOICES.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(NavText.minutes(choice)) },
+                    trailingIcon = { if (choice == minutes) Icon(Icons.Filled.Check, null) },
+                    onClick = { open = false; onPick(choice) },
+                )
             }
         }
     }

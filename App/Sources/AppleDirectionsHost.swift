@@ -10,6 +10,11 @@ import MapKit
  * silently borrowing another provider.
  */
 final class AppleDirectionsHost: NSObject, AppleDirectionsBridge {
+    func supportsAvoidOptions() -> Bool {
+        if #available(iOS 16.0, *) { return true }
+        return false
+    }
+
     func route(
         fromLat: Double,
         fromLng: Double,
@@ -17,6 +22,8 @@ final class AppleDirectionsHost: NSObject, AppleDirectionsBridge {
         toLng: Double,
         mode: String,
         alternatives: Bool,
+        avoidHighways: Bool,
+        avoidTolls: Bool,
         completion: @escaping (AppleDirectionsResponse) -> Void
     ) {
         let from = CLLocationCoordinate2D(latitude: fromLat, longitude: fromLng)
@@ -30,6 +37,16 @@ final class AppleDirectionsHost: NSObject, AppleDirectionsBridge {
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: from))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
         request.requestsAlternateRoutes = alternatives
+        if #available(iOS 16.0, *) {
+            if avoidHighways { request.highwayPreference = .avoid }
+            if avoidTolls { request.tollPreference = .avoid }
+        } else if avoidHighways || avoidTolls {
+            completion(AppleDirectionsResponse(
+                routes: [],
+                error: "Avoid-highways and avoid-tolls need iOS 16 or later. Choose Automatic, Valhalla or OSRM."
+            ))
+            return
+        }
 
         switch mode {
         case "walk":

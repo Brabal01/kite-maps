@@ -21,29 +21,10 @@ object ValhallaRouting {
         a: LatLng, b: LatLng, mode: TravelMode,
         avoidHighways: Boolean, avoidTolls: Boolean,
         via: List<LatLng>, alternatives: Boolean, heading: Double? = null,
+        options: RouteOptions? = null,
     ): List<Route>? {
-        val first = LinkedHashMap<String, Any?>()
-        first["lat"] = a.lat
-        first["lon"] = a.lng
-        first["type"] = "break"
-        if (heading != null && mode == TravelMode.DRIVE) {
-            first["heading"] = heading
-            first["heading_tolerance"] = 60
-        }
-        val locations = listOf<Map<String, Any?>>(first) + (via + b).map { mapOf("lat" to it.lat, "lon" to it.lng, "type" to "break") }
-        val body = LinkedHashMap<String, Any?>()
-        body["locations"] = locations
-        body["costing"] = costing(mode)
-        body["directions_options"] = mapOf("units" to "kilometers", "language" to AppLanguageChoice.tag)
-        // Required at the top level (not inside directions_options) for lane guidance.
-        body["turn_lanes"] = true
-        body["alternates"] = if (alternatives) 2 else 0
-        if (mode == TravelMode.DRIVE && (avoidHighways || avoidTolls)) {
-            val opts = LinkedHashMap<String, Any?>()
-            if (avoidHighways) opts["use_highways"] = 0.0
-            if (avoidTolls) opts["use_tolls"] = 0.0
-            body["costing_options"] = mapOf("auto" to opts)
-        }
+        val o = options ?: RouteOptions(avoidHighways = avoidHighways, avoidTolls = avoidTolls)
+        val body = requestBody(a, b, mode, o, via, alternatives, heading)
 
         val response = try {
             Http.post(
@@ -67,6 +48,54 @@ object ValhallaRouting {
         }
         val out = trips.mapNotNull { parseTrip(it, mode) }
         return out.ifEmpty { null }
+    }
+
+    /** The exact JSON body: kept separate so capability encoding is unit-testable without network. */
+    internal fun requestBody(
+        a: LatLng,
+        b: LatLng,
+        mode: TravelMode,
+        options: RouteOptions,
+        via: List<LatLng>,
+        alternatives: Boolean,
+        heading: Double? = null,
+    ): Map<String, Any?> {
+        val first = LinkedHashMap<String, Any?>()
+        first["lat"] = a.lat
+        first["lon"] = a.lng
+        first["type"] = "break"
+        if (heading != null && mode == TravelMode.DRIVE) {
+            first["heading"] = heading
+            first["heading_tolerance"] = 60
+        }
+        val locations = listOf<Map<String, Any?>>(first) + (via + b).map { mapOf("lat" to it.lat, "lon" to it.lng, "type" to "break") }
+        val body = LinkedHashMap<String, Any?>()
+        body["locations"] = locations
+        body["costing"] = costing(mode)
+        body["directions_options"] = mapOf("units" to "kilometers", "language" to AppLanguageChoice.tag)
+        // Required at the top level (not inside directions_options) for lane guidance.
+        body["turn_lanes"] = true
+        body["alternates"] = if (alternatives) 2 else 0
+        val opts = LinkedHashMap<String, Any?>()
+        if (options.avoidFerries) opts["use_ferry"] = 0.0
+        when (mode) {
+            TravelMode.DRIVE -> {
+                if (options.avoidHighways) opts["use_highways"] = 0.0
+                if (options.avoidTolls) opts["use_tolls"] = 0.0
+                if (options.avoidUnpaved) opts["exclude_unpaved"] = true
+            }
+            TravelMode.BIKE -> {
+                // 1.0 disallows surfaces that are poor for the default hybrid bike (gravel/dirt).
+                if (options.avoidUnpaved) opts["avoid_bad_surfaces"] = 1.0
+            }
+            TravelMode.WALK -> {
+                // Valhalla has no stair toggle; a one-hour penalty per flight genuinely avoids them.
+                if (options.avoidStairs) opts["step_penalty"] = 3600.0
+            }
+        }
+        if (options.preference == RoutePreference.SHORTEST) opts["shortest"] = true
+        if (opts.isNotEmpty()) body["costing_options"] = mapOf(costing(mode) to opts)
+        return body
     }
 
     internal fun parseTrip(trip: Map<String, Any?>, mode: TravelMode): Route? {

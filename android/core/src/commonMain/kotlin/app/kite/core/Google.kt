@@ -73,8 +73,9 @@ class GoogleClient {
     suspend fun directions(
         origin: LatLng, destination: LatLng, mode: TravelMode,
         avoidHighways: Boolean = false, avoidTolls: Boolean = false, via: List<LatLng> = emptyList(),
+        avoidFerries: Boolean = false,
     ): List<Route> {
-        val body = directionsBody(origin, destination, mode, avoidHighways, avoidTolls, via)
+        val body = directionsBody(origin, destination, mode, avoidHighways, avoidTolls, via, avoidFerries)
         val root = GoogleJSON.parse(body) ?: throw KiteError.unexpected()
         return DirectionsParser.parse(root, mode)
     }
@@ -82,9 +83,10 @@ class GoogleClient {
     suspend fun directionsBody(
         origin: LatLng, destination: LatLng, mode: TravelMode,
         avoidHighways: Boolean = false, avoidTolls: Boolean = false, via: List<LatLng> = emptyList(),
+        avoidFerries: Boolean = false,
     ): String {
         warm()
-        val pb = DirectionsPb.build(origin, destination, mode, avoidHighways, avoidTolls, via)
+        val pb = DirectionsPb.build(origin, destination, mode, avoidHighways, avoidTolls, via, avoidFerries)
         return get(directionsEndpoint + "&pb=" + enc(pb), "https://www.google.com/", true)
     }
 

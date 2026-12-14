@@ -8,6 +8,8 @@ import app.kite.core.LaneGuidance
 import app.kite.core.ManeuverType
 import app.kite.core.RouteBenefit
 import app.kite.core.RouteComparison
+import app.kite.core.RouteEngine
+import app.kite.core.RouteOption
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -152,4 +154,56 @@ object NavText {
         benefits.filter {
             !(it == RouteBenefit.TOLL_FREE && RouteBenefit.AVOIDS_TOLLS in benefits)
         }
+
+    // C5 provider options and honest fallback reporting.
+
+    val avoidTolls: String get() = pick("Vyhnout se mýtnému", "Avoid tolls")
+    val avoidHighways: String get() = pick("Vyhnout se dálnicím", "Avoid motorways")
+    val avoidFerries: String get() = pick("Vyhnout se trajektům", "Avoid ferries")
+    val avoidUnpaved: String get() = pick("Vyhnout se nezpevněným cestám", "Avoid unpaved roads")
+    val avoidStairs: String get() = pick("Vyhnout se schodům", "Avoid stairs")
+    val routePreference: String get() = pick("Preference trasy", "Route preference")
+    val fastest: String get() = pick("Nejrychlejší", "Fastest")
+    val shortest: String get() = pick("Nejkratší", "Shortest")
+
+    fun routeOption(option: RouteOption): String = when (option) {
+        RouteOption.HIGHWAYS -> avoidHighways
+        RouteOption.TOLLS -> avoidTolls
+        RouteOption.FERRIES -> avoidFerries
+        RouteOption.UNPAVED -> avoidUnpaved
+        RouteOption.STAIRS -> avoidStairs
+        RouteOption.SHORTEST -> shortest
+    }
+
+    fun routeEngine(engine: RouteEngine): String = when (engine) {
+        RouteEngine.VALHALLA -> "Valhalla"
+        RouteEngine.GOOGLE -> "Google"
+        RouteEngine.OSRM -> "OSRM"
+        RouteEngine.APPLE -> "Apple Maps"
+    }
+
+    /** The one honest options notice: names the engine and every option it could not enforce. */
+    fun routeOptionsNotApplied(engine: RouteEngine, unsupported: List<RouteOption>): String? {
+        if (unsupported.isEmpty()) return null
+        val names = unsupported.joinToString(", ") { routeOption(it).lowercase() }
+        return pick(
+            "${routeEngine(engine)} neumí použít: $names. Trasa tuto volbu nerespektuje.",
+            "${routeEngine(engine)} can't apply: $names. The route doesn't honour this choice.",
+        )
+    }
+
+    // C6 itinerary timing and optimization.
+
+    val optimizeOrder: String get() = pick("Optimalizovat pořadí", "Optimize order")
+    val currentOrder: String get() = pick("Nynější pořadí", "Current order")
+    val suggestedOrder: String get() = pick("Navržené pořadí", "Suggested order")
+    val alreadyOptimal: String get() = pick("Zastávky už jsou v nejlepším pořadí.", "The stops are already in the best order.")
+    val applyOrder: String get() = pick("Použít pořadí", "Apply order")
+    val dwell: String get() = pick("Pobyt", "Dwell")
+    fun minutes(value: Int): String = pick("$value min", "$value min")
+    fun savingsMeters(value: Double, formatted: String): String =
+        pick("Odhadovaná úspora $formatted", "Estimated saving $formatted")
+    fun arrivalTime(value: String): String = pick("Příjezd $value", "Arrive $value")
+    fun departureTime(value: String): String = pick("Odjezd $value", "Depart $value")
+    fun estimatedArrival(value: String): String = pick("Odhadovaný příjezd $value", "Estimated arrival $value")
 }

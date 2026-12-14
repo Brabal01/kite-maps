@@ -30,6 +30,8 @@ data class AppleDirectionsResponse(
  * easy to implement in KiteApp.swift; every callback is consumed on the main queue.
  */
 interface AppleDirectionsBridge {
+    /** iOS 16+ can apply MKDirections highway and toll preferences. */
+    fun supportsAvoidOptions(): Boolean
     fun route(
         fromLat: Double,
         fromLng: Double,
@@ -37,6 +39,8 @@ interface AppleDirectionsBridge {
         toLng: Double,
         mode: String,
         alternatives: Boolean,
+        avoidHighways: Boolean,
+        avoidTolls: Boolean,
         completion: (AppleDirectionsResponse) -> Unit,
     )
 }
@@ -55,7 +59,9 @@ private object AppleNativeRoutes : NativeRouteProvider {
         AppleDirections.bridge != null && mode in setOf(TravelMode.DRIVE, TravelMode.BIKE, TravelMode.WALK)
 
     override fun supportsAvoid(avoidHighways: Boolean, avoidTolls: Boolean): Boolean =
-        !avoidHighways && !avoidTolls
+        supportsAvoidOptions() || (!avoidHighways && !avoidTolls)
+
+    override fun supportsAvoidOptions(): Boolean = AppleDirections.bridge?.supportsAvoidOptions() == true
 
     override suspend fun routes(
         a: LatLng,
@@ -64,12 +70,14 @@ private object AppleNativeRoutes : NativeRouteProvider {
         via: List<LatLng>,
         alternatives: Boolean,
         heading: Double?,
+        avoidHighways: Boolean,
+        avoidTolls: Boolean,
     ): Directions.Result? {
-        // MKDirections has no avoid-road/heading inputs. Avoid-highways/tolls are rejected above so a
-        // route never silently ignores those explicit choices; heading is only a U-turn preference
-        // and does not change the requested origin/destination.
+        // MKDirections is point-to-point and has no heading input. Highway/toll preferences are
+        // passed on iOS 16+ and rejected above on older systems so a route never silently ignores
+        // those choices; heading is only a U-turn preference and does not change the endpoints.
         if (via.isEmpty()) {
-            val response = request(a, b, mode, alternatives)
+            val response = request(a, b, mode, alternatives, avoidHighways, avoidTolls)
             val routes = response.routes.mapNotNull { toRoute(it, mode) }
             return if (routes.isEmpty()) {
                 Directions.Result(
@@ -87,7 +95,8 @@ private object AppleNativeRoutes : NativeRouteProvider {
         for (i in 0 until points.size - 1) {
             // Only the first leg is varied. Later legs start at the same fixed stop and therefore
             // stay valid for every first-leg candidate; each combination remains a real provider path.
-            val response = request(points[i], points[i + 1], mode, alternatives = alternatives && i == 0)
+            val response = request(points[i], points[i + 1], mode, alternatives = alternatives && i == 0,
+                avoidHighways = avoidHighways, avoidTolls = avoidTolls)
             val routes = response.routes.mapNotNull { toRoute(it, mode) }
             if (routes.isEmpty()) {
                 return Directions.Result(
@@ -114,6 +123,8 @@ private object AppleNativeRoutes : NativeRouteProvider {
         b: LatLng,
         mode: TravelMode,
         alternatives: Boolean,
+        avoidHighways: Boolean,
+        avoidTolls: Boolean,
     ): AppleDirectionsResponse {
         val bridge = AppleDirections.bridge
             ?: return AppleDirectionsResponse(emptyList(), "Apple Maps routing isn't available on this device.")
@@ -127,6 +138,8 @@ private object AppleNativeRoutes : NativeRouteProvider {
                     TravelMode.WALK -> "walk"
                 },
                 alternatives = alternatives,
+                avoidHighways = avoidHighways,
+                avoidTolls = avoidTolls,
             ) { response ->
                 if (cont.isActive) cont.resume(response)
             }

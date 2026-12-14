@@ -144,6 +144,14 @@ object AppSettings {
         TransitSourcePolicy.providerAt(transitSource, p, capability)
     var avoidTolls by bool("avoidTolls")
     var avoidHighways by bool("avoidHighways")
+    /** Stage C-2a optional avoidances; absent keys keep the historical route exactly. */
+    var avoidFerries by bool("avoidFerries")
+    var avoidUnpaved by bool("avoidUnpaved")
+    var avoidStairs by bool("avoidStairs")
+    /** Fastest is the historical provider default; Shortest is only asked where supported. */
+    var routePreference: RoutePreference by Pref("routePreference",
+        { p -> RoutePreference.of(p.getString("routePreference")) },
+        { e, v -> e.putString("routePreference", v.key) })
     /** Automatic tries Valhalla first, then the existing OSRM/Google path; the other two are explicit. */
     var routeProvider: RouterChoice by Pref("routeProvider",
         { p -> RouterChoice.entries.firstOrNull { it.name == p.getString("routeProvider") } ?: RouterChoice.AUTO },
