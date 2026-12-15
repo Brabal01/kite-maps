@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -485,6 +486,7 @@ fun SettingsPage(model: AppModel) {
                     SettingsSection.PLACES -> PlacesSettings(model)
                     SettingsSection.PRIVACY -> PrivacySettings(model)
                     SettingsSection.KITE_AI -> KiteAiSettings(model)
+                    SettingsSection.FUEL_PRICES -> FuelPricesSettings(model)
                     SettingsSection.TRIP_HISTORY -> TripHistorySettings(model)
                     SettingsSection.OFFLINE_STORAGE -> OfflineStorageSettings(model)
                     SettingsSection.ABOUT -> AboutSettings(
@@ -502,6 +504,172 @@ fun SettingsPage(model: AppModel) {
     BackHandler {
         if (screen != SettingsSection.MENU) screen = screen.parent
         else { model.reloadRoutes(); model.tab = AppTab.MAP }
+    }
+}
+
+/**
+ * Stage I CP2: fuel prices settings — preferred grade, optional user keys (Keychain-backed,
+ * never in URLs/logs), MapaPump quota verification, and the keyless-country overview read
+ * straight from the registry (no network on entry).
+ */
+@Composable
+private fun FuelPricesSettings(model: AppModel) {
+    val lang = SettingsText.language
+    val scope = rememberCoroutineScope()
+    var keyTick by remember { mutableIntStateOf(0) }
+    var mapapumpKey by remember { mutableStateOf("") }
+    var hereKey by remember { mutableStateOf("") }
+    var tomTomKey by remember { mutableStateOf("") }
+    var usageText by remember { mutableStateOf<String?>(null) }
+    var verifying by remember { mutableStateOf(false) }
+    val grades = listOf(
+        FuelGrade.UNLEADED_95_E10, FuelGrade.UNLEADED_95_E5, FuelGrade.UNLEADED_98, FuelGrade.UNLEADED_100,
+        FuelGrade.DIESEL_B7, FuelGrade.DIESEL_PREMIUM, FuelGrade.LPG, FuelGrade.CNG,
+        FuelGrade.US_REGULAR_87, FuelGrade.US_MIDGRADE_89, FuelGrade.US_PREMIUM_91_93,
+    )
+    SettingsGroup(
+        header = SettingsText.pick("Druh paliva", "Fuel grade", lang),
+        footer = SettingsText.pick(
+            "Ceny se porovnávají jen u stejného druhu paliva (americké AKI se nikdy nemíchá s evropským RON).",
+            "Prices compare only within the same grade (US AKI is never mixed with European RON).",
+            lang,
+        ),
+    ) {
+        PickRow(
+            SettingsText.pick("Preferovaný druh paliva", "Preferred fuel grade", lang),
+            FeatureRole.FUEL_PRICES,
+            AppSettings.fuelGrade, grades,
+            { it.label },
+        ) { model.setFuelGrade(it) }
+    }
+    SettingsGroup(
+        header = SettingsText.pick("MapaPump.cz (ČR, volitelný klíč)", "MapaPump.cz (CZ, optional key)", lang),
+        footer = SettingsText.pick(
+            "Osobní klíč z mapapump.cz. Zdarma 100 volání měsíčně; jedno volání pokryje až 20 stanic. Klíč se ukládá jen do iOS Keychain a posílá výhradně v hlavičce Authorization.",
+            "Personal key from mapapump.cz. Free tier: 100 calls/month; one call covers up to 20 stations. The key is stored only in the iOS Keychain and sent only in the Authorization header.",
+            lang,
+        ),
+    ) {
+        val keyRef = keyTick // recompose read after save/delete
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = mapapumpKey,
+                onValueChange = { mapapumpKey = it },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                label = { Text(SettingsText.pick("API klíč (mp_…)", "API key (mp_…)", lang)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                if (fuelCredentialBridge.getCredential("cz-mapapump") != null)
+                    SettingsText.pick("Klíč je uložen v Keychain.", "Key stored in Keychain.")
+                else SettingsText.pick("Bez klíče uvidíte české stanice s cenou Cena nedostupná.", "Without a key, Czech stations show Price unavailable."),
+                fontSize = 13.sp, color = secondaryText,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillButton(SettingsText.pick("Uložit", "Save", lang), Icons.Filled.Check, filled = true) {
+                    if (mapapumpKey.isNotBlank()) {
+                        fuelCredentialBridge.setCredential("cz-mapapump", mapapumpKey.trim())
+                        mapapumpKey = ""
+                        keyTick++
+                    }
+                }
+                PillButton(SettingsText.pick("Odstranit", "Remove", lang), Icons.Filled.Delete) {
+                    fuelCredentialBridge.deleteCredential("cz-mapapump")
+                    keyTick++
+                }
+            }
+            PillButton(
+                if (verifying) SettingsText.pick("Ověřuji…", "Verifying…", lang)
+                else SettingsText.pick("Ověřit klíč a kvótu", "Verify key and quota", lang),
+                Icons.Filled.Verified,
+            ) {
+                if (!verifying) {
+                    verifying = true
+                    scope.launch {
+                        usageText = when (val r = model.verifyMapaPumpUsage()) {
+                            is MapaPumpUsageResult.Success -> {
+                                val u = r.usage
+                                SettingsText.pick(
+                                    "Plán ${u.plan ?: "—"} · zbývá ${u.remaining ?: "—"} z ${u.limit ?: "—"} volání (${u.percent?.toInt() ?: "—"} % využito)" +
+                                        (u.notice?.let { " · $it" } ?: ""),
+                                    "Plan ${u.plan ?: "—"} · ${u.remaining ?: "—"} of ${u.limit ?: "—"} calls left (${u.percent?.toInt() ?: "—"}% used)" +
+                                        (u.notice?.let { " · $it" } ?: ""),
+                                    lang,
+                                )
+                            }
+                            MapaPumpUsageResult.RequiresCredentials -> SettingsText.pick(
+                                "Nejprve uložte klíč.", "Save a key first.", lang,
+                            )
+                            is MapaPumpUsageResult.Failed -> SettingsText.pick(
+                                "Ověření selhalo (${r.message ?: "síť"}).", "Verification failed (${r.message ?: "network"}).", lang,
+                            )
+                        }
+                        verifying = false
+                    }
+                }
+            }
+            usageText?.let { Text(it, fontSize = 13.sp, color = primaryText) }
+            @Suppress("UNUSED_EXPRESSION") keyRef
+        }
+    }
+    SettingsGroup(
+        header = SettingsText.pick("Licencované klíče (volitelné)", "Licensed keys (optional)", lang),
+        footer = SettingsText.pick(
+            "Vlastní klíče HERE/TomTom odemknou ceny i tam, kde není národní otevřený feed. Žádné sdílené ani vložené klíče.",
+            "Your own HERE/TomTom keys unlock prices where no national open feed exists. No shared or embedded keys.",
+            lang,
+        ),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf(
+                Triple("here-fuel", "HERE", hereKey),
+                Triple("tomtom-fuel", "TomTom", tomTomKey),
+            ).forEach { (providerId, label, value) ->
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { if (providerId == "here-fuel") hereKey = it else tomTomKey = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("$label API key") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton(SettingsText.pick("Uložit", "Save", lang), Icons.Filled.Check, filled = true) {
+                        val secret = if (providerId == "here-fuel") hereKey else tomTomKey
+                        if (secret.isNotBlank()) {
+                            fuelCredentialBridge.setCredential(providerId, secret.trim())
+                            if (providerId == "here-fuel") hereKey = "" else tomTomKey = ""
+                            keyTick++
+                        }
+                    }
+                    PillButton(SettingsText.pick("Odstranit", "Remove", lang), Icons.Filled.Delete) {
+                        fuelCredentialBridge.deleteCredential(providerId)
+                        keyTick++
+                    }
+                }
+            }
+        }
+    }
+    SettingsGroup(
+        header = SettingsText.pick("Bezklíčové země", "Keyless countries", lang),
+        footer = SettingsText.pick(
+            "Ceny bez klíče přímo z registrů. Jinde stanice dál najdete ve vyhledávání — s Cenou nedostupná.",
+            "Keyless prices straight from the registries. Elsewhere stations stay discoverable with Price unavailable.",
+            lang,
+        ),
+    ) {
+        val keyless = FuelProviderRegistry.default.descriptors.filter { !it.requiresKey }
+        keyless.forEachIndexed { index, descriptor ->
+            SettingsValueRow(
+                title = descriptor.regions.joinToString(" · ") { it.label } +
+                    " (${descriptor.regions.joinToString(", ") { it.countryIso }})",
+                role = FeatureRole.FUEL_PRICES,
+                value = "${descriptor.currencies.joinToString(", ")}/${descriptor.units.joinToString(", ") { FuelText.unitLabel(it) }}",
+                detail = descriptor.attribution,
+            )
+            if (index != keyless.lastIndex) RowDivider()
+        }
     }
 }
 
@@ -531,6 +699,7 @@ private fun settingsSummaryInput(lang: AppLanguage): SettingsSummaryInput {
             SettingsText.pick("${s.tripHistory.size} cest", "${s.tripHistory.size} trips", lang),
         voiceLabel = if (s.voice) SettingsText.pick("Zapnuto", "On", lang) else SettingsText.pick("Vypnuto", "Off", lang),
         aiLabel = if (s.aiEnabled) SettingsText.pick("Zapnuto", "On", lang) else SettingsText.pick("Vypnuto", "Off", lang),
+        fuelLabel = s.fuelGrade.label,
     )
 }
 

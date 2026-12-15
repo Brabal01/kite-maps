@@ -987,6 +987,77 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             view.accessibilityTraits = .button
             return
         }
+        if ann.kind == "fuel-price" {
+            // Stage I CP2 photo-6 bubble: white anchored card, fuelpump glyph, bold price,
+            // optional routed-detour second line, pointer down to the station dot on the route.
+            let title = ann.title ?? ""
+            let subtitle = ann.subtitle ?? ""
+            let selected = ann.isSelectedPin
+            let contentHeight: CGFloat = subtitle.isEmpty ? 30 : 46
+            let bubbleHeight: CGFloat = contentHeight + 10
+            view.image = cachedTransitImage("fuel-price|\(title)|\(subtitle)|\(selected)|\(ann.colorHex)") {
+                let titleFont = UIFont.systemFont(ofSize: 15, weight: .bold)
+                let subFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
+                let titleAttrs: [NSAttributedString.Key: Any] = [
+                    .font: titleFont,
+                    .foregroundColor: UIColor(red: 0.07, green: 0.09, blue: 0.14, alpha: 1),
+                ]
+                let subAttrs: [NSAttributedString.Key: Any] = [
+                    .font: subFont,
+                    .foregroundColor: UIColor(red: 0.35, green: 0.40, blue: 0.48, alpha: 1),
+                ]
+                let titleSize = (title as NSString).size(withAttributes: titleAttrs)
+                let subSize: CGSize = subtitle.isEmpty ? .zero : (subtitle as NSString).size(withAttributes: subAttrs)
+                let width: CGFloat = ceil(max(titleSize.width, subSize.width)) + 52
+                let rect = CGRect(x: 0, y: 0, width: width, height: bubbleHeight)
+                return UIGraphicsImageRenderer(size: rect.size).image { context in
+                    let cg = context.cgContext
+                    cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 5,
+                                 color: UIColor.black.withAlphaComponent(0.28).cgColor)
+                    let bubble = CGRect(x: 2, y: 2, width: width - 4, height: contentHeight)
+                    let path = UIBezierPath(roundedRect: bubble, cornerRadius: 10)
+                    let centerX = width / 2
+                    path.move(to: CGPoint(x: centerX - 7, y: bubble.maxY - 1))
+                    path.addLine(to: CGPoint(x: centerX + 7, y: bubble.maxY - 1))
+                    path.addLine(to: CGPoint(x: centerX, y: bubble.maxY + 7))
+                    path.close()
+                    UIColor.white.setFill()
+                    path.fill()
+                    cg.setShadow(offset: .zero, blur: 0, color: nil)
+                    if selected {
+                        UIColor(red: 0, green: 0.333, blue: 1, alpha: 1).setStroke()
+                        path.lineWidth = 2.5
+                        path.stroke()
+                    }
+                    if let symbol = UIImage(systemName: "fuelpump.fill") {
+                        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
+                        let glyph = symbol.withConfiguration(config).withTintColor(
+                            UIColor(red: 0.13, green: 0.16, blue: 0.22, alpha: 1),
+                            renderingMode: .alwaysOriginal)
+                        let glyphRect = CGRect(x: 10, y: (contentHeight - 20) / 2 + 2, width: 20, height: 20)
+                        glyph.draw(in: glyphRect)
+                    }
+                    let textX: CGFloat = 38
+                    if subtitle.isEmpty {
+                        (title as NSString).draw(
+                            at: CGPoint(x: textX, y: (contentHeight - titleSize.height) / 2 + 2),
+                            withAttributes: titleAttrs)
+                    } else {
+                        (title as NSString).draw(at: CGPoint(x: textX, y: 6), withAttributes: titleAttrs)
+                        (subtitle as NSString).draw(
+                            at: CGPoint(x: textX, y: 6 + titleSize.height + 1),
+                            withAttributes: subAttrs)
+                    }
+                }
+            }
+            view.centerOffset = CGPoint(x: 0, y: -(bubbleHeight / 2) + 6)
+            view.displayPriority = selected ? .required : .defaultHigh
+            view.zPriority = selected ? .max : .defaultUnselected
+            view.collisionMode = .rectangle
+            view.accessibilityLabel = subtitle.isEmpty ? title : title + ", " + subtitle
+            view.accessibilityTraits = .button
+            return
+        }
         if ann.kind == "transit-direction" {
             view.image = makeDirectionChevronImage(colorHex: ann.colorHex)
             let bearing = Double(ann.subtitle ?? "0") ?? 0
@@ -1658,6 +1729,15 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
         if ann.kind == "route-time" {
             let id = "aurora.route-time"
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
+            view.annotation = ann
+            view.canShowCallout = false
+            configureMarker(view, ann: ann)
+            return view
+        }
+
+        if ann.kind == "fuel-price" {
+            let id = "aurora.fuel-price"
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
             view.annotation = ann
             view.canShowCallout = false

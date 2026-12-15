@@ -91,6 +91,7 @@ enum class FeatureRole(val key: String, val color: Long) {
     WORK("work", 0x9333EA),
     PRIVACY("privacy", 0x475569),
     KITE_AI("kite-ai", 0x7C3AED),
+    FUEL_PRICES("fuel-prices", 0xB45309),
     OPEN_DATA("open-data", 0x475569),
     ABOUT("about", 0x64748B),
     DIAGNOSTICS("diagnostics", 0x64748B),
@@ -172,6 +173,7 @@ enum class SettingsSection(val title: LocalizedText, val role: FeatureRole) {
     PLACES(LocalizedText("Domov a práce", "Home and work"), FeatureRole.PLACES),
     PRIVACY(LocalizedText("Soukromí", "Privacy"), FeatureRole.PRIVACY),
     KITE_AI(LocalizedText("Kite AI", "Kite AI"), FeatureRole.KITE_AI),
+    FUEL_PRICES(LocalizedText("Ceny paliv", "Fuel prices"), FeatureRole.FUEL_PRICES),
     OFFLINE_STORAGE(LocalizedText("Offline a úložiště", "Offline & storage"), FeatureRole.DIAGNOSTICS),
     ABOUT(LocalizedText("O aplikaci", "About"), FeatureRole.ABOUT),
     DIAGNOSTICS(LocalizedText("Diagnostika", "Diagnostics"), FeatureRole.DIAGNOSTICS),
@@ -201,7 +203,7 @@ object SettingsMenuModel {
         ),
         SettingsMenuGroup(
             LocalizedText("Navigace", "Navigation"),
-            listOf(SettingsSection.DRIVING, SettingsSection.TRIP_HISTORY),
+            listOf(SettingsSection.DRIVING, SettingsSection.TRIP_HISTORY, SettingsSection.FUEL_PRICES),
         ),
         SettingsMenuGroup(
             LocalizedText("Hlas a zvuk", "Voice & Sound"),
@@ -253,6 +255,7 @@ object SettingsCopy {
         SettingsSection.LIVECAMS -> LocalizedText("Silniční a scénické kamery", "Road and scenic cameras").text(lang)
         SettingsSection.PRIVACY -> LocalizedText("Google, otevřená data a oprávnění", "Google, open data and permissions").text(lang)
         SettingsSection.KITE_AI -> LocalizedText("Model na zařízení, soukromí a stahování", "On-device model, privacy and download").text(lang)
+        SettingsSection.FUEL_PRICES -> LocalizedText("Druh paliva, klíče a bezklíčové země", "Fuel grade, keys and keyless countries").text(lang)
         SettingsSection.OFFLINE_STORAGE -> LocalizedText("Licencované offline oblasti OpenStreetMap", "Licensed OpenStreetMap offline regions").text(lang)
         SettingsSection.ABOUT -> LocalizedText("Verze, diagnostika a licence", "Version, diagnostics and licences").text(lang)
         SettingsSection.DIAGNOSTICS -> LocalizedText("Sestavit soubor pro hlášení chyby", "Build a file for a bug report").text(lang)
@@ -295,6 +298,7 @@ data class SettingsSummaryInput(
     val tripHistoryLabel: String = "",
     val voiceLabel: String = "",
     val aiLabel: String = "",
+    val fuelLabel: String = "",
 )
 
 /** One place for every menu value, so every subpage entry shows a real current state. */
@@ -334,6 +338,7 @@ object SettingsSummaries {
             }
         SettingsSection.VOICE_SOUND -> s.voiceLabel.ifBlank { onOff(false, lang) }
         SettingsSection.KITE_AI -> s.aiLabel.ifBlank { onOff(false, lang) }
+        SettingsSection.FUEL_PRICES -> s.fuelLabel.ifBlank { FuelGrade.UNLEADED_95_E10.label }
         SettingsSection.MENU -> ""
     }
 

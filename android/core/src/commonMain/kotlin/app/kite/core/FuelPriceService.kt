@@ -307,8 +307,11 @@ class FuelPriceService(
     }
 
     private fun tileKey(providerId: String, query: FuelNearQuery): String {
-        val tileLat = floor(query.center.lat / 0.05).toInt()
-        val tileLng = floor(query.center.lng / 0.05).toInt()
+        // MapaPump free tier is 100 calls/month: one 0.15° (~15 km) tile with limit=20
+        // serves a whole town/stretch, instead of refetching per small viewport tile.
+        val tileDeg = if (providerId == "cz-mapapump") 0.15 else 0.05
+        val tileLat = floor(query.center.lat / tileDeg).toInt()
+        val tileLng = floor(query.center.lng / tileDeg).toInt()
         return "$providerId|$tileLat|$tileLng|${query.grade?.name ?: "ALL"}"
     }
 
@@ -355,9 +358,16 @@ class FuelPriceService(
         if (cached != null && at - cached.first in 0..<descriptor.ttlMillis) {
             return descriptor.id to (cached.second.filter(accept) to FuelProviderCallStatus.OK)
         }
+        // Quota economy for MapaPump's free tier (see tileKey): one wide, full call (<=20 km,
+        // limit 20) covers the tile; callers' narrower radii still filter locally on return.
+        val effectiveQuery = if (descriptor.id == "cz-mapapump") {
+            query.copy(radiusMeters = query.radiusMeters.coerceAtLeast(5_000.0).coerceAtMost(20_000.0), limit = 20)
+        } else {
+            query
+        }
         val outcome = semaphore.withPermit {
             try {
-                fetcher(adapter, query)
+                fetcher(adapter, effectiveQuery)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

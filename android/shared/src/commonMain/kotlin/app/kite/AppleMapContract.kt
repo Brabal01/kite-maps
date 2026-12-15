@@ -1185,6 +1185,21 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         }
     }
 
+    // 7b. Stage I CP2 fuel-price bubbles: the SAME FuelMapLabelPlanner output MapLibre draws,
+    // with the row-shared place identity in the pin id (tap -> select that station).
+    model.fuelMapLabels.forEach { label ->
+        pins += MapPinItem(
+            id = label.id,
+            lat = label.location.lat,
+            lng = label.location.lng,
+            title = label.title,
+            subtitle = label.subtitle,
+            kind = "fuel-price",
+            colorHex = 0x16A34AL,
+            selected = label.selected,
+        )
+    }
+
     // 8. Typed road/rail signals from one shared set: route signals plus the viewport store.
     // Both renderers call Signals.guidance with the same inputs, so the same active context shows
     // the same points and every non-guidance surface stays empty. The viewport filter runs inside

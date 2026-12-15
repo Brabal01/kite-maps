@@ -246,6 +246,16 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                             }
                         }
                     }
+                    pinId.startsWith("fuel-price:") -> {
+                        // Stage I CP2: bubble id shares the row's place identity.
+                        val id = pinId.removePrefix("fuel-price:")
+                        val place = model.results.firstOrNull { it.id == id } ?: model.fuelLabelPlaces[id]
+                        if (place != null) {
+                            haptic()
+                            model.selectFuelLabel(id)
+                            model.select(place)
+                        }
+                    }
                     pinId.startsWith("result:") -> {
                         if (model.nav != null) return
                         val id = pinId.removePrefix("result:")

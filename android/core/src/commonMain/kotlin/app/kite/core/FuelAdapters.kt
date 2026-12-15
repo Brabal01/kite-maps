@@ -202,7 +202,8 @@ private fun genericGrade(tokenRaw: String, currency: String): Pair<FuelGrade, St
         t.contains("DIESEL") || t.contains("B7") -> FuelGrade.DIESEL_B7 to null
         t.contains("LPG") || t.contains("AUTOGAS") -> FuelGrade.LPG to null
         t.contains("CNG") -> FuelGrade.CNG to null
-        t.contains("87") -> if (cur == "USD") FuelGrade.US_REGULAR_87 to null else FuelGrade.UNLEADED_95_E10 to "87"
+        // Canada uses US-style AKI octane (never EU RON): CAD 87 is the same US_REGULAR_87 product family.
+        t.contains("87") -> if (cur == "USD" || cur == "CAD") FuelGrade.US_REGULAR_87 to null else FuelGrade.OTHER to tokenRaw
         t.contains("89") -> if (cur == "USD") FuelGrade.US_MIDGRADE_89 to null else FuelGrade.OTHER to tokenRaw
         t.contains("91") || t.contains("93") ->
             if (cur == "USD") FuelGrade.US_PREMIUM_91_93 to null else FuelGrade.OTHER to tokenRaw
@@ -212,7 +213,7 @@ private fun genericGrade(tokenRaw: String, currency: String): Pair<FuelGrade, St
         t.contains("98") -> FuelGrade.UNLEADED_98 to null
         t.contains("PREMIUM") && cur == "USD" -> FuelGrade.US_PREMIUM_91_93 to null
         t.contains("REGULAR") && cur == "USD" -> FuelGrade.US_REGULAR_87 to null
-        t.contains("REGULAR") && cur == "CAD" -> FuelGrade.UNLEADED_95_E10 to tokenRaw
+        t.contains("REGULAR") && cur == "CAD" -> FuelGrade.US_REGULAR_87 to null
         else -> FuelGrade.OTHER to tokenRaw
     }
 }
@@ -611,6 +612,25 @@ object UkCmaFuelAdapter : FuelProviderAdapter {
     }
 }
 
+/** MapaPump quota snapshot from GET /me/usage (free of quota itself; docs-verified shape). */
+data class MapaPumpUsage(
+    val plan: String? = null,
+    val used: Int? = null,
+    val limit: Int? = null,
+    val remaining: Int? = null,
+    val percent: Double? = null,
+    val resetsAtMillis: Long? = null,
+    val minuteLimit: Int? = null,
+    /** Server `meta.usage_notice` warning text when present (e.g. past 80% of quota). */
+    val notice: String? = null,
+)
+
+sealed class MapaPumpUsageResult {
+    data class Success(val usage: MapaPumpUsage) : MapaPumpUsageResult()
+    object RequiresCredentials : MapaPumpUsageResult()
+    data class Failed(val message: String?) : MapaPumpUsageResult()
+}
+
 // ---- Czech Republic: MapaPump REST v1 (docs-verified; key ONLY in Authorization) ----
 
 object CzechMapaPumpAdapter : FuelProviderAdapter {
@@ -645,6 +665,56 @@ object CzechMapaPumpAdapter : FuelProviderAdapter {
     override suspend fun fetch(query: FuelNearQuery, credentials: FuelCredentialProvider): FuelFetchOutcome {
         val headers = authHeaders(credentials) ?: return FuelFetchOutcome.RequiresCredentials(descriptor.id)
         return executeFetch(descriptor.id, nearbyUrl(query), headers, client) { parse(it, nowMillis(), query.grade) }
+    }
+
+    /**
+     * GET /me/usage — explicitly outside the monthly call quota per MapaPump docs, so the
+     * settings screen can show remaining calls without spending one. Key in header only.
+     */
+    suspend fun fetchUsage(credentials: FuelCredentialProvider): MapaPumpUsageResult {
+        val headers = authHeaders(credentials) ?: return MapaPumpUsageResult.RequiresCredentials
+        val resp = try {
+            Http.getOrNull("$BASE/me/usage", headers + (FUEL_HEADERS_USER_AGENT to FUEL_USER_AGENT), client)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return MapaPumpUsageResult.Failed(e.message)
+        } ?: return MapaPumpUsageResult.Failed("network unreachable")
+        if (resp.code !in 200..299) return MapaPumpUsageResult.Failed("HTTP ${resp.code}")
+        return try {
+            MapaPumpUsageResult.Success(parseUsage(resp.body))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            MapaPumpUsageResult.Failed("unparsable usage response")
+        }
+    }
+
+    fun parseUsage(data: ByteArray): MapaPumpUsage {
+        val root = Json.parse(data) as? Map<String, Any?>
+        val meta = root?.get("meta") as? Map<String, Any?>
+        val body = (root?.get("data") as? Map<String, Any?>) ?: root ?: emptyMap()
+        val month = body["month"] as? Map<String, Any?>
+        val planNode = body["plan"]
+        val plan = when (planNode) {
+            is String -> planNode
+            is Map<*, *> -> {
+                @Suppress("UNCHECKED_CAST")
+                (planNode as Map<String, Any?>).s("name", "plan", "label")
+            }
+            else -> null
+        }
+        fun monthInt(key: String): Int? = month?.let { gint(it[key]) }
+        return MapaPumpUsage(
+            plan = plan,
+            used = monthInt("used"),
+            limit = monthInt("limit"),
+            remaining = monthInt("remaining"),
+            percent = month?.let { gdbl(it["percent"]) },
+            resetsAtMillis = fuelTimestampMillis(month?.get("resets_at") ?: month?.get("resetsAt")),
+            minuteLimit = gint(body["minute_limit"] ?: body["minuteLimit"]),
+            notice = meta?.s("usage_notice") ?: body.s("usage_notice"),
+        )
     }
 
     override suspend fun fetchStation(stationId: String, query: FuelNearQuery, credentials: FuelCredentialProvider): FuelFetchOutcome {

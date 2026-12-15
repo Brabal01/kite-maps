@@ -98,6 +98,38 @@ fun ResultsHeader(model: AppModel) {
             }
             FilterChipLabel("Rating 4.0+", model.rating4Only, menu = false) { model.rating4Only = !model.rating4Only; model.mapTick++ }
         }
+        // Stage I CP2: fuel results get a grade selector + fuel sort (shared AppModel state).
+        if (model.resultsContainFuel()) {
+            val grades = listOf(
+                FuelGrade.UNLEADED_95_E10, FuelGrade.UNLEADED_95_E5, FuelGrade.UNLEADED_98,
+                FuelGrade.UNLEADED_100, FuelGrade.DIESEL_B7, FuelGrade.DIESEL_PREMIUM, FuelGrade.LPG, FuelGrade.CNG,
+            )
+            var gradeOpen by remember { mutableStateOf(false) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box {
+                    FilterChipLabel(
+                        "${SettingsText.pick("Palivo", "Fuel", SettingsText.language)}: ${AppSettings.fuelGrade.label}",
+                        on = true, menu = true,
+                    ) { gradeOpen = true }
+                    DropdownMenu(expanded = gradeOpen, onDismissRequest = { gradeOpen = false }) {
+                        grades.forEach { g ->
+                            DropdownMenuItem(
+                                text = { Text(g.label) },
+                                onClick = { model.setFuelGrade(g); gradeOpen = false },
+                                trailingIcon = { if (AppSettings.fuelGrade == g) Icon(Icons.Filled.Check, null) },
+                            )
+                        }
+                    }
+                }
+                FilterChipLabel(
+                    model.fuelSortMode.let { if (SettingsText.language == AppLanguage.CS) it.csLabel else it.enLabel },
+                    on = false, menu = true,
+                ) {
+                    val next = FuelSortMode.entries[(model.fuelSortMode.ordinal + 1) % FuelSortMode.entries.size]
+                    model.setFuelSortMode(next)
+                }
+            }
+        }
     }
 }
 
@@ -268,6 +300,16 @@ fun ResultRow(model: AppModel, place: Place) {
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (distanceText != null) {
                 Text(distanceText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 1)
+            }
+            // Stage I CP2: verified station price badge (never hides the row when unavailable).
+            model.fuelQuoteFor(place)?.let { quote ->
+                val czech = SettingsText.language == AppLanguage.CS
+                val current = FuelTruthRules.currentPrice(quote, AppSettings.fuelGrade, nowMillis(), model.fuelTtl(quote.providerId)) != null
+                Text(
+                    FuelText.displayText(quote, AppSettings.fuelGrade, nowMillis(), model.fuelTtl(quote.providerId), czech),
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                    color = if (current) Color(0xFF16A34A) else secondaryText,
+                )
             }
             Box(
                 Modifier

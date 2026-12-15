@@ -191,6 +191,138 @@ class AppModel {
     /** Semantic marker key of the committed category chip, or null for an ordinary text search. */
     var resultsCategoryKey by mutableStateOf<String?>(null)
         private set
+
+    // Stage I CP2: shared fuel state for every surface (search enrichment, station detail,
+    // along-route sheet, AI proposals, map bubbles). Fetches happen ONLY on targeted fuel
+    // actions below — never passively while the map moves.
+    val fuelCredentials: FuelCredentialProvider =
+        fuelCredentialBridge as? FuelCredentialProvider ?: NoFuelCredentials
+    val fuelService = FuelPriceService(credentials = fuelCredentials)
+    var fuelByPlaceId by mutableStateOf<Map<String, FuelStationQuote>>(emptyMap())
+        private set
+    var fuelQuotes by mutableStateOf<List<FuelStationQuote>>(emptyList())
+        private set
+    var fuelSortMode by mutableStateOf(FuelSortMode.NEAREST_AHEAD)
+    /** On-map fuel bubbles from the shared planner (Apple + MapLibre read the same list). */
+    var fuelMapLabels by mutableStateOf<List<FuelMapLabel>>(emptyList())
+        private set
+    /** Places behind current fuel labels (along-route candidates are not search results). */
+    var fuelLabelPlaces by mutableStateOf<Map<String, Place>>(emptyMap())
+        private set
+    private var fuelGeneration = 0L
+
+    fun fuelTtl(providerId: String): Long =
+        FuelProviderRegistry.default.descriptor(providerId)?.ttlMillis ?: 24L * 3600 * 1000
+
+    fun fuelQuoteFor(place: Place): FuelStationQuote? = fuelByPlaceId[place.id]
+
+    fun resultsContainFuel(): Boolean =
+        results.any { FuelStationClassifier.isFuelStation(it, resultsCategoryKey) }
+
+    fun setFuelGrade(grade: FuelGrade) {
+        if (settings.fuelGrade == grade) return
+        settings.fuelGrade = grade
+        mapTick++
+        val sel = selected
+        if (sel != null && FuelStationClassifier.isFuelStation(sel, resultsCategoryKey)) {
+            fuelByPlaceId = fuelByPlaceId - sel.id
+            ensureFuelForPlace(sel, force = true)
+        }
+        if (resultsContainFuel()) maybeEnrichFuelResults(results, confirmedQuery, force = true)
+    }
+
+    fun setFuelSortMode(mode: FuelSortMode) {
+        fuelSortMode = mode
+        mapTick++
+    }
+
+    /** MapaPump quota check for Settings (GET /me/usage is itself free of quota). */
+    suspend fun verifyMapaPumpUsage(): MapaPumpUsageResult =
+        CzechMapaPumpAdapter.fetchUsage(fuelCredentials)
+
+    private fun maybeEnrichFuelResults(places: List<Place>, queryText: String, force: Boolean = false) {
+        if (places.isEmpty()) return
+        val fuelQuery = force || resultsCategoryKey == PoiCategory.GAS ||
+            FuelStationClassifier.isFuelStation(Place("", queryText, places.first().location, "test"), resultsCategoryKey) ||
+            places.any { FuelStationClassifier.isFuelStation(it, resultsCategoryKey) }
+        if (!fuelQuery) return
+        val generation = ++fuelGeneration
+        val grade = settings.fuelGrade
+        scope.launch {
+            val center = places.first().location
+            val radius = places.maxOf { center.distanceTo(it.location) }.coerceIn(2_000.0, 50_000.0)
+            val result = fuelService.nearby(center, radius, grade, limit = 25)
+            if (generation != fuelGeneration) return@launch
+            fuelQuotes = result.quotes
+            val matched = LinkedHashMap<String, FuelStationQuote>()
+            places.forEach { p ->
+                FuelStationMatcher.match(p, result.quotes)?.let { matched[p.id] = it.quote }
+            }
+            fuelByPlaceId = matched
+            publishFuelRows(
+                places.map { p ->
+                    FuelPresentationRow(place = p, quote = matched[p.id], distanceMeters = p.distanceMeters)
+                },
+                selectedPlaceId = selected?.id,
+            )
+        }
+    }
+
+    /** Targeted station-detail fetch; called when a fuel station's sheet opens (and on grade change). */
+    fun ensureFuelForPlace(place: Place, force: Boolean = false) {
+        if (!FuelStationClassifier.isFuelStation(place, resultsCategoryKey)) return
+        if (!force && fuelByPlaceId.containsKey(place.id)) {
+            publishFuelRows(
+                listOf(FuelPresentationRow(place = place, quote = fuelByPlaceId[place.id], distanceMeters = place.distanceMeters)),
+                selectedPlaceId = place.id,
+            )
+            return
+        }
+        val generation = ++fuelGeneration
+        val grade = settings.fuelGrade
+        scope.launch {
+            val result = fuelService.station(place, grade)
+            if (generation != fuelGeneration) return@launch
+            result.matches.firstOrNull()?.let { match ->
+                fuelByPlaceId = fuelByPlaceId + (place.id to match.quote)
+                if (fuelQuotes.none { it.identityKey == match.quote.identityKey }) {
+                    fuelQuotes = fuelQuotes + match.quote
+                }
+            }
+            publishFuelRows(
+                listOf(FuelPresentationRow(place = place, quote = fuelByPlaceId[place.id], distanceMeters = place.distanceMeters)),
+                selectedPlaceId = place.id,
+            )
+        }
+    }
+
+    /** Along-route fuel fetch through the service (windows follow the remaining geometry). */
+    suspend fun fuelAlongRoute(remaining: List<LatLng>, stops: List<Place>, revision: Long): FuelRouteResult =
+        fuelService.alongRoute(remaining, stops, settings.fuelGrade, revision)
+
+    /** Highlights the tapped bubble (same identity as its row) without rebuilding the plan. */
+    fun selectFuelLabel(placeId: String) {
+        fuelMapLabels = fuelMapLabels.map { label ->
+            label.copy(selected = label.placeId == placeId)
+        }
+    }
+
+    /** Publishes presentation rows into shared fuel state + planned map labels (both engines). */
+    fun publishFuelRows(rows: List<FuelPresentationRow>, selectedPlaceId: String? = null) {
+        val matched = rows.mapNotNull { row -> row.quote?.let { row.place.id to it } }.toMap()
+        if (matched.isNotEmpty()) fuelByPlaceId = fuelByPlaceId + matched
+        fuelLabelPlaces = fuelLabelPlaces + rows.associate { it.place.id to it.place }
+        val czech = AppLanguageChoice.language == AppLanguage.CS
+        fuelMapLabels = FuelMapLabelPlanner.plan(
+            rows = rows,
+            grade = settings.fuelGrade,
+            nowMillis = nowMillis(),
+            ttlForProvider = ::fuelTtl,
+            czech = czech,
+            selectedPlaceId = selectedPlaceId ?: selected?.id,
+            zoom = map?.cameraPosition?.zoom ?: 14.0,
+        )
+    }
     var selected by mutableStateOf<Place?>(null)
     var searching by mutableStateOf(false)
     /** A confirmed search can be re-run for the current viewport without changing the query. */
@@ -951,11 +1083,22 @@ class AppModel {
             var r = results
             if (openNowOnly) r = r.filter { it.openNow == true }
             if (rating4Only) r = r.filter { (it.rating ?: 0.0) >= 4 }
-            return when (sort) {
+            val sorted = when (sort) {
                 SortMode.RELEVANCE -> r
                 SortMode.DISTANCE -> r.sortedBy { it.distanceMeters ?: Double.MAX_VALUE }
                 SortMode.RATING -> r.sortedByDescending { it.rating ?: 0.0 }
             }
+            // Stage I CP2: fuel results use the shared fuel ordering (unknowns last).
+            if (sorted.any { FuelStationClassifier.isFuelStation(it, resultsCategoryKey) }) {
+                val rows = sorted.map { p ->
+                    FuelPresentationRow(place = p, quote = fuelByPlaceId[p.id], distanceMeters = p.distanceMeters)
+                }
+                val target = fuelByPlaceId.values.firstOrNull()?.prices?.firstOrNull()?.currencyCode ?: "EUR"
+                return FuelPresentation.sortRows(
+                    rows, fuelSortMode, settings.fuelGrade, target, emptyList(), nowMillis(), ::fuelTtl,
+                ).map { it.place }
+            }
+            return sorted
         }
 
     val viewport: Pair<LatLng, Double?>
@@ -1013,6 +1156,8 @@ class AppModel {
             resultsTitle = title ?: q
             results = places
             resultsCategoryKey = resultCategory
+            // Stage I CP2: targeted fuel enrichment only (fuel query / gas-station results).
+            maybeEnrichFuelResults(places, q)
             if (places.isEmpty()) {
                 notice = Connectivity.explain(uiText(
                     "V tomto okolí nic nenalezeno pro „$q“. Zkuste jiné slovo nebo posuňte mapu.",

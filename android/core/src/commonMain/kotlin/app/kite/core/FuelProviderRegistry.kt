@@ -121,7 +121,7 @@ object FuelCoverageMatrix {
     }
 
     private fun statusText(d: FuelProviderDescriptor): String = when (d.coverageStatus) {
-        FuelCoverageStatus.VERIFIED_PRICES -> "verified_prices (live ${d.lastVerifiedAtMillis})"
+        FuelCoverageStatus.VERIFIED_PRICES -> "verified_prices (live ${d.lastVerifiedAtMillis?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString().substring(0, 10) } ?: "fixture"})"
         FuelCoverageStatus.PARTIAL -> "partial"
         FuelCoverageStatus.REQUIRES_CREDENTIALS -> "requires_credentials"
         FuelCoverageStatus.BLOCKED -> "blocked"

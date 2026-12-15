@@ -195,6 +195,12 @@ fun PlaceBody(model: AppModel, place: Place) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = KSpace.md).padding(bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PlaceActions(model, place, driveSeconds, mode)
+        // Stage I CP2: verified fuel prices for gas stations (targeted fetch on sheet open).
+        if (FuelStationClassifier.isFuelStation(place, model.resultsCategoryKey)) {
+            val grade = AppSettings.fuelGrade
+            LaunchedEffect(place.id, grade) { model.ensureFuelForPlace(place) }
+            FuelPricesCard(model, place)
+        }
         PhotoStrip(place.photoUrls, 140.dp, opensViewer = true, streetView = place, model = model)
         // Google's places have reviews to read; open map data has none.
         val hasReviews = place.source == "google" && place.rating != null && !AppSettings.noGoogle
@@ -241,6 +247,58 @@ fun PlaceBody(model: AppModel, place: Place) {
             attribution, fontSize = KType.caption, color = secondaryText,
             modifier = Modifier.padding(bottom = 24.dp),
         )
+    }
+}
+
+/** Stage I CP2: all verified grades of one station, with truth states and verbatim attribution. */
+@Composable
+private fun FuelPricesCard(model: AppModel, place: Place) {
+    val dark = LocalDark.current
+    val czech = SettingsText.language == AppLanguage.CS
+    val quote = model.fuelQuoteFor(place)
+    val now = nowMillis()
+    Column(
+        Modifier.fillMaxWidth().auroraCard(RoundedCornerShape(18.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.LocalGasStation, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
+            Text(
+                SettingsText.pick("Ceny paliv", "Fuel prices", SettingsText.language),
+                fontSize = 16.sp, fontWeight = FontWeight.Bold, color = primaryText,
+            )
+        }
+        if (quote == null || quote.prices.isEmpty()) {
+            Text(FuelText.unavailable(czech), fontSize = 14.sp, color = secondaryText)
+        } else {
+            val ttl = model.fuelTtl(quote.providerId)
+            quote.prices.distinctBy { it.grade to it.rawGradeLabel }.forEach { price ->
+                val display = FuelTruthRules.display(quote, price.grade, now, ttl)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            price.rawGradeLabel?.let { "$it · ${price.grade.label}" } ?: price.grade.label,
+                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1,
+                        )
+                        val at = quote.observedAt(price.grade)
+                        if (display is FuelPriceDisplay.LastReported && at != null) {
+                            Text(
+                                (if (czech) "Poslední cena" else "Last reported") + " · " + Fmt.time(at),
+                                fontSize = 12.sp, color = secondaryText, maxLines = 1,
+                            )
+                        }
+                    }
+                    Text(
+                        FuelText.displayText(quote, price.grade, now, ttl, czech),
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        color = if (display is FuelPriceDisplay.Current) Color(0xFF16A34A) else secondaryText,
+                    )
+                }
+            }
+            if (quote.attribution.isNotBlank()) {
+                Text(quote.attribution, fontSize = KType.caption, color = secondaryText, maxLines = 2)
+            }
+        }
     }
 }
 

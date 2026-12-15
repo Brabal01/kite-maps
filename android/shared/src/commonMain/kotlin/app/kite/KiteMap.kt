@@ -63,6 +63,7 @@ class KiteMap(private val model: AppModel) {
     private var lastResultsKey = ""
     private var lastRouteKey = ""
     private var lastRouteLabelKey = ""
+    private var lastFuelLabelKey = ""
     /** Diverged stretches by alternative route id; route ids are unique per plan/geometry. */
     private var divergenceKey = ""
     private var divergenceByRoute = emptyMap<String, List<List<LatLng>>>()
@@ -798,6 +799,17 @@ class KiteMap(private val model: AppModel) {
             style.addLayer(b)
         }
 
+        // Stage I CP2: fuel-price bubbles from the same FuelMapLabelPlanner as Apple Maps.
+        src("vela-fuel-bubbles")
+        for (selected in listOf(false, true)) {
+            val b = SymbolLayer("vela-fuel-bubble-${if (selected) 1 else 0}", "vela-fuel-bubbles").withProperties(
+                iconImage(if (selected) "bubble-sel" else "bubble-alt"), iconTextFit(Property.ICON_TEXT_FIT_BOTH),
+                iconTextFitPadding(arrayOf(6f, 12f, 6f, 12f)), textField(get("label")), textFont(arrayOf("Noto Sans Bold")),
+                textSize(if (selected) 15f else 13f), textColor(if (selected) c(0xFFFFFF) else c(0xE2E8F0)), iconAllowOverlap(true), textAllowOverlap(true))
+            b.setFilter(eq(get("sel"), literal(if (selected) 1 else 0)))
+            style.addLayer(b)
+        }
+
         src("vela-turn-arrow")
         val shaft = eq(get("part"), literal("shaft"))
         val arrowShadow = line("vela-turn-arrow-shadow", "vela-turn-arrow", Color.BLACK, 22f).withProperties(
@@ -958,6 +970,7 @@ class KiteMap(private val model: AppModel) {
         renderResults(style)
         renderRoutes(style)
         renderRouteLabels(style)
+        renderFuelLabels(style)
         renderPuck(style)
         renderCameras(style)
         renderLiveCams(m, style)
@@ -2755,6 +2768,22 @@ class KiteMap(private val model: AppModel) {
         setShape(style, "vela-route-bubbles", bubbles)
     }
 
+    /** Stage I CP2: fuel bubbles on MapLibre from the shared planner (Apple parity). */
+    private fun renderFuelLabels(style: Style) {
+        val labels = model.fuelMapLabels
+        val key = labels.joinToString(",") { it.id + ":" + it.selected + ":" + it.title }
+        if (key == lastFuelLabelKey) return
+        lastFuelLabelKey = key
+        PerformanceProfiler.recordOverlayUpdate()
+        setShape(style, "vela-fuel-bubbles", labels.map { label ->
+            point(label.location, mapOf(
+                "id" to label.placeId,
+                "label" to label.title,
+                "sel" to if (label.selected) 1 else 0,
+            ))
+        })
+    }
+
     private fun renderPuck(style: Style) {
         if (model.nav != null) { lastPuckKey = "nav"; return }
         if (lastPuckKey == "") return
@@ -3018,6 +3047,10 @@ class KiteMap(private val model: AppModel) {
         // can still be under the finger), so a tap never opens a different shop of the same name.
         m.at(box, "vela-results").mapNotNull { f -> model.results.firstOrNull { it.id == str(f, "id") } }
             .minByOrNull { it.location.distanceTo(at) }?.let { model.select(it); return true }
+        // Stage I CP2: fuel bubble tap selects the same station identity as its row.
+        m.at(box, "vela-fuel-bubbles").mapNotNull { f ->
+            str(f, "id")?.let { id -> model.results.firstOrNull { it.id == id } ?: model.fuelLabelPlaces[id] }
+        }.minByOrNull { it.location.distanceTo(at) }?.let { model.select(it); return true }
         val tapPt = m.toScreenLocation(at)
         if (tapPt != null && model.results.isNotEmpty() && model.directions == null) {
             model.visibleResults.mapNotNull { r -> m.toScreenLocation(r.location)?.let { r to hypot(it.x - tapPt.x, it.y - tapPt.y) } }

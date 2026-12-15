@@ -3811,6 +3811,9 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
     var picked by remember { mutableStateOf<String?>(null) }
     /** D8: per-place detour estimates — routed seconds, or an honest straight-line hint. */
     var detour by remember { mutableStateOf<Map<String, DetourEstimate>>(emptyMap()) }
+    // Stage I CP2: fuel mode shares AppModel fuel state/prices with search, detail and AI.
+    var fuelMode by remember { mutableStateOf(false) }
+    var fuelRows by remember { mutableStateOf<List<FuelPresentationRow>>(emptyList()) }
     val preview = remember { AlongRoutePreview() }
     var previewTick by remember { mutableIntStateOf(0) }
     var aiText by remember { mutableStateOf("") }
@@ -3820,6 +3823,17 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
         TripAssistantAlongRoute.withinLimit(
             TripAssistantAlongRoute.prepare(found, detour), aiLimit,
         )
+    }
+    // Stage I CP2: fuel rows follow the shared fuel sort (grade/mode from AppModel state).
+    val fuelSortedIds = remember(fuelRows, model.fuelSortMode, AppSettings.fuelGrade) {
+        if (fuelRows.isEmpty()) emptyList() else FuelPresentation.sortRows(
+            fuelRows, model.fuelSortMode, AppSettings.fuelGrade,
+            fuelRows.firstOrNull { it.quote != null }?.quote?.prices?.firstOrNull()?.currencyCode ?: "EUR",
+            emptyList(), nowMillis(), model::fuelTtl,
+        ).map { it.place.id }
+    }
+    val shownFound = if (fuelSortedIds.isEmpty()) displayedFound else displayedFound.sortedBy { view ->
+        fuelSortedIds.indexOf(view.place.id).let { if (it < 0) Int.MAX_VALUE else it }
     }
     /** True once a candidate tap framed the map on the previewed place. */
     var framedCandidate by remember { mutableStateOf(false) }
@@ -3832,6 +3846,7 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
     fun closeSheet() {
         // Closing without adding must not leave the map panned onto the old candidate.
         restoreFollowIfFramed()
+        if (fuelMode) model.publishFuelRows(emptyList(), null)
         close()
     }
     val y = Fmt.yards
@@ -3855,8 +3870,39 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
         }
         Triple(NavText.alongCategory(category), icon, query)
     }
+    fun isFuelQuery(query: String): Boolean {
+        val q = query.lowercase()
+        return q.contains("gas station") || q.contains("petrol station") || q.contains("fuel station") ||
+            q == AlongRouteCategory.FUEL.query
+    }
+
+    /** Stage I CP2: fetch verified fuel quotes along the remaining route and publish map labels. */
+    suspend fun refreshFuelQuotes(list: List<Pair<Place, Double>>, detours: Map<String, DetourEstimate>) {
+        val line = nav.route.polyline
+        val cumAll = Geo.cumulative(line)
+        val hereMeters = nav.progress?.alongMeters ?: 0.0
+        val remaining = Geo.slice(line, hereMeters, cumAll.lastOrNull() ?: 0.0, cumAll)
+        val res = model.fuelAlongRoute(remaining, list.map { it.first }, nav.routeGeneration)
+        if (res.staleGeneration) return
+        val rows = list.map { (p, ahead) ->
+            FuelPresentationRow(
+                place = p,
+                quote = FuelStationMatcher.match(p, res.quotes)?.quote,
+                aheadMeters = ahead,
+                detour = detours[p.id],
+            )
+        }
+        fuelRows = rows
+        model.publishFuelRows(rows, preview.place?.id)
+    }
+
     fun run(query: String, label: String) {
         picked = label
+        fuelMode = isFuelQuery(query)
+        if (!fuelMode) {
+            fuelRows = emptyList()
+            model.publishFuelRows(emptyList(), null)
+        }
         searching = true
         found = emptyList()
         preview.cancel()
@@ -3931,9 +3977,11 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                 }
             }
             if (picked == label) {
-                detour = list.associate { (p, _) ->
+                val estimates = list.associate { (p, _) ->
                     p.id to AlongRouteDetour.estimate(routedEstimates[p.id], offsets[p.id] ?: 0.0)
                 }
+                detour = estimates
+                if (fuelMode) refreshFuelQuotes(list, estimates)
             }
         }
     }
@@ -4021,6 +4069,15 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                         } + " · " + NavText.after(Fmt.distance(preview.aheadMeters)),
                         fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
                     )
+                    if (fuelMode) {
+                        val quote = fuelRows.firstOrNull { it.place.id == p.id }?.quote ?: model.fuelQuoteFor(p)
+                        val czech = AppLanguageChoice.language == AppLanguage.CS
+                        Text(
+                            FuelText.displayText(quote, AppSettings.fuelGrade, nowMillis(), quote?.let { model.fuelTtl(it.providerId) } ?: 86_400_000L, czech) +
+                                quote?.attribution?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 2,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
                             Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Aurora.ctaGradient)
@@ -4079,9 +4136,41 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                     color = secondaryText, modifier = Modifier.padding(18.dp),
                 )
             }
+            if (fuelMode && found.isNotEmpty()) {
+                item {
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            NavText.pick("Benzinky na trase", "Fuel along route") +
+                                " · ${found.size} · ${AppSettings.fuelGrade.label}",
+                            fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val grades = listOf(
+                                FuelGrade.UNLEADED_95_E10, FuelGrade.DIESEL_B7, FuelGrade.UNLEADED_98,
+                                FuelGrade.UNLEADED_100, FuelGrade.LPG, FuelGrade.DIESEL_PREMIUM,
+                            )
+                            PillButton(
+                                "${NavText.pick("Palivo", "Fuel")}: ${AppSettings.fuelGrade.label}",
+                                Icons.Filled.LocalGasStation, filled = true,
+                            ) {
+                                val next = grades[(grades.indexOf(AppSettings.fuelGrade) + 1).coerceAtMost(grades.lastIndex)]
+                                model.setFuelGrade(if (next == AppSettings.fuelGrade) grades.first() else next)
+                                scope.launch { refreshFuelQuotes(found, detour) }
+                            }
+                            PillButton(
+                                model.fuelSortMode.let { if (AppLanguageChoice.language == AppLanguage.CS) it.csLabel else it.enLabel },
+                                Icons.Filled.SwapVert,
+                            ) {
+                                val next = FuelSortMode.entries[(model.fuelSortMode.ordinal + 1) % FuelSortMode.entries.size]
+                                model.setFuelSortMode(next)
+                            }
+                        }
+                    }
+                }
+            }
             if (displayedFound.isNotEmpty()) {
                 item { SectionTitle(NavText.pick("Před námi na trase", "Ahead on your route")) }
-                items(displayedFound, key = { it.place.id }) { view ->
+                items(shownFound, key = { it.place.id }) { view ->
                     val p = view.place
                     val ahead = view.aheadMeters
                     Row(Modifier.fillMaxWidth().tap {
@@ -4096,6 +4185,7 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                         if (preview.select(p, est, ahead)) {
                             previewTick++
                             framedCandidate = true
+                            if (fuelMode) model.publishFuelRows(fuelRows, p.id)
                             model.frame(listOf(p.location, Geo.point(routeLine, min(hereNow + ahead, routeCum.last()), routeCum)))
                         }
                     }.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -4121,6 +4211,24 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                                 }
                             }
                             Text(NavText.after(Fmt.distance(ahead)), fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)
+                            if (fuelMode) {
+                                val quote = fuelRows.firstOrNull { it.place.id == p.id }?.quote ?: model.fuelQuoteFor(p)
+                                val czech = AppLanguageChoice.language == AppLanguage.CS
+                                val current = quote?.let {
+                                    FuelTruthRules.currentPrice(it, AppSettings.fuelGrade, nowMillis(), model.fuelTtl(it.providerId)) != null
+                                } == true
+                                Box(
+                                    Modifier.clip(CircleShape)
+                                        .background(if (current) Color(0xFF16A34A) else secondaryText.copy(alpha = 0.18f))
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        FuelText.displayText(quote, AppSettings.fuelGrade, nowMillis(), quote?.let { model.fuelTtl(it.providerId) } ?: 86_400_000L, czech),
+                                        fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                                        color = if (current) Color.White else primaryText,
+                                    )
+                                }
+                            }
                             Text(NavText.addStopAction, fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = Vela.routeBlue)
                         }
                     }

@@ -104,6 +104,18 @@ object SettingsSearchIndex {
             listOf(t("historie", "history"), t("cesty", "trips"), t("statistiky", "statistics")),
         ),
         Entry(
+            SettingsSection.FUEL_PRICES, 2,
+            listOf(
+                t("Druh paliva", "Fuel grade"),
+                t("Ceny paliv", "Fuel prices"),
+                t("API klíč MapaPump", "MapaPump API key"),
+                t("Ověřit klíč a kvótu", "Verify key and quota"),
+                t("Licencované klíče HERE a TomTom", "Licensed HERE and TomTom keys"),
+            ),
+            listOf(t("palivo", "fuel"), t("ceny", "prices"), t("benzín", "petrol"), t("nafta", "diesel"),
+                t("mapapump", "mapapump"), t("klíč", "key"), t("kvóta", "quota")),
+        ),
+        Entry(
             SettingsSection.VOICE_SOUND, 3,
             listOf(
                 t("Hlasová navigace", "Voice guidance"),

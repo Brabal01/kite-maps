@@ -28,6 +28,7 @@ import app.kite.core.SettingsLayout
 /** One vector source of truth for Layers and Settings. */
 fun featureIconVector(role: FeatureRole): ImageVector = when (role) {
     FeatureRole.SETTINGS -> Icons.Filled.Settings
+    FeatureRole.FUEL_PRICES -> Icons.Filled.LocalGasStation
     FeatureRole.MAP_LAYERS -> Icons.Filled.Layers
     FeatureRole.BASEMAP -> Icons.Outlined.Map
     FeatureRole.SATELLITE -> Icons.Filled.Public

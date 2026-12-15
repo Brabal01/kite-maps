@@ -31,6 +31,9 @@ struct KiteApp: App {
         // V2 A1: on-device AI host (llama.cpp + Foundation Models). Registration alone
         // downloads nothing and loads no model; both happen only on explicit user action.
         KiteAiNativeBridges.shared.bridge = LocalAiHostBridge()
+        // Stage I CP2: fuel-provider keys (MapaPump/HERE/TomTom) live only in the Keychain.
+        // Registration alone reads and writes nothing; keys exist only after user setup.
+        FuelNativeCredentialBridges.shared.store = FuelKeychainBridge()
     }
 
     var body: some Scene {
