@@ -283,6 +283,8 @@ fun BrowseOverlay(model: AppModel) {
             // C1: voice search denied/restricted/unavailable says why and offers Settings,
             // while the field below stays ready for typing.
             if (!focused) model.voiceIssue?.let { issue -> VoiceIssueNotice(issue) { model.voiceIssue = null } }
+            // V2 A2: editable natural-language proposal (and honest degradation notices).
+            if (!focused) KiteAiProposalCard(model)
             // B4 restore BELOW the SearchBar (never overlapping it): one tap, 44dp target.
             if (chromeHidden && idle && !focused) {
                 Row(Modifier.fillMaxWidth().padding(end = KSpace.sm), horizontalArrangement = Arrangement.End) {
@@ -1165,15 +1167,31 @@ fun SearchBar(model: AppModel, focused: Boolean, onFocus: (Boolean) -> Unit, unf
         when {
             model.searching -> CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.5.dp, color = fg)
             model.query.isNotEmpty() || model.results.isNotEmpty() || model.selected != null ->
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .tap { model.clearSearch(); unfocus() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(Modifier.size(28.dp).clip(CircleShape).background(Color.White.copy(alpha = if (gradientLook) 0.22f else 0.10f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Close, "Clear search", tint = fg, modifier = Modifier.size(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // V2 A2: compact natural-language entry — same query, no chat screen.
+                    // The proposal applies only after explicit confirmation in the chips card.
+                    if (model.query.isNotBlank()) {
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .tap { model.askKiteAiPlan(model.query); unfocus() }
+                                .semantics { contentDescription = SettingsText.pick("Zeptat se Kite AI", "Ask Kite AI") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, "Ask Kite AI", tint = if (gradientLook) Color.White else Aurora.accent(false), modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .tap { model.clearSearch(); unfocus() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(28.dp).clip(CircleShape).background(Color.White.copy(alpha = if (gradientLook) 0.22f else 0.10f)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Close, "Clear search", tint = fg, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             else -> Box(

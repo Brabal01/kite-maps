@@ -64,6 +64,7 @@ fun featureIconVector(role: FeatureRole): ImageVector = when (role) {
     FeatureRole.HOME -> Icons.Filled.Home
     FeatureRole.WORK -> Icons.Filled.Work
     FeatureRole.PRIVACY, FeatureRole.OPEN_DATA -> Icons.Filled.Shield
+    FeatureRole.KITE_AI -> Icons.Filled.AutoAwesome
     FeatureRole.ABOUT -> Icons.Filled.Info
     FeatureRole.DIAGNOSTICS -> Icons.Filled.BugReport
     FeatureRole.CREDITS -> Icons.Filled.Description

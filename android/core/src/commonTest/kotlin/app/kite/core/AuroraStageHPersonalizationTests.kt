@@ -23,9 +23,11 @@ class AuroraStageHPersonalizationTests {
             "Public Transport" to "Veřejná doprava",
             "Offline & Storage" to "Offline a úložiště",
             "Privacy" to "Soukromí",
+            // V2 A2 appended the dedicated Kite AI group before About (order otherwise frozen).
+            "Kite AI" to "Kite AI",
             "About Kite Maps" to "O Kite Maps",
         )
-        assertEquals(9, SettingsMenuModel.groups.size)
+        assertEquals(10, SettingsMenuModel.groups.size)
         SettingsMenuModel.groups.forEachIndexed { i, group ->
             assertEquals(expected[i].first, group.title.en, "EN group $i")
             assertEquals(expected[i].second, group.title.cs, "CS group $i")

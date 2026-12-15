@@ -90,6 +90,7 @@ enum class FeatureRole(val key: String, val color: Long) {
     HOME("home", 0x16A34A),
     WORK("work", 0x9333EA),
     PRIVACY("privacy", 0x475569),
+    KITE_AI("kite-ai", 0x7C3AED),
     OPEN_DATA("open-data", 0x475569),
     ABOUT("about", 0x64748B),
     DIAGNOSTICS("diagnostics", 0x64748B),
@@ -170,6 +171,7 @@ enum class SettingsSection(val title: LocalizedText, val role: FeatureRole) {
     MAP(LocalizedText("Mapa", "Map"), FeatureRole.MAP_LAYERS),
     PLACES(LocalizedText("Domov a práce", "Home and work"), FeatureRole.PLACES),
     PRIVACY(LocalizedText("Soukromí", "Privacy"), FeatureRole.PRIVACY),
+    KITE_AI(LocalizedText("Kite AI", "Kite AI"), FeatureRole.KITE_AI),
     OFFLINE_STORAGE(LocalizedText("Offline a úložiště", "Offline & storage"), FeatureRole.DIAGNOSTICS),
     ABOUT(LocalizedText("O aplikaci", "About"), FeatureRole.ABOUT),
     DIAGNOSTICS(LocalizedText("Diagnostika", "Diagnostics"), FeatureRole.DIAGNOSTICS),
@@ -222,6 +224,10 @@ object SettingsMenuModel {
             listOf(SettingsSection.PRIVACY),
         ),
         SettingsMenuGroup(
+            LocalizedText("Kite AI", "Kite AI"),
+            listOf(SettingsSection.KITE_AI),
+        ),
+        SettingsMenuGroup(
             LocalizedText("O Kite Maps", "About Kite Maps"),
             listOf(SettingsSection.ABOUT),
         ),
@@ -246,6 +252,7 @@ object SettingsCopy {
         SettingsSection.WAZE -> LocalizedText("Hlášení řidičů a policejní riziko", "Drivers' reports and police risk").text(lang)
         SettingsSection.LIVECAMS -> LocalizedText("Silniční a scénické kamery", "Road and scenic cameras").text(lang)
         SettingsSection.PRIVACY -> LocalizedText("Google, otevřená data a oprávnění", "Google, open data and permissions").text(lang)
+        SettingsSection.KITE_AI -> LocalizedText("Model na zařízení, soukromí a stahování", "On-device model, privacy and download").text(lang)
         SettingsSection.OFFLINE_STORAGE -> LocalizedText("Licencované offline oblasti OpenStreetMap", "Licensed OpenStreetMap offline regions").text(lang)
         SettingsSection.ABOUT -> LocalizedText("Verze, diagnostika a licence", "Version, diagnostics and licences").text(lang)
         SettingsSection.DIAGNOSTICS -> LocalizedText("Sestavit soubor pro hlášení chyby", "Build a file for a bug report").text(lang)
@@ -287,6 +294,7 @@ data class SettingsSummaryInput(
     val offlineBytesLabel: String = "",
     val tripHistoryLabel: String = "",
     val voiceLabel: String = "",
+    val aiLabel: String = "",
 )
 
 /** One place for every menu value, so every subpage entry shows a real current state. */
@@ -325,6 +333,7 @@ object SettingsSummaries {
                 LocalizedText("Výchozí", "Default").text(lang)
             }
         SettingsSection.VOICE_SOUND -> s.voiceLabel.ifBlank { onOff(false, lang) }
+        SettingsSection.KITE_AI -> s.aiLabel.ifBlank { onOff(false, lang) }
         SettingsSection.MENU -> ""
     }
 

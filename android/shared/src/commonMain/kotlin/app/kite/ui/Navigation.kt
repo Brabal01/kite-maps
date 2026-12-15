@@ -62,6 +62,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
@@ -835,7 +837,11 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 onRetry = { model.requestAlternativeRoutes() },
                                 onPreview = { index -> model.previewAlternativeRoute(index) },
                                 onConfirm = { model.confirmAlternativeRoute() },
-                                onClose = { model.dismissAlternativeRoutes(); expanded = false })
+                                onClose = { model.dismissAlternativeRoutes(); expanded = false },
+                                explanation = model.kiteAi.explanation?.takeIf {
+                                    it.revision == model.alternativesRevision(nav)
+                                },
+                                onExplain = { model.explainCurrentAlternatives() })
                             offer != null -> FasterRouteCard(offer,
                                 onKeep = { nav.keepRoute(); expanded = false },
                                 onTake = { nav.takeFaster(); expanded = false })
@@ -2326,6 +2332,8 @@ fun AlternativeRoutesCard(
     onPreview: (Int) -> Unit,
     onConfirm: () -> Unit,
     onClose: () -> Unit,
+    explanation: RouteExplanationSnapshot? = null,
+    onExplain: () -> Unit = {},
 ) {
     val dark = LocalDark.current
     val currentSeconds = nav.alternativeReferenceSeconds ?: nav.progress?.remainingSeconds ?: nav.route.durationSeconds
@@ -2379,6 +2387,20 @@ fun AlternativeRoutesCard(
                 Text(Fmt.duration(currentSeconds), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText)
                 Text(Fmt.distance(currentMeters), fontSize = 12.sp, color = secondaryText)
             }
+        }
+
+        // V2 A2: deterministic explanation from these very comparison rows (always available;
+        // the on-device model may only validate the intent against the same facts).
+        PillButton(
+            NavText.pick("Proč jet tudy?", "Why this route?"),
+            Icons.Filled.AutoAwesome,
+        ) { onExplain() }
+        if (explanation != null) {
+            Text(explanation.text, fontSize = 14.sp, color = primaryText, maxLines = 6)
+            Text(
+                explanation.provenance, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
 
         when {
@@ -3431,6 +3453,14 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
     var detour by remember { mutableStateOf<Map<String, DetourEstimate>>(emptyMap()) }
     val preview = remember { AlongRoutePreview() }
     var previewTick by remember { mutableIntStateOf(0) }
+    var aiText by remember { mutableStateOf("") }
+    var aiLimit by remember { mutableStateOf<Int?>(null) }
+    // V2 A2: routed-within-limit first, unknown kept labeled, routed over-limit dropped.
+    val displayedFound = remember(found, detour, aiLimit) {
+        TripAssistantAlongRoute.withinLimit(
+            TripAssistantAlongRoute.prepare(found, detour), aiLimit,
+        )
+    }
     /** True once a candidate tap framed the map on the previewed place. */
     var framedCandidate by remember { mutableStateOf(false) }
     fun restoreFollowIfFramed() {
@@ -3549,6 +3579,55 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
     }
     TripSheet(NavText.searchAlongRoute, NavText.close, ::closeSheet) {
         Column(Modifier.fillMaxSize()) {
+            // V2 A2: natural-language along-route ask (category + routed detour limit).
+            // Results still go through the existing search + preview-before-insert below.
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                    .glass(RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.AutoAwesome, null, tint = primaryText, modifier = Modifier.size(20.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (aiText.isEmpty()) {
+                        Text(
+                            NavText.pick(
+                                "Např. Káva po cestě do 5 minut zajížďky",
+                                "e.g. Coffee on my route, under 5 extra minutes",
+                            ),
+                            fontSize = 14.sp, color = secondaryText, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = aiText,
+                        onValueChange = { aiText = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 15.sp, color = primaryText),
+                        cursorBrush = SolidColor(Vela.routeBlue),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                PillButton(NavText.pick("Hledat", "Search"), Icons.Filled.AutoAwesome, filled = true) {
+                    val q = aiText.trim()
+                    if (q.isNotEmpty()) {
+                        model.askKiteAiAlongRoute(q) { category, limit ->
+                            if (category != null) {
+                                aiLimit = limit
+                                val kindIndex = AlongRouteCategory.entries.indexOf(category)
+                                val kind = kinds.getOrNull(kindIndex)
+                                if (kind != null) run(kind.third, kind.first)
+                            }
+                        }
+                    }
+                }
+            }
+            model.kiteAi.notice?.let { note ->
+                Text(
+                    note, fontSize = 13.sp, color = secondaryText,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp), maxLines = 3,
+                )
+            }
             // D8 preview-before-insert pinned above the scrolling results: tapping a
             // candidate frames it on the map, and this card (with Add stop / Back) is
             // immediately visible without scrolling back up.
@@ -3616,7 +3695,7 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                     kinds.forEach { (label, icon, q) ->
                         Row(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(10.dp))
                             .background(if (picked == label) Vela.routeBlue.copy(alpha = 0.22f) else secondaryText.copy(alpha = 0.12f))
-                            .tap { run(q, label) }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            .tap { aiLimit = null; run(q, label) }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(icon, null, tint = primaryText, modifier = Modifier.size(20.dp))
                             Text(label, fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 1)
                         }
@@ -3631,9 +3710,20 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
             } else if (picked != null && found.isEmpty()) item {
                 Text(NavText.pick("Nic blízko silnice před vámi.", "Nothing found close to the road ahead."), color = secondaryText, modifier = Modifier.padding(18.dp))
             }
-            if (found.isNotEmpty()) {
+            if (aiLimit != null && found.isNotEmpty() && displayedFound.isEmpty()) item {
+                Text(
+                    NavText.pick(
+                        "Žádná zastávka v požadovaném limitu zajížďky.",
+                        "Nothing within that detour limit.",
+                    ),
+                    color = secondaryText, modifier = Modifier.padding(18.dp),
+                )
+            }
+            if (displayedFound.isNotEmpty()) {
                 item { SectionTitle(NavText.pick("Před námi na trase", "Ahead on your route")) }
-                items(found, key = { it.first.id }) { (p, ahead) ->
+                items(displayedFound, key = { it.place.id }) { view ->
+                    val p = view.place
+                    val ahead = view.aheadMeters
                     Row(Modifier.fillMaxWidth().tap {
                         // Preview first (with map focus); insertion happens only via the
                         // preview's own Add stop button above.
@@ -3661,6 +3751,13 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
                                     Text(NavText.detourRouted(detourShort(estSecs)), fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = detourColor(estSecs))
                                 } else {
                                     Text(NavText.detourHint(Fmt.distance(est.extraMeters)), fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 1)
+                                    if (aiLimit != null) {
+                                        Text(
+                                            NavText.pick("Neznámá zajížďka", "Detour unknown"),
+                                            fontSize = KType.caption, fontWeight = FontWeight.Medium,
+                                            color = secondaryText, maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                             Text(NavText.after(Fmt.distance(ahead)), fontSize = KType.caption, fontWeight = FontWeight.Medium, color = secondaryText)

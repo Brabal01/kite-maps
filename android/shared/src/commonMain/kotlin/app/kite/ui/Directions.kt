@@ -702,6 +702,20 @@ fun TripHeader(model: AppModel) {
         }
         Column(Modifier.padding(horizontal = KSpace.md).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ModeTabs(model, d)
+            // V2 A2: compact natural-language plan entry + why-this-route explanation.
+            // The proposal applies only after explicit confirmation in its chips card;
+            // the explanation text is always computed in code from these comparison rows.
+            KiteAiAskRow(model, SettingsText.pick("Např. Domů přes lékárnu, bez mýtného", "e.g. Home via a pharmacy, avoid tolls")) {
+                model.askKiteAiPlan(it)
+            }
+            KiteAiProposalCard(model)
+            val explainRevision = (d.destination.id + "|" + d.selected + "|" +
+                d.current.joinToString(",") { it.id }).hashCode().toLong()
+            PillButton(
+                SettingsText.pick("Proč jet tudy?", "Why this route?"),
+                Icons.Filled.AutoAwesome,
+            ) { model.explainAlternatives(comparisons.values.toList(), picked.id, explainRevision) }
+            KiteAiExplainCard(model.kiteAi.explanation, explainRevision)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {

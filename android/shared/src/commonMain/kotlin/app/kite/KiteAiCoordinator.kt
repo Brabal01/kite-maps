@@ -1,5 +1,9 @@
 package app.kite
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import app.kite.core.AlongRouteCategory
 import app.kite.core.KiteAiDeviceCapabilities
 import app.kite.core.KiteAiDownloadSnapshot
 import app.kite.core.KiteAiEngine
@@ -9,6 +13,8 @@ import app.kite.core.SymbolicPlace
 import app.kite.core.TripAssistantCoordinator
 import app.kite.core.TripAssistantResult
 import app.kite.core.TripAssistantRouteFact
+import app.kite.core.RouteExplanationSnapshot
+import app.kite.core.TripAssistantProposal
 import app.kite.core.TripAssistantRunInput
 import kotlinx.datetime.TimeZone
 
@@ -98,5 +104,30 @@ class KiteAiCoordinator(private val bridge: KiteAiBridge? = kiteAiBridge) {
     }
 }
 
-/** Minimal hook for the (future A2) settings/search surfaces; no UI lives here yet. */
+/** Minimal hook for the settings/search surfaces. */
 fun kiteAiCoordinator(): KiteAiCoordinator = KiteAiCoordinator()
+
+/**
+ * A2 UI state held by AppModel: the last assistant answer, its editable proposal, the
+ * code-computed route explanation (pinned to a route revision), and along-route intent.
+ * Everything here is proposal-only until the user confirms in the UI.
+ */
+class KiteAiUiState {
+    var busy by mutableStateOf(false)
+    var result: TripAssistantResult? by mutableStateOf(null)
+    var proposal: TripAssistantProposal? by mutableStateOf(null)
+    var explanation: RouteExplanationSnapshot? by mutableStateOf(null)
+    var alongCategory: AlongRouteCategory? by mutableStateOf(null)
+    var alongMaxDetourSeconds: Int? by mutableStateOf(null)
+    var notice: String? by mutableStateOf(null)
+
+    fun clear() {
+        busy = false
+        result = null
+        proposal = null
+        explanation = null
+        alongCategory = null
+        alongMaxDetourSeconds = null
+        notice = null
+    }
+}

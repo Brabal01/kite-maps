@@ -207,6 +207,9 @@ class AppModel {
     var sort by mutableStateOf(SortMode.RELEVANCE)
     var directions by mutableStateOf<DirectionsState?>(null)
     var nav by mutableStateOf<Navigator?>(null)
+    /** V2 A2: on-device AI coordinator + the editable-proposal UI state it drives. */
+    val kiteAiCoordinator = KiteAiCoordinator()
+    val kiteAi = KiteAiUiState()
     /** Instruction preview opened by swiping the navigation banner; null = live guidance. */
     var previewIndex by mutableStateOf<Int?>(null); private set
     var previewRouteId by mutableStateOf<String?>(null); private set
@@ -1770,6 +1773,220 @@ class AppModel {
             )
         }
         if (directions?.transit == true) loadTransit() else reloadRoutes()
+    }
+
+    // ------------------------------------------------------------------ V2 A2: Kite AI actions
+
+    /**
+     * Action 1 (plan in natural language) entry from SearchBar/planner. Runs the coordinator
+     * asynchronously; the typed query and any active trip stay untouched. A PLAN answer is
+     * resolved against real provider searches + local Home/Work into an editable proposal —
+     * applied only when the user confirms it in the UI.
+     */
+    fun askKiteAiPlan(rawQuery: String) {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return
+        kiteAiCoordinator.cancelCurrent()
+        kiteAi.busy = true
+        kiteAi.notice = null
+        kiteAi.proposal = null
+        kiteAiCoordinator.ask(
+            query = q,
+            language = systemLanguage(),
+            hasActiveTrip = nav != null,
+            nowMillis = nowMillis(),
+        ) { result ->
+            kiteAi.busy = false
+            kiteAi.result = result
+            when (result.intent) {
+                TripAssistantIntent.PLAN_TRIP -> scope.launch {
+                    kiteAi.proposal = buildKiteAiProposal(result)
+                }
+                TripAssistantIntent.CLARIFY -> {
+                    kiteAi.notice = result.plan?.clarificationQuestion
+                        ?: uiText("Potřebuji upřesnění.", "I need a bit more detail.")
+                }
+                TripAssistantIntent.FIND_ALONG_ROUTE -> {
+                    kiteAi.alongCategory = result.plan?.category
+                    kiteAi.alongMaxDetourSeconds = result.plan?.maxDetourSeconds
+                    kiteAi.notice = uiText(
+                        "Zastávka po cestě: otevřete hledání na trase v navigaci.",
+                        "Stop along your route: open Search along route in navigation.",
+                    )
+                }
+                TripAssistantIntent.EXPLAIN_ALTERNATIVE -> {
+                    kiteAi.notice = uiText(
+                        "Vysvětlení najdete tlačítkem „Proč jet tudy?“ u porovnání tras.",
+                        "Use “Why this route?” next to the route comparison for the explanation.",
+                    )
+                }
+                TripAssistantIntent.FALLBACK -> {
+                    kiteAi.notice = uiText(
+                        "AI není teď k dispozici — můžete hledat normálně.",
+                        "AI is unavailable right now — you can search normally.",
+                    )
+                }
+            }
+        }
+    }
+
+    /** Resolves a plan proposal through real provider search; Home/Work stay local-only. */
+    private suspend fun buildKiteAiProposal(result: TripAssistantResult): TripAssistantProposal {
+        val plan = result.plan
+            ?: return TripAssistantProposal(result, destination = null, origin = null, viaPlaces = emptyList())
+        suspend fun searchPlaces(text: String): List<Place> = runCatching {
+            PlaceSearch.search(text, viewport.first, viewport.second, !settings.noGoogle).places
+        }.getOrDefault(emptyList())
+        val destinationCandidates = plan.destinationText?.let { searchPlaces(it).take(5) } ?: emptyList()
+        val originCandidates = plan.originText?.let { searchPlaces(it).take(5) } ?: emptyList()
+        val viaPlaces = plan.viaTexts.mapNotNull { searchPlaces(it).firstOrNull() }
+        return TripAssistantProposals.build(
+            result = result,
+            home = settings.home,
+            work = settings.work,
+            destinationCandidates = destinationCandidates,
+            originCandidates = originCandidates,
+            viaPlaces = viaPlaces,
+        )
+    }
+
+    fun pickKiteAiDestination(place: Place) {
+        val current = kiteAi.proposal ?: return
+        kiteAi.proposal = current.withChosenDestination(place)
+    }
+
+    /**
+     * Applies a confirmed proposal into the planner (never into live guidance). Until this
+     * explicit tap, [kiteAi] proposals leave the planner, the active trip, and navigation
+     * completely untouched.
+     */
+    fun confirmKiteAiProposal() {
+        val proposal = kiteAi.proposal ?: return
+        proposal.confirm()
+        val request = proposal.applyRequest()
+        if (request == null) {
+            kiteAi.notice = when (proposal.missingSymbol) {
+                SymbolicPlace.HOME -> uiText(
+                    "Nejdřív prosím nastavte Domov v Nastavení → Domov a práce.",
+                    "Please set Home first in Settings → Home and work.",
+                )
+                SymbolicPlace.WORK -> uiText(
+                    "Nejdřív prosím nastavte Práci v Nastavení → Domov a práce.",
+                    "Please set Work first in Settings → Home and work.",
+                )
+                else -> uiText(
+                    "Nejdřív vyberte přesné místo z návrhů.",
+                    "Please pick the exact place from the choices first.",
+                )
+            }
+            return
+        }
+        if (nav != null) {
+            kiteAi.notice = uiText(
+                "Probíhající navigace zůstává nedotčená. Tento plán použijte v plánovači po ukončení cesty.",
+                "Active guidance stays untouched. Apply this plan in the planner after the trip ends.",
+            )
+            return
+        }
+        openDirections(request.destination)
+        request.origin?.let { setOrigin(it) }
+        request.mode?.toTravelMode()?.let { setMode(it) }
+        if (request.avoidTolls) AppSettings.avoidTolls = true
+        if (request.avoidHighways) AppSettings.avoidHighways = true
+        if (request.avoidFerries) AppSettings.avoidFerries = true
+        request.via.forEach { addStop(it) }
+        val zoneId = directions?.schedule?.timeZoneId ?: TripSchedule.leaveNow().timeZoneId
+        setTripSchedule(request.toTripSchedule(zoneId))
+        kiteAi.proposal = null
+        kiteAi.result = null
+        kiteAi.notice = uiText("Plán byl použit v plánovači.", "Plan applied in the planner.")
+    }
+
+    fun cancelKiteAi() {
+        kiteAiCoordinator.cancelCurrent()
+        kiteAi.clear()
+    }
+
+    /**
+     * Action 2 (explain alternatives): the text is always computed in code from the real
+     * comparison rows (deterministic, works with AI off). When the model is enabled it may
+     * only *validate* the intent against the same bounded facts — numbers never come from
+     * the model, and no delay cause is ever invented.
+     */
+    fun explainAlternatives(rows: List<RouteComparisonRow>, selectedId: String, revision: Long) {
+        val snapshot = TripAssistantExplain.snapshot(
+            rows = rows,
+            selectedId = selectedId,
+            revision = revision,
+            language = systemLanguage(),
+            provenance = TripAssistantProvenance.RULES_LABEL,
+        )
+        kiteAi.explanation = snapshot
+        if (!AppSettings.aiEnabled) return
+        kiteAiCoordinator.ask(
+            query = "Why this route?",
+            language = systemLanguage(),
+            routeFacts = TripAssistantExplain.facts(rows, selectedId),
+            hasActiveTrip = nav != null,
+            nowMillis = nowMillis(),
+        ) { result ->
+            if (result.intent == TripAssistantIntent.EXPLAIN_ALTERNATIVE &&
+                result.source == TripAssistantSource.MODEL &&
+                kiteAi.explanation?.revision == revision
+            ) {
+                kiteAi.explanation = snapshot.copy(provenance = result.provenanceLabel)
+            }
+        }
+    }
+
+    /** Live-navigation revision token: accepted route identity + candidates + traffic state. */
+    fun alternativesRevision(n: Navigator): Long =
+        (n.route.id + "|" + n.alternativeCandidates.joinToString(",") { it.route.id } + "|" +
+            RouteTraffic.trafficRevision(n.route)).hashCode().toLong()
+
+    /** Action 2 entry from the live alternatives card. */
+    fun explainCurrentAlternatives() {
+        val n = nav ?: return
+        val currentSeconds = n.alternativeReferenceSeconds ?: n.progress?.remainingSeconds ?: n.route.durationSeconds
+        val currentMeters = n.alternativeReferenceMeters ?: n.progress?.remainingMeters ?: n.route.distanceMeters
+        val rows = RouteComparison.rows(
+            candidates = buildList {
+                add(RouteComparison.Candidate(n.route, index = -1, durationSeconds = currentSeconds, distanceMeters = currentMeters))
+                n.alternativeCandidates.forEachIndexed { i, alt ->
+                    add(
+                        RouteComparison.Candidate(
+                            alt.route, i,
+                            tollEvidence = tollInfoFor(alt.route.id).evidence,
+                        ),
+                    )
+                }
+            },
+            selectedId = n.route.id,
+            nowMillis = nowMillis(),
+        )
+        explainAlternatives(rows, n.route.id, alternativesRevision(n))
+    }
+
+    /** Action 3 (find along route) from the search-along-route sheet. */
+    fun askKiteAiAlongRoute(query: String, completion: (AlongRouteCategory?, Int?) -> Unit) {
+        kiteAi.busy = true
+        kiteAiCoordinator.ask(
+            query = query,
+            language = systemLanguage(),
+            hasActiveTrip = nav != null,
+            nowMillis = nowMillis(),
+        ) { result ->
+            kiteAi.busy = false
+            kiteAi.result = result
+            val plan = result.plan
+            if (result.intent == TripAssistantIntent.FIND_ALONG_ROUTE && plan?.category != null) {
+                kiteAi.alongCategory = plan.category
+                kiteAi.alongMaxDetourSeconds = plan.maxDetourSeconds
+                completion(plan.category, plan.maxDetourSeconds)
+            } else {
+                completion(null, null)
+            }
+        }
     }
 
     fun showTransit() {

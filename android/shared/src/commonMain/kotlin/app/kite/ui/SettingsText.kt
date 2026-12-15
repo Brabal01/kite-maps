@@ -6,6 +6,7 @@ import app.kite.MapPlaces
 import app.kite.ThemeMode
 import app.kite.UnitsMode
 import app.kite.core.AppLanguage
+import app.kite.core.KiteAiEngine
 import app.kite.core.MapZoom
 import app.kite.core.RouterChoice
 import app.kite.core.TransitProvider
@@ -62,6 +63,13 @@ object SettingsText {
         RouterChoice.VALHALLA -> "Valhalla"
         RouterChoice.OSRM -> "OSRM"
         RouterChoice.APPLE -> "Apple Maps"
+    }
+
+    fun kiteAiEngine(engine: KiteAiEngine, lang: AppLanguage = language): String = when (engine) {
+        KiteAiEngine.AUTO_LOCAL -> pick("Automaticky na zařízení", "Auto local", lang)
+        KiteAiEngine.DOWNLOADED_LLAMA -> pick("Stažený model", "Downloaded model", lang)
+        KiteAiEngine.APPLE_FOUNDATION -> pick("Apple na zařízení", "Apple on-device", lang)
+        KiteAiEngine.OFF -> pick("Vypnuto", "Off", lang)
     }
 
     fun transitProvider(provider: TransitProvider, lang: AppLanguage = language): String = when (provider) {

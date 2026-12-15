@@ -140,8 +140,8 @@ class AuroraStageJIntegratedVerificationTests {
         // Keyboard visible / compact content still stays inside the container footprint.
         val panel = FirstOpenLayout.panelHeightDp(detents.peek, 34f, 12f, 568f)
         assertTrue(panel + 12f <= 568f)
-        // All nine settings groups and child sections are reachable in both languages.
-        assertEquals(9, SettingsMenuModel.groups.size)
+        // All settings groups (nine Stage H + V2 A2 Kite AI) and child sections are reachable.
+        assertEquals(10, SettingsMenuModel.groups.size)
         val reachable = SettingsMenuModel.menuSections + SettingsMenuModel.aboutChildren
         assertEquals(SettingsSection.entries.toSet() - SettingsSection.MENU, reachable.toSet())
         // H5/H6/H4 policies remain coherent under the same matrix.

@@ -486,6 +486,7 @@ fun SettingsPage(model: AppModel) {
                     SettingsSection.MAP -> MapSettings(model)
                     SettingsSection.PLACES -> PlacesSettings(model)
                     SettingsSection.PRIVACY -> PrivacySettings(model)
+                    SettingsSection.KITE_AI -> KiteAiSettings(model)
                     SettingsSection.TRIP_HISTORY -> TripHistorySettings(model)
                     SettingsSection.OFFLINE_STORAGE -> OfflineStorageSettings(model)
                     SettingsSection.ABOUT -> AboutSettings(
@@ -531,6 +532,7 @@ private fun settingsSummaryInput(lang: AppLanguage): SettingsSummaryInput {
         tripHistoryLabel = if (s.tripHistory.isEmpty()) "" else
             SettingsText.pick("${s.tripHistory.size} cest", "${s.tripHistory.size} trips", lang),
         voiceLabel = if (s.voice) SettingsText.pick("Zapnuto", "On", lang) else SettingsText.pick("Vypnuto", "Off", lang),
+        aiLabel = if (s.aiEnabled) SettingsText.pick("Zapnuto", "On", lang) else SettingsText.pick("Vypnuto", "Off", lang),
     )
 }
 
@@ -1494,6 +1496,242 @@ private fun PlacesSettings(model: AppModel) {
             value = s.work?.name ?: SettingsText.pick("Nastavit", "Set", lang),
             onClick = { model.picking = PickKind.WORK },
         )
+    }
+}
+
+/**
+ * V2 A2: Settings → Kite AI. Off by default; the downloaded model and Apple on-device model
+ * are the only engines (never cloud). Ordinary search stays available in every state.
+ */
+@Composable
+private fun KiteAiSettings(model: AppModel) {
+    val s = AppSettings
+    val lang = SettingsText.language
+    val coordinator = model.kiteAiCoordinator
+    val languageCode = if (lang == AppLanguage.CS) "cs" else "en"
+    val manifest = KiteAiModelManifest.TRUSTED
+    val requiredMb = (manifest.requiredFreeSpaceBytes(0) + 1024 * 1024 - 1) / (1024 * 1024)
+    var tick by remember { mutableIntStateOf(0) }
+    var confirmCellular by remember { mutableStateOf(false) }
+    val snapshot = remember(tick) { coordinator.downloadState() }
+    val caps = remember(tick) { coordinator.capabilities(languageCode) }
+
+    LaunchedEffect(snapshot?.state) {
+        if (snapshot?.state == KiteAiLifecycleState.DOWNLOADING ||
+            snapshot?.state == KiteAiLifecycleState.VERIFYING
+        ) {
+            while (true) {
+                delay(600)
+                tick++
+            }
+        }
+    }
+
+    fun attemptStart(cellularConfirmed: Boolean) {
+        val result = coordinator.startDownload(cellularConfirmed)
+        if (result == KiteAiStartResult.CELLULAR_CONFIRMATION_REQUIRED) confirmCellular = true
+        tick++
+    }
+
+    val appleNote = when {
+        caps.appleFoundationAvailable && caps.appleFoundationLanguageSupported ->
+            SettingsText.pick(
+                "Apple model na zařízení je pro tento jazyk dostupný.",
+                "Apple on-device model is available for this language.",
+                lang,
+            )
+        caps.appleFoundationAvailable ->
+            SettingsText.pick(
+                "Apple model není pro tento jazyk dostupný — použije se stažený model nebo běžné zkratky.",
+                "Apple model is not available for this language — the downloaded model or standard shortcuts will be used.",
+                lang,
+            )
+        else -> SettingsText.pick(
+            "Apple model na tomto zařízení není dostupný (např. iPhone 14 bez Apple Intelligence). Volba na zařízení je stažený model.",
+            "Apple on-device model is unavailable on this device (e.g. iPhone 14 without Apple Intelligence). The on-device option here is the downloaded model.",
+            lang,
+        )
+    }
+
+    if (confirmCellular) {
+        AlertDialog(
+            onDismissRequest = { confirmCellular = false },
+            title = { Text(SettingsText.pick("Stáhnout přes mobilní data?", "Download over mobile data?", lang)) },
+            text = {
+                Text(
+                    SettingsText.pick(
+                        "Model má asi 639 MB. Stáhnout přes mobilní síť?",
+                        "The model is about 639 MB. Download it over your mobile network?",
+                        lang,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCellular = false
+                    attemptStart(cellularConfirmed = true)
+                }) { Text(SettingsText.pick("Stáhnout", "Download", lang)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCellular = false }) {
+                    Text(SettingsText.pick("Zrušit", "Cancel", lang))
+                }
+            },
+        )
+    }
+
+    SettingsGroup(
+        header = SettingsText.pick("Kite AI na zařízení", "Kite AI on this device", lang),
+        footer = SettingsText.pick(
+            "Zůstává přesně ve vašem telefonu: vaše dotazy, zpracování Domova/Práce (řeší se lokálně, adresy se nikam neposílají), váhy modelu ani historie promptů. Žádná cloudová AI, žádné logování promptů. Běžné požadavky na mapy, místa a trasy dál používají síť jako dosud — to je oddělené a viditelné v nastavení soukromí.",
+            "Stays strictly on your phone: your prompts, Home/Work resolution (solved locally; addresses are never sent anywhere), model weights, and prompt history (none is kept). Zero cloud AI, zero prompt logging. Ordinary map, place and routing requests still use the network as before — that is separate and visible in Privacy settings.",
+            lang,
+        ),
+    ) {
+        ToggleRow(
+            SettingsText.pick("Zapnout Kite AI", "Enable Kite AI", lang),
+            FeatureRole.KITE_AI, s.aiEnabled,
+            detail = SettingsText.pick(
+                "Vypnuto ve výchozím stavu. Vypnutí zruší stahování a uvolní model z paměti.",
+                "Off by default. Turning it off cancels any download and unloads the model.",
+                lang,
+            ),
+        ) { coordinator.setEnabled(it); tick++ }
+        RowDivider()
+        SettingsValueRow(
+            SettingsText.pick("Model", "Model"),
+            FeatureRole.KITE_AI,
+            manifest.displayName,
+            detail = "Qwen3-0.6B-Q8_0.gguf · ~639 MB",
+        )
+        RowDivider()
+        SettingsValueRow(
+            SettingsText.pick("Volné místo potřeba", "Free space required"),
+            FeatureRole.KITE_AI,
+            "~$requiredMb MB",
+        )
+        RowDivider()
+        SettingsValueRow(
+            SettingsText.pick("Licence", "License"),
+            FeatureRole.KITE_AI,
+            "Apache-2.0",
+            detail = SettingsText.pick("Qwen Team", "Qwen Team", lang),
+        )
+    }
+
+    SettingsGroup(
+        header = SettingsText.pick("Poskytovatel a stahování", "Engine & download"),
+        footer = appleNote,
+    ) {
+        PickRow(
+            title = SettingsText.pick("Poskytovatel AI", "AI engine", lang),
+            role = FeatureRole.KITE_AI,
+            value = s.aiEngine,
+            options = listOf(
+                KiteAiEngine.AUTO_LOCAL,
+                KiteAiEngine.DOWNLOADED_LLAMA,
+                KiteAiEngine.APPLE_FOUNDATION,
+            ),
+            label = { SettingsText.kiteAiEngine(it, lang) },
+        ) { s.aiEngine = it }
+        RowDivider()
+        ToggleRow(
+            SettingsText.pick("Pouze Wi-Fi", "Wi-Fi only", lang),
+            FeatureRole.KITE_AI, s.aiWifiOnly,
+            detail = SettingsText.pick(
+                "Stahování přes mobilní data vyžaduje vaše potvrzení.",
+                "Mobile-data downloads ask for your explicit confirmation first.",
+                lang,
+            ),
+        ) { s.aiWifiOnly = it }
+    }
+
+    SettingsGroup(
+        header = SettingsText.pick("Stažený model", "Downloaded model"),
+        footer = SettingsText.pick(
+            "Běžné vyhledávání zůstává dostupné vždy — i během stahování, ověřování i při vypnuté AI.",
+            "Normal search remains available at all times — during download, verification, and with AI off.",
+            lang,
+        ),
+    ) {
+        val state = snapshot?.state
+        val progressMb = ((snapshot?.downloadedBytes ?: 0L) + 1024 * 1024 - 1) / (1024 * 1024)
+        val totalMb = (manifest.byteCount + 1024 * 1024 - 1) / (1024 * 1024)
+        if (state == KiteAiLifecycleState.DOWNLOADING || state == KiteAiLifecycleState.VERIFYING) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                LinearProgressIndicator(
+                    progress = { (snapshot?.progressFraction ?: 0.0).toFloat() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    if (state == KiteAiLifecycleState.VERIFYING)
+                        SettingsText.pick("Ověřování staženého souboru…", "Verifying the download…", lang)
+                    else "$progressMb / $totalMb MB",
+                    fontSize = KType.caption, color = secondaryText,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            RowDivider()
+        }
+        SettingsValueRow(
+            SettingsText.pick("Stav", "Status"),
+            FeatureRole.KITE_AI,
+            when (state) {
+                KiteAiLifecycleState.INSTALLED -> SettingsText.pick("Nainstalován", "Installed", lang)
+                KiteAiLifecycleState.DOWNLOADING -> SettingsText.pick("Stahuje se", "Downloading", lang)
+                KiteAiLifecycleState.PAUSED -> SettingsText.pick("Pozastaveno", "Paused", lang)
+                KiteAiLifecycleState.VERIFYING -> SettingsText.pick("Ověřování", "Verifying", lang)
+                KiteAiLifecycleState.FAILED -> SettingsText.pick(
+                    "Selhalo (${snapshot?.failure?.name ?: "?"})", "Failed (${snapshot?.failure?.name ?: "?"})", lang,
+                )
+                else -> SettingsText.pick("Nestáhnut", "Not downloaded", lang)
+            },
+        )
+        if (state != KiteAiLifecycleState.INSTALLED && state != KiteAiLifecycleState.DOWNLOADING &&
+            state != KiteAiLifecycleState.VERIFYING
+        ) {
+            RowDivider()
+            SettingsActionRow(
+                if (state == KiteAiLifecycleState.PAUSED || state == KiteAiLifecycleState.FAILED)
+                    SettingsText.pick("Pokračovat / Opakovat stahování", "Resume / Retry download", lang)
+                else SettingsText.pick("Stáhnout model", "Download model", lang),
+                FeatureRole.KITE_AI,
+                detail = if (s.aiEnabled) null else SettingsText.pick(
+                    "Nejdřív zapněte Kite AI výše.",
+                    "Turn on Kite AI above first.",
+                    lang,
+                ),
+                showChevron = false,
+                enabled = s.aiEnabled,
+            ) { attemptStart(cellularConfirmed = false) }
+        }
+        if (state == KiteAiLifecycleState.DOWNLOADING) {
+            RowDivider()
+            SettingsActionRow(
+                SettingsText.pick("Pozastavit stahování", "Pause download", lang),
+                FeatureRole.KITE_AI, showChevron = false,
+            ) { coordinator.pauseDownload(); tick++ }
+            RowDivider()
+            SettingsActionRow(
+                SettingsText.pick("Zrušit stahování", "Cancel download", lang),
+                FeatureRole.KITE_AI, showChevron = false,
+            ) { coordinator.cancelDownload(); tick++ }
+        }
+        if (state == KiteAiLifecycleState.INSTALLED ||
+            state == KiteAiLifecycleState.PAUSED || state == KiteAiLifecycleState.FAILED
+        ) {
+            RowDivider()
+            SettingsActionRow(
+                SettingsText.pick("Odstranit model", "Remove model", lang),
+                FeatureRole.KITE_AI,
+                detail = SettingsText.pick(
+                    "Smaže stažené váhy i částečné soubory. Bez vašeho zásahu se nic znovu nestáhne.",
+                    "Deletes the downloaded weights and partial files. Nothing re-downloads without your action.",
+                    lang,
+                ),
+                showChevron = false,
+            ) { coordinator.removeModel(); tick++ }
+        }
     }
 }
 

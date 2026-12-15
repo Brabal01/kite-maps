@@ -322,6 +322,7 @@ final class LocalAiLlamaRuntime {
         // prompt token of the final chunk. Batch indexes come from add_token's return.
         var offset = 0
         while offset < tokens.count {
+            llama_batch_ext_clear(batch)
             let chunkEnd = min(offset + 512, tokens.count)
             let isFinalChunk = chunkEnd == tokens.count
             for index in offset..<chunkEnd {

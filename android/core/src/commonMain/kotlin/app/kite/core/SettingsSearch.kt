@@ -10,7 +10,7 @@ data class SettingsSearchMatch(
 )
 
 /**
- * H1 deep Settings search. Indexes all nine groups, every section (including About's
+ * H1 deep Settings search. Indexes all ten groups, every section (including About's
  * Diagnostics/Credits children) and individual setting items in both EN and CZ. Matching is
  * accent-folded, so "uloziste" finds "Úložiště" and "sipka" finds "Šipka".
  */
@@ -193,19 +193,44 @@ object SettingsSearchIndex {
                 t("smazat", "clear"), t("vymazat", "delete"), t("cache", "cache")),
         ),
         Entry(
-            SettingsSection.ABOUT, 8,
+            SettingsSection.KITE_AI, 8,
+            listOf(
+                t("Kite AI", "Kite AI"),
+                t("Umělá inteligence na zařízení", "On-device artificial intelligence"),
+                t("Model na zařízení", "On-device model"),
+                t("Stáhnout model", "Download model"),
+                t("Odstranit model", "Remove model"),
+                t("Pouze Wi-Fi", "Wi-Fi only"),
+                t("Poskytovatel AI", "AI engine"),
+                t("Automaticky na zařízení", "Auto local"),
+                t("Stažený model", "Downloaded model"),
+                t("Apple na zařízení", "Apple on-device"),
+                t("Soukromí AI", "AI privacy"),
+            ),
+            listOf(
+                t("umělá inteligence", "artificial intelligence"),
+                t("model", "model"),
+                t("na zařízení", "on-device"),
+                t("stáhnout", "download"),
+                t("soukromí", "privacy"),
+                t("wifi", "wifi"),
+                t("offline", "offline"),
+            ),
+        ),
+        Entry(
+            SettingsSection.ABOUT, 9,
             listOf(t("Verze aplikace", "App version"), t("Diagnostika", "Diagnostics"),
                 t("Zdroje a licence", "Credits and licences")),
             listOf(t("o aplikaci", "about"), t("verze", "version")),
         ),
         Entry(
-            SettingsSection.DIAGNOSTICS, 8,
+            SettingsSection.DIAGNOSTICS, 9,
             listOf(t("Sestavit diagnostický soubor", "Build a diagnostics file"),
                 t("Hlášení chyby", "Bug report")),
             listOf(t("diagnostika", "diagnostics"), t("chyba", "bug"), t("log", "log")),
         ),
         Entry(
-            SettingsSection.CREDITS, 8,
+            SettingsSection.CREDITS, 9,
             listOf(t("Mapová data", "Map data"), t("Zdroje", "Credits"), t("Licence", "Licences")),
             listOf(t("licence", "licence"), t("zdroje", "credits"), t("open source", "open source")),
         ),
