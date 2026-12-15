@@ -45,7 +45,24 @@ final class LocalAiLlamaRuntime {
     }
 
     @objc private func handleMemoryWarning() {
-        unload()
+        requestUnload()
+    }
+
+    /**
+     * Asynchronous unload for main-thread entry points (memory warning, inactivity timer,
+     * backgrounding): cancel any running job under the lock, then free on the job queue.
+     * `llama_free`/`llama_model_free` must never run on the main thread. Model removal uses
+     * the synchronous path instead (waitUntilIdle + unload).
+     */
+    func requestUnload() {
+        lock.lock()
+        if jobActive {
+            cancelledGeneration = activeGeneration
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        jobQueue.async { self.unload() }
     }
 
     /// True only when the weak-linked framework exists AND the OS can load it (16.4+).
@@ -171,7 +188,7 @@ final class LocalAiLlamaRuntime {
             guard let self else { return }
             self.cancelInactivityTimerOnMain()
             let timer = Timer(timeInterval: 180, repeats: false) { [weak self] _ in
-                self?.unload()
+                self?.requestUnload()
             }
             self.inactivityTimer = timer
             RunLoop.main.add(timer, forMode: .common)
@@ -216,39 +233,37 @@ final class LocalAiLlamaRuntime {
         loadedPath = nil
 
         llama_backend_init()
-        var mparams = llama_model_default_params()
-        mparams.load_mode = LLAMA_LOAD_MODE_MMAP
-        if llama_supports_gpu_offload() {
-            mparams.n_gpu_layers = 99
+        // Prefer full Metal offload; any load OR context-init failure retries on CPU.
+        var layersToTry: [Int32] = [llama_supports_gpu_offload() ? 99 : 0]
+        if layersToTry[0] != 0 {
+            layersToTry.append(0)
         }
-        var loaded = llama_model_load_from_file(path, mparams)
-        if loaded == nil && mparams.n_gpu_layers != 0 {
-            // Metal offload failed to load: retry on CPU rather than failing the feature.
-            mparams.n_gpu_layers = 0
-            loaded = llama_model_load_from_file(path, mparams)
+        for gpuLayers in layersToTry {
+            var mparams = llama_model_default_params()
+            mparams.load_mode = LLAMA_LOAD_MODE_MMAP
+            mparams.n_gpu_layers = gpuLayers
+            guard let loaded = llama_model_load_from_file(path, mparams) else {
+                continue
+            }
+            var cparams = llama_context_default_params()
+            cparams.n_ctx = 1536
+            cparams.n_batch = 512
+            let threads = Int32(max(1, ProcessInfo.processInfo.activeProcessorCount - 2))
+            cparams.n_threads = threads
+            cparams.n_threads_batch = threads
+            cparams.no_perf = true
+            guard let ctx = llama_init_from_model(loaded, cparams) else {
+                // e.g. Metal context OOM: free and let the CPU attempt below take over.
+                llama_model_free(loaded)
+                continue
+            }
+            model = loaded
+            context = ctx
+            vocab = llama_model_get_vocab(loaded)
+            loadedPath = path
+            return true
         }
-        guard let loaded else { return false }
-        let loadedVocab = llama_model_get_vocab(loaded)
-
-        var cparams = llama_context_default_params()
-        cparams.n_ctx = 1536
-        cparams.n_batch = 512
-        let threads = UInt32(max(1, ProcessInfo.processInfo.activeProcessorCount - 2))
-        cparams.n_threads = threads
-        cparams.n_threads_batch = threads
-        cparams.no_perf = true
-        guard let ctx = llama_init_from_model(loaded, cparams) else {
-            llama_model_free(loaded)
-            return false
-        }
-        if let memory = llama_get_memory(ctx) {
-            llama_memory_clear(memory, true)
-        }
-        model = loaded
-        context = ctx
-        vocab = loadedVocab
-        loadedPath = path
-        return true
+        return false
     }
 
     @available(iOS 16.4, *)
@@ -265,6 +280,11 @@ final class LocalAiLlamaRuntime {
         let vocab = self.vocab
         lock.unlock()
         guard let ctx, let vocab else { return nil }
+        // Every generation starts from a clean KV cache; a second inference must never
+        // collide with the previous run's positions.
+        if let mem = llama_get_memory(ctx) {
+            llama_memory_clear(mem, true)
+        }
 
         // Tokenize with a growing buffer (llama_tokenize reports the needed size when negative).
         var tokens: [llama_token] = []
@@ -288,17 +308,35 @@ final class LocalAiLlamaRuntime {
             if Date() >= deadline || isCancelled(generation: generation) { return nil }
         }
         guard !tokens.isEmpty else { return nil }
-
-        var batch = llama_batch_ext_init(ctx)
-        defer { llama_batch_ext_free(&batch) }
-        for (index, token) in tokens.enumerated() {
-            llama_batch_ext_add_token(&batch, 0, token)
-            var pos = llama_pos(Int32(index))
-            llama_batch_ext_set_pos(&batch, Int32(index), &pos)
-            llama_batch_ext_set_output_logits(&batch, Int32(index), index == tokens.count - 1)
+        // The 1536-token context must hold prompt + output together; an over-long prompt is
+        // truncated from the front of the token stream rather than overflowing the context.
+        let promptBudget = 1536 - maxTokens
+        if promptBudget <= 0 { return nil }
+        if tokens.count > promptBudget {
+            tokens = Array(tokens.prefix(promptBudget))
         }
-        if llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, &batch) != 0 {
-            return nil
+
+        guard let batch = llama_batch_ext_init(ctx) else { return nil }
+        defer { llama_batch_ext_free(batch) }
+        // Feed the prompt in <=512-token chunks (n_batch); logits only on the very last
+        // prompt token of the final chunk. Batch indexes come from add_token's return.
+        var offset = 0
+        while offset < tokens.count {
+            let chunkEnd = min(offset + 512, tokens.count)
+            let isFinalChunk = chunkEnd == tokens.count
+            for index in offset..<chunkEnd {
+                let idx = llama_batch_ext_add_token(batch, 0, tokens[index])
+                var pos = llama_pos(Int32(index))
+                llama_batch_ext_set_pos(batch, idx, &pos)
+                llama_batch_ext_set_output_logits(
+                    batch, idx, isFinalChunk && index == tokens.count - 1
+                )
+            }
+            if llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0 {
+                return nil
+            }
+            if Date() >= deadline || isCancelled(generation: generation) { return nil }
+            offset = chunkEnd
         }
 
         guard let sampler = llama_sampler_chain_init(llama_sampler_chain_default_params()) else {
@@ -326,12 +364,12 @@ final class LocalAiLlamaRuntime {
             }
             generated += 1
             if generated >= maxTokens { break }
-            llama_batch_ext_clear(&batch)
-            llama_batch_ext_add_token(&batch, 0, token)
+            llama_batch_ext_clear(batch)
+            let idx = llama_batch_ext_add_token(batch, 0, token)
             var pos = llama_pos(Int32(tokens.count + generated - 1))
-            llama_batch_ext_set_pos(&batch, 0, &pos)
-            llama_batch_ext_set_output_logits(&batch, 0, true)
-            if llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, &batch) != 0 {
+            llama_batch_ext_set_pos(batch, idx, &pos)
+            llama_batch_ext_set_output_logits(batch, idx, true)
+            if llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0 {
                 break
             }
         }

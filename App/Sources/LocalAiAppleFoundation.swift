@@ -12,22 +12,31 @@ enum LocalAiAppleFoundationEngine {
         guard model.availability == .available else {
             return (available: false, languageSupported: false)
         }
-        let supported = model.supportedLanguages.contains { language in
-            language.languageCode?.identifier == languageCode
-        }
+        let supported = model.supportsLocale(Locale(identifier: languageCode))
         return (available: true, languageSupported: supported)
     }
 
     static func generate(prompt: String, completion: @escaping (String?) -> Void) {
+        // The shared prompt is Qwen3 ChatML; Apple Foundation Models gets clean plain text
+        // (special tokens stripped) so it never has to interpret another model's template.
+        let plain = plainTextPrompt(prompt)
         Task {
             do {
                 let session = LanguageModelSession()
-                let response = try await session.respond(to: prompt)
+                let response = try await session.respond(to: plain)
                 completion(response.content)
             } catch {
                 completion(nil)
             }
         }
+    }
+
+    private static func plainTextPrompt(_ prompt: String) -> String {
+        prompt
+            .replacingOccurrences(of: "<think>\n\n</think>\n\n", with: "")
+            .replacingOccurrences(of: "<|im_start|>", with: "")
+            .replacingOccurrences(of: "<|im_end|>", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 #endif

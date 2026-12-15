@@ -20,7 +20,9 @@ final class LocalAiHostBridge: NSObject, KiteAiNativeBridge {
             osMajor: Int32(os.majorVersion),
             osMinor: Int32(os.minorVersion),
             downloadedInstalled: installed,
-            downloadedReady: installed,
+            // Ready means usable *here*: on iOS 16.0-16.3 the weak-linked llama framework
+            // cannot load, so an installed file alone must not select the llama engine.
+            downloadedReady: installed && llama.runtimeAvailable(),
             appleAvailable: apple.available,
             appleLanguageSupported: apple.languageSupported
         )
@@ -98,10 +100,11 @@ final class LocalAiHostBridge: NSObject, KiteAiNativeBridge {
     }
 
     func unloadModel() {
-        llama.unload()
+        // May be called on the main thread: never free llama objects there.
+        llama.requestUnload()
     }
 
     func onBackground() {
-        llama.unload()
+        llama.requestUnload()
     }
 }

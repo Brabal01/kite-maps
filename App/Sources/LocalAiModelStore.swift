@@ -87,7 +87,11 @@ final class LocalAiModelStore: NSObject, URLSessionDownloadDelegate {
     }
 
     private func freeBytes() -> Int64 {
-        let values = try? aiDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        // aiDirectory may not exist before the first download; query the volume through an
+        // ancestor that always exists instead of returning 0 on the very first start.
+        let anchor = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+        let values = try? anchor.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return Int64(values?.volumeAvailableCapacityForImportantUsage ?? 0)
     }
 
@@ -114,6 +118,14 @@ final class LocalAiModelStore: NSObject, URLSessionDownloadDelegate {
         if isVerifiedInstalled() {
             stateKey = "installed"
             return "ALREADY_INSTALLED"
+        }
+        if !pathSatisfied {
+            // The monitor's first callback may not have fired yet on the very first tap:
+            // read the current path directly before declaring there is no network.
+            let current = monitor.currentPath
+            pathSatisfied = current.status == .satisfied
+            pathOnWiFi = current.usesInterfaceType(.wifi)
+            pathOnCellular = current.usesInterfaceType(.cellular)
         }
         if !pathSatisfied {
             failureKey = "no_network"
@@ -170,7 +182,7 @@ final class LocalAiModelStore: NSObject, URLSessionDownloadDelegate {
         let current = task
         lock.unlock()
         guard let current else { return }
-        current.cancel(byResumingWith: { [weak self] data in
+        current.cancel(byProducingResumeData: { [weak self] data in
             guard let self else { return }
             self.lock.lock()
             if let data {
@@ -265,6 +277,11 @@ final class LocalAiModelStore: NSObject, URLSessionDownloadDelegate {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        // An HTTP error body is not a model file: fail before staging anything.
+        if let http = downloadTask.response as? HTTPURLResponse, http.statusCode >= 400 {
+            failDownload(failure: "http_error", keepInstalled: true)
+            return
+        }
         // The delegate temp file dies when this callback returns: copy it into staging now.
         do {
             try FileManager.default.createDirectory(at: aiDirectory, withIntermediateDirectories: true)
@@ -379,11 +396,12 @@ final class LocalAiModelStore: NSObject, URLSessionDownloadDelegate {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         var hasher = SHA256()
-        while true {
-            guard let chunk = try? handle.read(upToCount: 1 << 20), let chunk, !chunk.isEmpty else {
-                break
+        do {
+            while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+                hasher.update(data: chunk)
             }
-            hasher.update(data: chunk)
+        } catch {
+            return nil
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
@@ -391,7 +409,8 @@ final class LocalAiModelStore: NSObject, URLSessionDownloadDelegate {
     private func excludeFromBackup(_ url: URL) {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try? url.setResourceValues(values)
+        var target = url
+        try? target.setResourceValues(values)
     }
 
     static func isAllowedURL(_ url: URL) -> Bool {
