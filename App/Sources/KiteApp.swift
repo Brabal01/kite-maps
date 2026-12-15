@@ -28,6 +28,9 @@ struct KiteApp: App {
         watchRelay.cleanupOrphans()
         // G11: parking-timer local notifications (permission requested only on demand).
         ParkingReminders.shared.bridge = LocalReminder()
+        // V2 A1: on-device AI host (llama.cpp + Foundation Models). Registration alone
+        // downloads nothing and loads no model; both happen only on explicit user action.
+        KiteAiNativeBridges.shared.bridge = LocalAiHostBridge()
     }
 
     var body: some Scene {
@@ -39,7 +42,10 @@ struct KiteApp: App {
         .onChange(of: phase) { p in
             switch p {
             case .active: MainViewControllerKt.kiteForeground()
-            case .background: MainViewControllerKt.kiteBackground()
+            case .background:
+                MainViewControllerKt.kiteBackground()
+                // V2 A1: release model/context memory while backgrounded when safe.
+                KiteAiNativeBridges.shared.bridge?.onBackground()
             default: break
             }
         }

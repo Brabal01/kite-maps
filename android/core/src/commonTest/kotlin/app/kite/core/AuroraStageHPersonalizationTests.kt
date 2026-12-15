@@ -389,7 +389,12 @@ class AuroraStageHPersonalizationTests {
     @Test
     fun hSettingsContractAppendsOnlyNavMetricsAndMarkerStyle() {
         val keys = SettingsPreferenceContract.specs.map { it.key }
-        assertEquals(listOf("navMetrics", "locationMarkerStyle"), keys.takeLast(2))
+        // Stage H appended exactly these two in its own slice; V2 A1 later appended the AI
+        // keys after them, so they are now the third/fourth from the end.
+        assertEquals(
+            listOf("navMetrics", "locationMarkerStyle", "aiEnabled", "aiEngine", "aiWifiOnly"),
+            keys.takeLast(5),
+        )
         assertEquals("default", SettingsPreferenceContract.spec("navMetrics")?.defaultValue)
         assertEquals("classic", SettingsPreferenceContract.spec("locationMarkerStyle")?.defaultValue)
         assertTrue(SettingsPreferenceContract.validate())

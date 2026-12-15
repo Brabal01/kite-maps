@@ -242,11 +242,13 @@ class AuroraStageG4TripsParkingTests {
     @Test
     fun settingsContractG4AppendOnly() {
         val keys = SettingsPreferenceContract.specs.map { it.key }
+        // Stage H appended navMetrics/locationMarkerStyle and V2 A1 aiEnabled/aiEngine/aiWifiOnly
+        // after the G-4 block; the block itself is unchanged and still precedes them.
         assertEquals(
             listOf("privateMode", "tripHistory", "parkingTimer", "parkingNote", "evProfile", "placeCollections", "travelMode"),
-            keys.subList(keys.lastIndex - 8, keys.lastIndex - 1),
+            keys.subList(keys.lastIndex - 11, keys.lastIndex - 4),
         )
-        assertEquals("offlineRegions", keys[keys.lastIndex - 9])
+        assertEquals("offlineRegions", keys[keys.lastIndex - 12])
         assertEquals("false", SettingsPreferenceContract.spec("privateMode")?.defaultValue)
         assertEquals("[]", SettingsPreferenceContract.spec("tripHistory")?.defaultValue)
         assertEquals("null", SettingsPreferenceContract.spec("parkingTimer")?.defaultValue)

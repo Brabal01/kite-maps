@@ -267,9 +267,10 @@ class AuroraStageG3OfflineTests {
 
         // offlineRegions was appended with default "[]" (G-4 keys follow it, append-only).
         assertEquals("[]", SettingsPreferenceContract.spec("offlineRegions")?.defaultValue)
-        assertEquals("locationMarkerStyle", SettingsPreferenceContract.specs.last().key)
-        assertEquals("travelMode", SettingsPreferenceContract.specs[SettingsPreferenceContract.specs.lastIndex - 2].key)
-        assertEquals("offlineRegions", SettingsPreferenceContract.specs[SettingsPreferenceContract.specs.lastIndex - 9].key)
+        assertEquals("aiWifiOnly", SettingsPreferenceContract.specs.last().key)
+        assertEquals("locationMarkerStyle", SettingsPreferenceContract.specs[SettingsPreferenceContract.specs.lastIndex - 3].key)
+        assertEquals("travelMode", SettingsPreferenceContract.specs[SettingsPreferenceContract.specs.lastIndex - 5].key)
+        assertEquals("offlineRegions", SettingsPreferenceContract.specs[SettingsPreferenceContract.specs.lastIndex - 12].key)
         assertTrue(SettingsPreferenceContract.validate())
         assertEquals("by_mode", SettingsPreferenceContract.spec("transitLineColorMode")?.defaultValue)
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)

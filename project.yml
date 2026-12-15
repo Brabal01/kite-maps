@@ -21,6 +21,12 @@ targets:
       # `./gradlew :shared:assembleKiteSharedReleaseXCFramework` and copied here (see build.yml).
       - framework: Frameworks/KiteShared.xcframework
         embed: true
+      # V2 A1: pinned llama.cpp b13331 runtime (fetched by .github/ios/llama-runtime.sh in CI).
+      # Weak-linked: the app must run without it (older OS / failed fetch); inference is never
+      # in the widget, and downloaded model weights are never bundled.
+      - framework: Frameworks/llama.xcframework
+        embed: true
+        weak: true
       # The next turn on the lock screen and in the Dynamic Island.
       - target: KiteWidget
         embed: true

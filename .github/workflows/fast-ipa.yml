@@ -69,6 +69,9 @@ jobs:
       - name: Build shared iOS arm64 device Release XCFramework and Compose resources
         run: .github/ios/shared-app.sh device
 
+      - name: Fetch pinned llama.cpp b13331 runtime
+        run: .github/ios/llama-runtime.sh
+
       - name: Verify single-slice ios-arm64 device XCFramework
         run: |
           set -euo pipefail
@@ -163,6 +166,18 @@ jobs:
           done
           test -n "$WIDGET_APPEX"
           echo "Verified widget appex: $WIDGET_APPEX"
+          test -d "$APP/Frameworks/llama.framework"
+          echo "Verified llama.framework embedded in the app"
+          if find "$APP" -name '*.gguf' -print -quit | grep -q .; then
+            echo "ERROR: model weight (.gguf) files must never be bundled in the IPA" >&2
+            exit 1
+          fi
+          echo "Verified no .gguf model weights in the app bundle"
+          if [ -d "$WIDGET_APPEX/Frameworks/llama.framework" ] || find "$WIDGET_APPEX" -iname '*llama*' -print -quit | grep -q .; then
+            echo "ERROR: llama.framework must never be embedded in the widget extension" >&2
+            exit 1
+          fi
+          echo "Verified llama.framework is absent from the widget appex"
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
           DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist")
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")

@@ -252,6 +252,17 @@ object AppSettings {
     var recentPlaces: List<Place> by places("recentPlaces")
     /** G4: private mode stops trip-history recording and live sharing immediately. */
     var privateMode by bool("privateMode")
+    /**
+     * V2 A1: on-device AI is off until the user explicitly opts in. Turning [aiEnabled] off
+     * cancels any download and unloads the model (see KiteAiCoordinator); no model is ever
+     * downloaded unsolicited, and ordinary search works whether these are on or off.
+     */
+    var aiEnabled by bool("aiEnabled")
+    var aiEngine: KiteAiEngine by Pref("aiEngine",
+        { p -> KiteAiEngine.of(p.getString("aiEngine")) ?: KiteAiEngine.AUTO_LOCAL },
+        { e, v -> e.putString("aiEngine", v.name) })
+    /** V2 A1: metered downloads need an explicit per-download cellular confirmation. */
+    var aiWifiOnly by bool("aiWifiOnly", true)
     /** G8/G9: local trip history (never recorded while [privateMode] is on), newest first. */
     var tripHistory: List<TripHistoryEntry> by Pref("tripHistory",
         { p -> (Json.parse(p.getString("tripHistory") ?: "[]") as? List<*>)?.mapNotNull { entry ->

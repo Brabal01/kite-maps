@@ -343,12 +343,15 @@ class AuroraStageG6GpxCollectionsTravelSimTests {
     fun settingsContractG6AppendOnly() {
         val keys = SettingsPreferenceContract.specs.map { it.key }
         assertEquals(
-            listOf("placeCollections", "travelMode", "navMetrics", "locationMarkerStyle"),
-            keys.takeLast(4),
+            listOf(
+                "placeCollections", "travelMode", "navMetrics", "locationMarkerStyle",
+                "aiEnabled", "aiEngine", "aiWifiOnly",
+            ),
+            keys.takeLast(7),
         )
         assertEquals("[]", SettingsPreferenceContract.spec("placeCollections")?.defaultValue)
         assertEquals("off", SettingsPreferenceContract.spec("travelMode")?.defaultValue)
-        assertEquals("evProfile", keys[keys.lastIndex - 4])
+        assertEquals("evProfile", keys[keys.lastIndex - 7])
         assertTrue(SettingsPreferenceContract.validate())
     }
 }

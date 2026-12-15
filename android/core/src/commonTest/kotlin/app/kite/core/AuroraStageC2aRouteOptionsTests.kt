@@ -22,16 +22,17 @@ class AuroraStageC2aRouteOptionsTests {
         assertEquals("false", SettingsPreferenceContract.spec("avoidHighways")?.defaultValue)
         assertEquals("AUTO", SettingsPreferenceContract.spec("routeProvider")?.defaultValue)
         // C5 additions are appended, not inserted into the historical block.
-        // (Stage D-2b appended two more after them, Stage F-1/F-3/G-3 one more each;
-        // the historical block is untouched.)
+        // (Stage D-2b appended two more after them, Stage F-1/F-3/G-3 one more each,
+        // Stage H two more, V2 A1 three more; the historical block is untouched.)
         assertEquals(
             listOf(
                 "avoidFerries", "avoidUnpaved", "avoidStairs", "routePreference",
                 "voiceFrequency", "voiceVolume", "favoriteTransitLines", "transitLineColorMode",
                 "offlineRegions", "privateMode", "tripHistory", "parkingTimer", "parkingNote",
                 "evProfile", "placeCollections", "travelMode", "navMetrics", "locationMarkerStyle",
+                "aiEnabled", "aiEngine", "aiWifiOnly",
             ),
-            SettingsPreferenceContract.specs.takeLast(18).map { it.key },
+            SettingsPreferenceContract.specs.takeLast(21).map { it.key },
         )
         assertEquals("false", SettingsPreferenceContract.spec("avoidFerries")?.defaultValue)
         assertEquals("false", SettingsPreferenceContract.spec("avoidUnpaved")?.defaultValue)

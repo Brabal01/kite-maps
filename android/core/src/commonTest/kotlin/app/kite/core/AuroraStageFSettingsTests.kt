@@ -167,6 +167,8 @@ class AuroraStageFSettingsTests {
             "placeCollections", "travelMode",
             // Stage H optional additions (defaults preserve the classic trip row/marker).
             "navMetrics", "locationMarkerStyle",
+            // V2 A1 optional additions (AI off until explicit opt-in; historical keys unchanged).
+            "aiEnabled", "aiEngine", "aiWifiOnly",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
@@ -195,6 +197,9 @@ class AuroraStageFSettingsTests {
         assertEquals("off", SettingsPreferenceContract.spec("travelMode")?.defaultValue)
         assertEquals("default", SettingsPreferenceContract.spec("navMetrics")?.defaultValue)
         assertEquals("classic", SettingsPreferenceContract.spec("locationMarkerStyle")?.defaultValue)
+        assertEquals("false", SettingsPreferenceContract.spec("aiEnabled")?.defaultValue)
+        assertEquals("AUTO_LOCAL", SettingsPreferenceContract.spec("aiEngine")?.defaultValue)
+        assertEquals("true", SettingsPreferenceContract.spec("aiWifiOnly")?.defaultValue)
         // The historical speeding toggle stays the one canonical key (default off).
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
         assertNull(SettingsPreferenceContract.spec("speedLimitAlert"))

@@ -449,6 +449,10 @@ object SettingsPreferenceContract {
         // Stage H optional additions (defaults preserve the classic trip row / marker).
         SettingsPreferenceSpec("navMetrics", "default"),
         SettingsPreferenceSpec("locationMarkerStyle", "classic"),
+        // V2 A1 optional additions (AI off until explicit opt-in; historical keys unchanged).
+        SettingsPreferenceSpec("aiEnabled", "false"),
+        SettingsPreferenceSpec("aiEngine", "AUTO_LOCAL"),
+        SettingsPreferenceSpec("aiWifiOnly", "true"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()
