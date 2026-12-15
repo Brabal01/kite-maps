@@ -343,3 +343,83 @@ It does not include Xcode Release/MapKit runtime, Xcode CI result, signed IPA co
 SideStore install, physical iPhone 14 frame timing, screenshots/recordings, Live
 Activity/Watch/CarPlay/widget/Siri runtime, voice audio or real provider behavior on
 hardware. Those remain pending Stage K push and the checklist above.
+
+## V2 Delivery Ledger (e83b6c9b..665dce1) — 2026-12-15
+
+Baseline `e83b6c9b` (Stage 0). Implementation range `e83b6c9b..665dce1` = 18 local
+commits on `feature/aurora-ios`, **not pushed**. Stage K itself (this ledger +
+`StageKIntegrationTests`) is the final local commit on top; push and CI monitoring are
+Neon's step (spec §K.4). Final local verification on 2026-12-15: `:core:jvmTest`
+**152 suites / 1365 tests / 0 failures / 0 skipped** (includes 1 new integration suite
+with 6 tests), `:shared:compileKotlinIosArm64` BUILD SUCCESSFUL, `swiftc -parse` over
+all 14 Swift files (App/Sources + Shared + Widget) exit 0, `git diff --check
+e83b6c9b..HEAD` exit 0.
+
+| Owner ID | Stage | Commits | Evidence |
+|---|---|---|---|
+| AI | A1/A2 local trip assistant | `9993542`, `a84fef2`, `43d8c3e`, `3c2bd02` | Pure-core manifest/lifecycle/schema/validator/rules suites (62-query EN/CZ benchmark, unsafe 0); Swift store/runtime/FoundationModels host bridge; engine matrix in code: iOS 16.0-16.3 llama weak-link unavailable -> deterministic fallback, iOS 16.4+ iPhone 14 w/o Apple Intelligence -> opt-in downloadable Qwen3-0.6B Q8_0, iOS 26+ Foundation Models optional. `StageKIntegrationTests.aiMatrix*` pins all three paths. |
+| 2, 3, 4, 5, 11 (photos 1, 5) | B map space & transit panel | `c79dead`, `a4ee23f` | `TransitLayerPanelPolicy`, measured-bounds `PlaceSheetChromePolicy`, brand header removed; bare-map tap restores chrome. |
+| 1, 6, 7, 7.1 | C live vehicles | `bc5caf4` (+polish in `227cfb2`) | Vehicle-run resolution/progress, `transitVehicleSource`, faster cadence, Oběhy observed-GPS vs Transitous honest absence. |
+| 8, 9 (photo 5) | D planner & alternatives | `227cfb2` | Header collapse hysteresis, `RouteComparison.displayDeltaMinutes`, compact strip + atomic `candidateId` adoption. |
+| 10, 10.1, 10.2, 10.4 (photos 2, 3, 4) | E navigation visibility | `38d442b` | Compact bar always shows End, grouped expanded actions, single-owner overlays, step preview. |
+| 10.3 | F editable itinerary | `02c2416` (+dwell retention in `bb53966`) | Per-visit identity, travel-time optimisation (labelled heuristic), atomic apply/rebase. |
+| 12 | G contrast & shapes | `bb53966` | `StageGContrastTests` measured composite ratios (graphics >= 3.0, text >= 4.5). |
+| 13 (photo 7) | H transit v6 + comparison + guidance | `7651608`, `5680550` | Photo-7 `panelKey` latch root-cause fix + regression; Transitous v6 paging/dedupe; door-to-door ranking; transfer margins; guidance advice. |
+| 14 (photo 6) | I worldwide fuel | `c286cd1`, `fa65158`, `a4e5fd3` | Registry + 9 adapters (7 keyless live-probed 2026-12-15), truth rules, photo-6 bubbles both engines, Keychain keys, MapaPump `/me/usage`; see `docs/FUEL_COVERAGE_MATRIX.md`. |
+| 15 | J traffic repaint | `8c4d9dd`, `665dce1` | Matcher rescue + rejection diagnostics, stationary-GPS origin fallback, `trafficPaintVersion`, Apple atomic overlay exchange, shared snapshot reads. |
+| Bus-lines jank (owner report) | J Block C | `8c4d9dd`, `665dce1` | O(N) overlay membership/index maps, split zoom thresholds, cached label plan, 220-part Apple budget with dense-BUS casing skip. |
+
+### Verification state — three honest groups
+
+1. **Verified locally (Windows, 2026-12-15):** core JVM suite (152/1365/0/0 above);
+   `:shared:compileKotlinIosArm64`; `swiftc -parse` syntax on all 14 Swift files;
+   `git diff --check e83b6c9b..HEAD` clean; history scan (no `.agents/`, `.gguf`,
+   `Frameworks/`, screenshots or prompt files in `e83b6c9b..HEAD`; the only key-shaped
+   strings in tree are fake test fixtures `mp_test`/`mp_secretvalue`); workflow checks
+   (`.github/workflows/fast-ipa.yml` device-only arm64, `.gguf` absence assert, llama
+   absent from widget assert; `.github/ios/llama-runtime.sh` pinned b13331 SHA-256 +
+   size; `project.yml` app `iOS: "16.0"`). Live read-only probes 2026-12-15: HuggingFace
+   pinned Qwen revision, llama.cpp b13331 XCFramework, Transitous v1+v6 (5 Olomouc
+   itineraries + cursors), FR ODS (37 in 5 km Paris sample), AT E-Control (Vienna),
+   SI Goriva (186 in 50 km Ljubljana), IT FuelWide/MIMIT (21132 total, Rome sample),
+   AU-WA FuelWide/FuelWatch (1003 total, Perth sample), GB CMA/Asda JSON, MapaPump
+   REST v1 documentation/OpenAPI (Bearer-header auth; no key exercised).
+2. **Pending macOS CI (Fast IPA workflow after Neon's push):** full Xcode Swift
+   typecheck/link of the weak-linked `llama.xcframework`, device arm64 IPA build,
+   and the workflow's own assertions (single-slice XCFramework, no `.gguf` in IPA,
+   no `llama` in widget). Windows `swiftc -parse` does not typecheck.
+3. **Pending physical iPhone 14 (not measured on hardware):** Qwen3-0.6B Q8_0 speed,
+   memory and answer quality; Apple Maps dark-mode rendering; photos 1-7 sequences on
+   the real display; live 60 fps pinch zoom with Bus lines on; MapaPump key saved in
+   Keychain and verified live; live traffic repaint while driving (passenger fixture).
+
+### External dependencies
+
+Pinned Qwen3-0.6B-Q8_0 GGUF (rev `23749fef…`, SHA-256 in `KiteAiModel.kt`, Apache-2.0,
+downloaded on device only) and llama.cpp b13331 XCFramework (SHA-256 program pinned in
+`.github/ios/llama-runtime.sh`); Transitous MOTIS v6 + v1 trip endpoints; Oběhy (CZ
+observed GPS only); fuel: FR data.economie.gouv.fr (Etalab), AT E-Control, SI Goriva.si,
+IT FuelWide/MIMIT (CC BY 4.0), AU-WA FuelWide/FuelWatch (CC BY 4.0), GB CMA/Asda,
+MapaPump (user key, personal/non-commercial), HERE/TomTom (user keys); existing
+routing (Valhalla/OSRM/Apple/Google optional). No cloud AI, no hardcoded secrets,
+no downloaded executable code. Full per-market evidence:
+[`docs/FUEL_COVERAGE_MATRIX.md`](FUEL_COVERAGE_MATRIX.md).
+
+### Physical iPhone 14 checklist (short)
+
+1. Cold install: no model download, no fuel fetch, no network surprise at launch;
+   Settings -> Fuel prices shows keyless countries without network.
+2. Kite AI: enable, download Qwen (Wi-Fi), ask EN/CZ trip questions; airplane mode
+   still answers; delete model frees space. iOS 16.0–16.3 device: deterministic
+   fallback labelled, no crash.
+3. Photos 1–5: place sheet ownership, compact bar End always visible, expanded
+   scroll without peeking rows, planner collapse + compact alternatives strip.
+4. Photo 7 transit: Drive -> Transit shows the comparison immediately (no empty
+   sheet), Earlier/Later keeps selection, live guidance phases without clock-only
+   boarding.
+5. Photo 6 fuel: search "gas station" and along-route fuel show real prices/badges;
+   station detail lists grades + attribution; Roma/Perth/Sydney/CZ-without-key behave
+   per matrix; save a MapaPump key and verify remaining quota.
+6. Traffic: same-geometry severity changes repaint on stationary car (passenger
+   fixture), partial/all clear restores blue; Bus lines pinch zoom stays smooth.
+7. Both engines: repeat 3–6 on Apple Maps (dark/light/satellite) and MapLibre.
