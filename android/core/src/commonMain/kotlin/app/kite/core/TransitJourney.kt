@@ -824,3 +824,30 @@ object TransitPhases {
         return stopPath.mapNotNull(::point).takeIf { it.size >= 2 } ?: path
     }
 }
+
+/**
+ * H2 live-transfer advice: warns (once per state derivation, no repetitive alerts in UI)
+ * when the next boarding is tight or already missed. Boarding itself is never inferred
+ * from the clock — phases advance only via explicit manual transitions in [TransitJourneyState].
+ */
+object TransitGuidanceAdvice {
+
+    fun transferWarning(state: TransitJourneyState, nowMillis: Long): TransitTransferMargin {
+        val upcomingRide = state.plan.phases.drop(state.phaseIndex)
+            .firstOrNull { it.kind == TransitPhaseKind.RIDE }
+            ?: return TransitTransferMargin.COMFORTABLE
+        val depart = upcomingRide.depart ?: return TransitTransferMargin.COMFORTABLE
+        // Transfer walk seconds: sum of walk phases from now until that ride.
+        val walkSeconds = state.plan.phases.drop(state.phaseIndex)
+            .takeWhile { it.kind != TransitPhaseKind.RIDE }
+            .filter { it.kind == TransitPhaseKind.WALK }
+            .sumOf { it.durationSeconds }
+        val slack = depart - nowMillis - (walkSeconds * 1000).toLong()
+        return TransitTransferPolicy.margin(nowMillis, depart, walkSeconds)
+            .let { if (slack < 0) TransitTransferMargin.MISSED else it }
+    }
+
+    /** True when a replacement-journey offer is warranted (missed connection only). */
+    fun offerReplacement(state: TransitJourneyState, nowMillis: Long): Boolean =
+        transferWarning(state, nowMillis) == TransitTransferMargin.MISSED
+}

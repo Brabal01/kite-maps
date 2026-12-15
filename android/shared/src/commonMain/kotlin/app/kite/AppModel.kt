@@ -107,6 +107,11 @@ data class DirectionsState(
     val original: Place? = null,
     /** What the trip ends at instead of the place itself: "Main entrance", or the car park's name. */
     val endNote: String? = null,
+    /** H1: v6 paging cursors + page status/freshness for the transit comparison. */
+    val transitNextCursor: String? = null,
+    val transitPrevCursor: String? = null,
+    val transitFetchedAtMillis: Long? = null,
+    val transitPageStatus: TransitPlanPageStatus = TransitPlanPageStatus.OK,
 ) {
     /** Just looking: the trip doesn't start where you are, so there's no Go. */
     val previewOnly: Boolean get() = reversed || origin != null
@@ -2706,34 +2711,130 @@ class AppModel {
         edit { it.copy(trips = null, tripsError = null, trip = 0) }
         scope.launch {
             try {
-                val planned = Transitous.plan(from, to, d.transitTime, d.arriveBy)
+                // H1: versioned v6 page (cursors retained for Earlier/Later; never auto-looped).
+                val page = Transitous.planPage(from, to, d.transitTime, d.arriveBy)
+                    ?: throw IllegalStateException("provider failure")
                 // Oběhy has no public A→B planner. Keep Transitous's plan and enrich only legs
                 // whose exact MOTIS tripId resolves; a line name is never used as identity.
                 // A→B planning always stays with Transitous. Oběhy may enrich only its exact
                 // tripIds; a failure leaves the Transitous plan untouched.
                 val useObehy = settings.transitProviderAt(from, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY ||
                     settings.transitProviderAt(to, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY
-                val trips = if (useObehy && planned.isNotEmpty()) {
-                    try { Obehy.enrich(planned) }
+                val trips = if (useObehy && page.trips.isNotEmpty()) {
+                    try { Obehy.enrich(page.trips) }
                     catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { planned }
-                } else planned
-                // The picked itinerary is fitted complete: a missing access/egress walk gets the
-                // real pedestrian route before the map preview is built. Other picks resolve lazily.
-                val complete = trips.firstOrNull()?.let { first ->
-                    listOf(withWalkGeometry(first)) + trips.drop(1)
-                } ?: trips
+                    catch (e: Exception) { page.trips }
+                } else page.trips
                 if (directions?.destination?.id != destId || transitRequest != req) return@launch
-                edit { it.copy(trips = complete, tripsError = if (complete.isEmpty()) uiText("Zde nebyly nalezeny žádné spoje MHD.", "No transit trips found here.") else null) }
+                // H1: first results render immediately; walk-geometry completion for the first
+                // trip lands afterwards in place and never blocks the comparison.
+                val status = when {
+                    trips.isEmpty() -> TransitPlanPageStatus.NO_SERVICE
+                    trips.size == 1 -> TransitPlanPageStatus.ONE_ITINERARY
+                    else -> TransitPlanPageStatus.OK
+                }
+                edit {
+                    it.copy(
+                        trips = trips,
+                        tripsError = if (trips.isEmpty()) uiText("Zde nebyly nalezeny žádné spoje MHD.", "No transit trips found here.") else null,
+                        transitNextCursor = page.nextPageCursor,
+                        transitPrevCursor = page.previousPageCursor,
+                        transitFetchedAtMillis = page.fetchedAtMillis,
+                        transitPageStatus = status,
+                    )
+                }
+                trips.firstOrNull()?.let { first ->
+                    scope.launch {
+                        val completed = withWalkGeometry(first)
+                        if (directions?.destination?.id == destId && transitRequest == req) {
+                            edit { state ->
+                                state.copy(trips = state.trips?.map { if (it.id == completed.id) completed else it })
+                            }
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (directions?.destination?.id != destId || transitRequest != req) return@launch
-                edit { it.copy(trips = emptyList(), tripsError = Connectivity.explain(uiText("Nepodařilo se spojit s plánovačem MHD.", "Couldn't reach the transit planner."))) }
+                // Offline with previously loaded trips keeps them, labeled as cache.
+                val kept = directions?.trips?.takeIf { it.isNotEmpty() }
+                edit {
+                    it.copy(
+                        trips = kept ?: emptyList(),
+                        tripsError = Connectivity.explain(uiText("Nepodařilo se spojit s plánovačem MHD.", "Couldn't reach the transit planner.")),
+                        transitPageStatus = if (kept == null) TransitPlanPageStatus.PROVIDER_FAILURE
+                            else TransitPlanPageStatus.OFFLINE_CACHE,
+                    )
+                }
             } finally {
                 networkDedupe.finish(dedupeKey)
             }
             if (directions?.transit == true) frameRoute()
+        }
+    }
+
+    /**
+     * H1: fetch the next/previous v6 page and merge by verified identity, retaining the picked
+     * trip (index recomputed) and list position. Never auto-loops; explicit taps only.
+     */
+    fun loadTransitPage(cursor: String, later: Boolean) {
+        val d = directions ?: return
+        if (cursor.isBlank()) return
+        val me = d.origin?.location ?: userLatLngForRoute ?: return
+        val plan = RoutePlanning.endpoints(
+            origin = d.origin?.location,
+            destination = d.destination.location,
+            current = me.takeIf { d.origin == null },
+            reversed = d.reversed,
+            stops = emptyList(),
+        ) ?: return
+        val from = plan.from
+        val to = plan.to
+        val destId = d.destination.id
+        val dedupeKey = "transit-page:${d.destination.id}:${d.origin?.id}:${d.transitTime}:${d.arriveBy}:$cursor"
+        if (!networkDedupe.tryStart(dedupeKey)) return
+        transitRequest++
+        val req = transitRequest
+        scope.launch {
+            try {
+                val page = Transitous.planPage(from, to, d.transitTime, d.arriveBy, pageCursor = cursor)
+                if (directions?.destination?.id != destId || transitRequest != req) return@launch
+                if (page == null) {
+                    edit { it.copy(transitPageStatus = TransitPlanPageStatus.PROVIDER_FAILURE) }
+                    return@launch
+                }
+                val current = directions ?: return@launch
+                val keepId = current.pickedTrip?.id
+                val merged = TransitItineraryIdentity.dedupe(
+                    if (later) current.trips.orEmpty() + page.trips else page.trips + current.trips.orEmpty(),
+                )
+                val keepIndex = merged.indexOfFirst { it.id == keepId }.takeIf { it >= 0 } ?: 0
+                val status = when {
+                    merged.isEmpty() -> TransitPlanPageStatus.NO_SERVICE
+                    merged.size == 1 -> TransitPlanPageStatus.ONE_ITINERARY
+                    else -> TransitPlanPageStatus.OK
+                }
+                edit {
+                    it.copy(
+                        trips = merged,
+                        trip = keepIndex,
+                        transitNextCursor = page.nextPageCursor,
+                        transitPrevCursor = page.previousPageCursor,
+                        transitFetchedAtMillis = page.fetchedAtMillis,
+                        transitPageStatus = status,
+                    )
+                }
+                if (directions?.transit == true) frameRoute()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (directions?.destination?.id == destId && transitRequest == req) {
+                    edit { it.copy(transitPageStatus = TransitPlanPageStatus.PROVIDER_FAILURE) }
+                }
+            } finally {
+                networkDedupe.finish(dedupeKey)
+            }
         }
     }
 
@@ -3759,6 +3860,48 @@ class AppModel {
      * reachable stop) to the journey destination. On failure the current itinerary — walking
      * legs included — is left untouched and the rider keeps their started plan.
      */
+    /**
+     * H2: missed-connection recovery from ANY phase (walk/wait/ride): replans from the current
+     * position to the journey destination and swaps the plan only on a genuine provider answer.
+     * The old journey keeps running until the replacement actually lands.
+     */
+    fun offerReplacementTransitJourneys() {
+        val s = transitJourney ?: return
+        if (transitFindingReplacement) return
+        val phase = s.phase ?: return
+        val from = location.last?.takeIf { it.usableForRoute }?.coord ?: phase.from ?: return
+        val destination = s.plan.destination
+        val to = destination?.location ?: phase.to ?: return
+        transitFindingReplacement = true
+        transitStartError = null
+        mapTick++
+        scope.launch {
+            val page = runCatching { Transitous.planPage(from, to, nowMillis()) }.getOrNull()
+            val trips = page?.trips.orEmpty()
+            val useObehy = settings.transitProviderAt(from, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY ||
+                settings.transitProviderAt(to, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY
+            val enriched = if (useObehy && trips.isNotEmpty()) {
+                try { Obehy.enrich(trips) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { trips }
+            } else trips
+            transitFindingReplacement = false
+            val current = transitJourney ?: return@launch
+            if (current.startedAt != s.startedAt || current.phaseIndex != s.phaseIndex) return@launch
+            val trip = enriched.firstOrNull { it.rides.isNotEmpty() }
+            val plan = trip?.let { TransitPhases.build(it, destination = destination) }
+            if (trip == null || plan == null) {
+                transitStartError = NavText.replacementNotFound
+                mapTick++
+                return@launch
+            }
+            transitTransferMargin = TransferMargin.UNKNOWN
+            transitAlightingReminder = null
+            transitJourney = TransitJourneyState(plan, startedAt = s.startedAt)
+            startTransitPhase(transitJourney!!)
+        }
+    }
+
     fun findTransitReplacement() {
         val s = transitJourney ?: return
         val phase = s.phase ?: return

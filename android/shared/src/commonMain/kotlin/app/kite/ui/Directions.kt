@@ -107,9 +107,26 @@ fun DirectionsOverlay(model: AppModel) {
             BottomSheet(model.detent, { model.detent = it }, full, panelKey = "directions:${d?.destination?.id ?: ""}:${if (d?.transit == true) "transit" else d?.mode}", peekHeight = tripPeek(d),
                 minimumHeight = 112.dp,
                 onPeekMeasured = { model.measurePlanPeek(it.value) },
-                fixedAction = if (d != null && !d.transit && d.route != null) {
-                    { if (d.previewOnly) PreviewLine(model, d) else GoButton(model) }
-                } else null,
+                fixedAction = when {
+                    d?.transit == true && d.pickedTrip != null -> {
+                        {
+                            val trip = d.pickedTrip
+                            if (trip != null) {
+                                AuroraPrimaryButton(
+                                    title = NavText.pick("Spustit navigaci", "Start"),
+                                    icon = Icons.Filled.NearMe,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    height = 56.dp,
+                                    onClick = { model.startTransitNavigation(trip) },
+                                )
+                            }
+                        }
+                    }
+                    d != null && !d.transit && d.route != null -> {
+                        { if (d.previewOnly) PreviewLine(model, d) else GoButton(model) }
+                    }
+                    else -> null
+                },
                 topClearance = statusTop + 8.dp + cardHeight + 16.dp,
                 minimumAction = {
                     val dir = model.directions
@@ -117,7 +134,7 @@ fun DirectionsOverlay(model: AppModel) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (dir?.transit == true) "Transit" else "Route", fontSize = 16.sp,
                             fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))
-                        if (dir?.previewOnly != true) {
+                        if (dir?.transit != true && dir?.previewOnly != true) {
                             PillButton("Start", Icons.Filled.Navigation, filled = true) {
                                 val trip = dir?.pickedTrip
                                 if (dir?.transit == true && trip != null) model.startTransitNavigation(trip)
@@ -141,12 +158,9 @@ fun DirectionsOverlay(model: AppModel) {
                     }.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val pickedTrip = d.pickedTrip
-                if (d.transit && pickedTrip != null) {
-                    TransitHeroBanner(model, d, pickedTrip)
-                } else {
-                    EndpointsCard(model, d)
-                }
+                // H2: no pre-trip Board banner / duplicate Start — the endpoints card stays
+                // clean on top and the single Start lives in the sheet's fixed action.
+                EndpointsCard(model, d)
             }
             Box(Modifier.statusBarsPadding().windowInsetsPadding(safeSides).padding(top = 8.dp + cardHeight + 12.dp).padding(horizontal = 16.dp).fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter) {
@@ -180,7 +194,6 @@ fun DirectionsOverlay(model: AppModel) {
     }
 }
 
-/** R04 Transit top header banner: next boarding leg, line chip, stop name, and countdown. */
 @Composable
 private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: TransitTrip) {
     val dark = LocalDark.current
@@ -929,11 +942,11 @@ fun TripHeader(model: AppModel, bodyScroll: androidx.compose.foundation.ScrollSt
                                                 .takeIf { it.size == 2 }?.joinToString(" – "),
                                             "${t.transfers} transfer${if (t.transfers == 1) "" else "s"}",
                                             if (t.realtime) "Live" else "Timetable",
-                                            t.provider.label,
+                                            d.trips?.size?.let { NavText.pick("$it spojení", "$it connections") },
                                         ).joinToString(" · ")
                                     } ?: "Finding departures…",
                                     fontSize = 13.sp, fontWeight = FontWeight.Medium, color = secondaryText,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             CircleIconButton(Icons.Filled.ZoomOutMap,
@@ -2123,152 +2136,114 @@ private fun clock(t: Long) = Fmt.time(t)
 /** The Transit tab: each trip as a row of line chips with its times, the picked one's legs below. */
 @Composable
 fun TransitBody(model: AppModel, state: DirectionsState) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val hereName = state.origin?.name ?: "Your location"
-        Text(
-            listOf(
-                if (state.reversed) state.destination.name else hereName,
-                if (state.reversed) hereName else state.destination.name,
-            ).joinToString(" → "),
-            fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        // C7: transit and road modes share one schedule control and one state.
-        TripScheduleControl(model, state)
-    }
     val trips = state.trips
-    when {
-        trips != null && trips.isNotEmpty() -> {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val bestIndex = trips.indices.minByOrNull { trips[it].durationSeconds } ?: 0
-                trips.forEachIndexed { i, t ->
-                    Box(Modifier.tap { model.selectTrip(i) }) {
-                        TripRow(model, t, t.id == state.pickedTrip?.id, i == bestIndex)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TripScheduleControl(model, state)
+        when {
+            trips == null -> Row(Modifier.padding(vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text(state.tripsError ?: "Finding departures…", color = secondaryText, maxLines = 2)
+            }
+            trips.isEmpty() -> Text(
+                state.tripsError ?: NavText.pick("Zde nebyly nalezeny žádné spoje MHD.", "No transit trips found here."),
+                fontSize = KType.subheadline, color = secondaryText, modifier = Modifier.padding(vertical = 16.dp),
+            )
+            else -> {
+                val rows = remember(trips, state.arriveBy) { TransitComparison.rows(trips, state.arriveBy) }
+                val axisMax = remember(rows) { TransitTimeline.axisMaxSeconds(rows.map { it.trip }) }
+                Text(
+                    NavText.pick("${rows.size} spojení", "${rows.size} connections") +
+                        if (state.transitPageStatus == TransitPlanPageStatus.ONE_ITINERARY)
+                            " · " + NavText.pick("jediné dostupné", "only available")
+                        else "",
+                    fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText,
+                )
+                if (state.transitPageStatus == TransitPlanPageStatus.OFFLINE_CACHE ||
+                    state.transitFetchedAtMillis != null && state.transitPageStatus == TransitPlanPageStatus.PARTIAL
+                ) {
+                    Text(
+                        NavText.pick("Spojení z mezipaměti (offline).", "Connections from offline cache."),
+                        fontSize = KType.caption, color = secondaryText, maxLines = 2,
+                    )
+                }
+                rows.forEach { row ->
+                    val tripIndex = trips.indexOfFirst { it.id == row.trip.id }
+                    TripRow(
+                        model = model,
+                        row = row,
+                        picked = row.trip.id == state.pickedTrip?.id,
+                        axisMaxSeconds = axisMax,
+                    ) {
+                        if (tripIndex >= 0) model.selectTrip(tripIndex)
                     }
                 }
+                // Earlier/Later paging retains list position and the picked trip (AppModel).
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton(
+                        NavText.pick("Dříve", "Earlier"), Icons.Filled.ArrowBack,
+                    ) {
+                        state.transitPrevCursor?.let { model.loadTransitPage(it, later = false) }
+                    }
+                    PillButton(
+                        NavText.pick("Později", "Later"), Icons.Filled.ArrowForward,
+                        filled = true,
+                    ) {
+                        state.transitNextCursor?.let { model.loadTransitPage(it, later = true) }
+                    }
+                }
+                state.pickedTrip?.let { t ->
+                    Text("Steps", fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.padding(top = 6.dp))
+                    TransitSteps(model, t)
+                }
+                val sources = trips.map { it.provider.label }.distinct()
+                Text(
+                    (if (trips.any { it.realtime }) NavText.liveTimes else NavText.timetable) +
+                        NavText.pick(" · ze zdroje ", " · from ") + (
+                        if (sources.size <= 1) trips.firstOrNull()?.provider?.label.orEmpty()
+                        else NavText.pick("Automaticky (", "Automatic (") + sources.joinToString(" + ") + ")"
+                        ),
+                    fontSize = KType.caption, color = secondaryText,
+                )
+                state.transitFetchedAtMillis?.let { fetched ->
+                    Text(
+                        NavText.pick("Aktualizováno ", "Updated ") + Fmt.time(fetched),
+                        fontSize = KType.caption, color = secondaryText, maxLines = 1,
+                    )
+                }
             }
-            state.pickedTrip?.let { t ->
-                Text("Steps", fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, modifier = Modifier.padding(top = 6.dp))
-                TransitSteps(model, t)
+        }
+    }
+}
+
+/** H2 shared-axis timeline: walk / wait / ride segments on one common time axis. */
+@Composable
+private fun TransitTimelineBar(trip: TransitTrip, axisMaxSeconds: Double) {
+    val dark = LocalDark.current
+    val segments = remember(trip.id) { TransitTimeline.segments(trip) }
+    if (segments.isEmpty()) return
+    Row(
+        Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp))
+            .background(Vela.chip(dark)),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        segments.forEach { segment ->
+            val leg = trip.legs.getOrNull(segment.legIndex)
+            val color = when (segment.kind) {
+                TransitTimelineKind.WALK -> Color(0xFF94A3B8).copy(alpha = 0.75f)
+                TransitTimelineKind.WAIT -> Color(0xFF64748B).copy(alpha = 0.35f)
+                TransitTimelineKind.RIDE -> leg?.let {
+                    Color(0xFF000000 or TransitStyle.mapColor(it, dark))
+                } ?: Color(0xFF64748B)
             }
-            val sources = state.trips.map { it.provider.label }.distinct().joinToString(" + ")
-            Text("Timetables from ${sources.ifEmpty { "Transitous" }}", fontSize = KType.caption, color = secondaryText, modifier = Modifier.padding(top = 4.dp))
+            Box(
+                Modifier.weight(segment.fractionOf(axisMaxSeconds).toFloat()).fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp)).background(color),
+            )
         }
-        trips == null -> Row(Modifier.padding(vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Text("Finding transit…", color = secondaryText)
-        }
-        else -> Text(state.tripsError ?: "No transit trips found.", color = secondaryText, modifier = Modifier.padding(vertical = 20.dp))
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun TripRow(model: AppModel, trip: TransitTrip, picked: Boolean, best: Boolean = false) {
-    val dark = LocalDark.current
-    val timing = TransitTimingRules.of(trip)
-    val startName = trip.legs.firstOrNull { !it.isWalk }?.fromName
-        ?: trip.legs.firstOrNull()?.fromName.orEmpty()
-    val endName = trip.legs.lastOrNull { !it.isWalk }?.toName
-        ?: trip.legs.lastOrNull()?.toName.orEmpty()
-    Column(
-        Modifier.fillMaxWidth()
-            .auroraCard(RoundedCornerShape(18.dp), selected = picked)
-            .then(
-                if (picked && dark) Modifier.background(Aurora.accent(dark).copy(alpha = 0.12f))
-                else Modifier,
-            )
-            .padding(horizontal = 13.dp, vertical = 11.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                val a = trip.depart; val b = trip.arrive
-                if (a != null && b != null) Text(
-                    "${clock(a)} – ${clock(b)}",
-                    fontSize = KType.subheadline, fontWeight = FontWeight.SemiBold, color = primaryText,
-                )
-                Text(
-                    listOfNotNull(startName.takeIf { it.isNotBlank() }, endName.takeIf { it.isNotBlank() }).joinToString(" → "),
-                    fontSize = KType.caption2, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (best) Text("Best", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Color.White,
-                modifier = Modifier.clip(CircleShape).background(Aurora.accent(dark)).padding(horizontal = 8.dp, vertical = 3.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                Text(Fmt.duration(trip.durationSeconds), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = primaryText)
-                Text("total", fontSize = KType.caption2, color = secondaryText)
-            }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}", fontSize = KType.caption, color = secondaryText)
-            if (timing.materialWait) {
-                Text(
-                    "Wait ${Fmt.shortDuration(timing.waitSeconds)} · ride ${Fmt.shortDuration(timing.rideSeconds)}",
-                    fontSize = KType.caption2, color = Aurora.violet(dark),
-                )
-            }
-            if (trip.realtime) Text("Live", fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Vela.open)
-            else Text("Timetable", fontSize = KType.caption2, color = secondaryText)
-            trip.rides.firstOrNull()?.delayMinutes?.let { late ->
-                Text(if (late > 0) "$late min late" else if (late < 0) "${-late} min early" else "On time",
-                    fontSize = KType.caption2, color = if (late > 1) Vela.closed else Vela.open)
-            }
-            Text("· ${trip.provider.label}", fontSize = KType.caption2, color = secondaryText)
-            trip.note?.let { Text("· $it", fontSize = KType.caption2, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        }
-        // The whole shape of the journey, compact enough for the reduced sheet.
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            trip.legs.forEachIndexed { i, leg ->
-                val previous = trip.legs.getOrNull(i - 1)
-                val previousArrive = previous?.arrive
-                val depart = leg.depart
-                if (i == 0 && !leg.isWalk && timing.firstWaitSeconds >= 60.0) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Schedule, null, tint = Aurora.violet(dark), modifier = Modifier.size(14.dp))
-                        Text("Wait ${kotlin.math.round(timing.firstWaitSeconds / 60.0).toLong()} min",
-                            fontSize = KType.caption2, color = Aurora.violet(dark))
-                    }
-                }
-                if (i > 0 && previousArrive != null && depart != null && depart - previousArrive >= 60_000) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Schedule, null, tint = Aurora.violet(dark), modifier = Modifier.size(14.dp))
-                        Text("Wait ${kotlin.math.round((depart - previousArrive) / 60_000.0).toLong()} min",
-                            fontSize = KType.caption2, color = Aurora.violet(dark))
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (i > 0) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = secondaryText, modifier = Modifier.size(12.dp))
-                    if (leg.isWalk) {
-                        val transfer = trip.legs.drop(i + 1).any { !it.isWalk }
-                        Icon(Icons.AutoMirrored.Filled.DirectionsWalk, null, tint = secondaryText, modifier = Modifier.size(16.dp))
-                        Text(
-                            (if (transfer) "Transfer " else "Walk ") +
-                                "${kotlin.math.round(leg.durationSeconds / 60).toLong()} min",
-                            fontSize = KType.caption2, color = secondaryText,
-                        )
-                    } else {
-                        Box(Modifier.tap { model.openTransitLine(leg.tripId, trip) }) { LineChip(leg) }
-                        Text("${kotlin.math.round(leg.durationSeconds / 60).toLong()} min", fontSize = KType.caption2, color = secondaryText)
-                    }
-                }
-            }
-        }
-        if (picked) {
-            AuroraPrimaryButton(
-                title = if (trip.cancelled) "Cancelled · choose another" else "Start navigation",
-                icon = Icons.Filled.Navigation,
-                subtitle = "Walk → wait → ride → get off",
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                height = 46.dp,
-            ) {
-                if (trip.cancelled) model.notice = "Choose another trip from the list."
-                else model.startTransitNavigation(trip)
-            }
-        }
-    }
-}
-
-/** Whole-service detail opened from a plan chip, an itinerary leg or a departure. */
 @Composable
 fun TransitLineSheet(model: AppModel, state: TransitLineState) {
     val dark = LocalDark.current
@@ -2730,9 +2705,102 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
 }
 
 @Composable
+fun TripRow(
+    model: AppModel,
+    row: TransitComparisonRow,
+    picked: Boolean,
+    axisMaxSeconds: Double,
+    onSelect: () -> Unit,
+) {
+    val trip = row.trip
+    val dark = LocalDark.current
+    val firstRide = trip.rides.firstOrNull()
+    val leaveIn = row.leaveInMinutes(nowMillis())
+    val summary = listOfNotNull(
+        listOfNotNull(row.departMillis?.let { clock(it) }, row.arriveMillis?.let { clock(it) })
+            .takeIf { it.size == 2 }?.joinToString(" → "),
+        Fmt.duration(row.totalSeconds),
+        leaveIn?.let { if (it == 0L) NavText.pick("Odjezd teď", "Leave now") else NavText.pick("Odjezd za $it min", "Leave in $it min") },
+        "${trip.transfers} ${NavText.pick("přestupů", "transfers")}",
+        firstRide?.fromName,
+        firstRide?.headsign?.let { "→ $it" },
+    ).joinToString(" · ")
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(if (picked && dark) Aurora.accent(dark).copy(alpha = 0.12f) else Color.Transparent)
+            .border(1.5.dp, if (picked) Aurora.accent(dark) else Aurora.border(dark), RoundedCornerShape(18.dp))
+            .tap(onSelect)
+            .semantics {
+                selected = picked
+                contentDescription = (if (picked) "Selected, " else "") + summary
+            }
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    listOfNotNull(row.departMillis?.let { clock(it) }, row.arriveMillis?.let { clock(it) })
+                        .takeIf { it.size == 2 }?.joinToString(" → ") ?: Fmt.duration(row.totalSeconds),
+                    fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1,
+                )
+                Text(
+                    listOfNotNull(
+                        Fmt.duration(row.totalSeconds),
+                        "${trip.transfers} ${NavText.pick("přestupů", "transfers")}",
+                        if (row.walkSeconds > 0) NavText.pick(
+                            "pěšky ${Fmt.shortDuration(row.walkSeconds)}",
+                            "${Fmt.shortDuration(row.walkSeconds)} walk",
+                        ) else null,
+                    ).joinToString(" · "),
+                    fontSize = 13.sp, color = secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (leaveIn != null) {
+                Text(
+                    if (leaveIn == 0L) NavText.pick("Odjezd teď", "Leave now")
+                    else NavText.pick("Za $leaveIn min", "In $leaveIn min"),
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    color = Aurora.accent(dark), maxLines = 1,
+                )
+            }
+        }
+        TransitTimelineBar(trip, axisMaxSeconds)
+        Text(
+            listOfNotNull(
+                firstRide?.fromName,
+                firstRide?.headsign?.let { "→ $it" },
+                firstRide?.fromPlatform?.let { NavText.pick("nástupiště", "platform") + " $it" },
+                if (trip.realtime) NavText.liveTimes else NavText.timetable,
+                firstRide?.delayMinutes?.let { late ->
+                    if (late > 0) "+$late min" else if (late < 0) "${late} min" else NavText.pick("na čas", "on time")
+                },
+            ).joinToString(" · "),
+            fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        if (row.badges.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                row.badges.forEach { badge ->
+                    Text(
+                        when (badge) {
+                            TransitBadge.FASTEST -> NavText.pick("Nejrychlejší", "Fastest")
+                            TransitBadge.FEWEST_CHANGES -> NavText.pick("Nejméně přestupů", "Fewest changes")
+                            TransitBadge.LEAST_WALKING -> NavText.pick("Nejméně chůze", "Least walking")
+                        },
+                        fontSize = KType.caption2, fontWeight = FontWeight.Bold, color = Color.White,
+                        modifier = Modifier.clip(CircleShape).background(Aurora.accent(dark)).padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun TransitSteps(model: AppModel, trip: TransitTrip) {
     val dark = LocalDark.current
     val timing = TransitTimingRules.of(trip)
+    var expandedStops by remember(trip.id) { mutableStateOf<Set<Int>>(emptySet()) }
     fun times(t: Long?, text: String) = t?.let { "${clock(it)}  $text" } ?: text
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         trip.legs.forEachIndexed { idx, leg ->
@@ -2747,6 +2815,20 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {
                         times(wait.from, "Wait ${Fmt.duration(wait.seconds)}") + " at ${wait.atName}",
                         fontSize = KType.caption, color = Aurora.violet(dark),
                     )
+                    // H2: usable transfer margin from actual walk + departure constraints.
+                    val prevWalk = trip.legs.getOrNull(idx - 1)?.takeIf { it.isWalk }
+                    val prevArrive = (if (prevWalk != null) trip.legs.getOrNull(idx - 2) else trip.legs.getOrNull(idx - 1))?.arrive
+                    when (TransitTransferPolicy.margin(prevArrive, leg.depart, prevWalk?.durationSeconds ?: 0.0)) {
+                        TransitTransferMargin.TIGHT -> Text(
+                            NavText.pick("Těsný přestup", "Tight transfer"),
+                            fontSize = KType.caption, fontWeight = FontWeight.Bold, color = Color(0xFFB45309),
+                        )
+                        TransitTransferMargin.MISSED -> Text(
+                            NavText.pick("Přestup nestihnete", "Connection missed"),
+                            fontSize = KType.caption, fontWeight = FontWeight.Bold, color = Vela.closed,
+                        )
+                        TransitTransferMargin.COMFORTABLE -> Unit
+                    }
                 }
             }
             val legColor = if (leg.isWalk) secondaryText else Color(0xFF000000 or TransitStyle.baseColor(leg))
@@ -2775,7 +2857,33 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {
                             leg.depart?.let { Text(clock(it), fontSize = KType.subheadline, fontWeight = FontWeight.Bold, color = primaryText) }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${leg.stops} stop${if (leg.stops == 1) "" else "s"} · ${Fmt.duration(leg.durationSeconds)}", fontSize = KType.caption, color = secondaryText)
+                            leg.fromPlatform?.let { platform ->
+                                Text(
+                                    NavText.pick("nástupiště", "platform") + " $platform",
+                                    fontSize = KType.caption, fontWeight = FontWeight.SemiBold, color = primaryText,
+                                )
+                            }
+                            if (leg.cancelled) {
+                                Text(
+                                    NavText.pick("Zrušeno", "Cancelled"),
+                                    fontSize = KType.caption, fontWeight = FontWeight.Bold, color = Vela.closed,
+                                )
+                            }
+                            leg.scheduledDepart?.let { scheduled ->
+                                if (leg.depart != null && scheduled != leg.depart) {
+                                    Text(
+                                        NavText.pick("plán ", "scheduled ") + clock(scheduled),
+                                        fontSize = KType.caption, color = secondaryText,
+                                    )
+                                }
+                            }
+                            Text(
+                                "${leg.stops} stop${if (leg.stops == 1) "" else "s"} · ${Fmt.duration(leg.durationSeconds)}",
+                                fontSize = KType.caption, color = secondaryText,
+                                modifier = Modifier.tap {
+                                    expandedStops = if (idx in expandedStops) expandedStops - idx else expandedStops + idx
+                                },
+                            )
                             leg.delayMinutes?.let { late ->
                                 Text(
                                     if (late > 0) "+$late min late" else if (late < 0) "${-late} min early" else "On time",
@@ -2783,6 +2891,18 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (late > 1) Vela.closed else Aurora.mint(dark),
                                 )
+                            }
+                        }
+                        if (idx in expandedStops && leg.stopTimes.size > 2) {
+                            Column(Modifier.padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                leg.stopTimes.drop(1).dropLast(1).forEach { stop ->
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(stop.name, fontSize = KType.caption, color = secondaryText, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        (stop.realtime ?: stop.scheduled)?.let {
+                                            Text(clock(it), fontSize = KType.caption, color = secondaryText)
+                                        }
+                                    }
+                                }
                             }
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

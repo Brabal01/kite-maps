@@ -1355,6 +1355,17 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
                 }
                 val warning = model.transitStartError
                     ?: if (phase.cancelled) "Cancelled by the provider" else if (missed) "This departure has left" else null
+                // H2: tight-transfer guidance while walking to the connection (once per state).
+                val transferAdvice = remember(journey.phaseIndex, now) {
+                    TransitGuidanceAdvice.transferWarning(journey, now)
+                }
+                if (transferAdvice == TransitTransferMargin.TIGHT && !missed) {
+                    Text(
+                        NavText.pick("Těsný přestup — pospěšte si", "Tight connection — hurry"),
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFFE0A3),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (warning != null) Text(warning, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFFD1D1))
                 else if (model.transitPhaseLoading) Text("Planning the walk…", fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f))
                 else if (walkGps?.kind == GpsStatusKind.UNCERTAIN) {
@@ -1406,6 +1417,12 @@ fun TransitJourneyOverlay(model: AppModel, journey: TransitJourneyState) {
                 height = 48.dp,
                 onClick = action.second,
             )
+            if (TransitGuidanceAdvice.offerReplacement(journey, now) && phase.kind != TransitPhaseKind.RIDE) {
+                PillButton(NavText.findReplacement, Icons.Filled.Refresh, filled = true,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    model.offerReplacementTransitJourneys()
+                }
+            }
             if (phase.kind == TransitPhaseKind.RIDE && TransferMarginPolicy.needsReplacement(model.transitTransferMargin)) {
                 if (model.transitFindingReplacement) {
                     Text(

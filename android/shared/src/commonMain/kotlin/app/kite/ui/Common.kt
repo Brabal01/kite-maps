@@ -269,8 +269,11 @@ fun BottomSheet(
         (frozenContentHeight + if (fixedAction == null) 0 else frozenActionHeight).toDp().value
     }
     val bodyAllowed = SheetReveal.showsBody(liveDp.value, layoutMinimum.value)
-    var bodyEverShown by remember(panelKey) { mutableStateOf(false) }
-    LaunchedEffect(bodyAllowed) { if (bodyAllowed) bodyEverShown = true }
+    // Photo 7 root cause: on a panelKey switch while already above MINIMUM, bodyAllowed
+    // stays true so a bodyAllowed-only effect never re-fires and the body stayed hidden
+    // forever (empty navy void). Seed from the CURRENT allowance and key the effect by panel.
+    var bodyEverShown by remember(panelKey) { mutableStateOf(bodyAllowed) }
+    LaunchedEffect(panelKey, bodyAllowed) { if (bodyAllowed) bodyEverShown = true }
     val bodyVisible = bodyEverShown && bodyAllowed
     val bodyViewport = SheetReveal.bodyViewportDp(liveDp.value, headerDp)
     val minimum = SheetReveal.showsMinimumAction(reveal) && minimumAction != null

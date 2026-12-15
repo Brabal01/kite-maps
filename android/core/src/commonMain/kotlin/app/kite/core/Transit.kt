@@ -150,7 +150,7 @@ data class TransitTrip(
 object Transitous {
     const val base = "https://api.transitous.org"
     private val client = Http.client(25)
-    private val headers = mapOf("User-Agent" to "Kite-Maps-Android (https://github.com/matteofx1/kite-maps)")
+    private val headers = mapOf("User-Agent" to "Kite-Maps-iOS/0.8.2 (https://github.com/Brabal01/kite-maps)")
 
     fun planURL(from: LatLng, to: LatLng, max: Int = 5, timeMillis: Long? = null, arriveBy: Boolean = false): String {
         var s = "$base/api/v1/plan?fromPlace=${from.lat.plain()},${from.lng.plain()}&toPlace=${to.lat.plain()},${to.lng.plain()}&numItineraries=$max"
@@ -166,6 +166,53 @@ object Transitous {
         val r = Http.get(planURL(from, to, timeMillis = timeMillis, arriveBy = arriveBy), headers, client)
         if (r.code != 200) throw KiteError.http(r.code)
         return parse(r.body)
+    }
+
+    /** H1: versioned MOTIS v6 plan URL with cursor paging (Earlier/Later, never auto-looped). */
+    fun planPageURL(
+        from: LatLng,
+        to: LatLng,
+        max: Int = 5,
+        timeMillis: Long? = null,
+        arriveBy: Boolean = false,
+        pageCursor: String? = null,
+    ): String {
+        var s = "$base/api/v6/plan?fromPlace=${from.lat.plain()},${from.lng.plain()}&toPlace=${to.lat.plain()},${to.lng.plain()}&numItineraries=$max"
+        if (timeMillis != null) {
+            s += "&time=" + Instant.fromEpochMilliseconds(timeMillis).toString().replace(Regex("\\.\\d+Z$"), "Z")
+            if (arriveBy) s += "&arriveBy=true"
+        }
+        if (!pageCursor.isNullOrBlank()) s += "&pageCursor=${urlEnc(pageCursor)}"
+        return s
+    }
+
+    /** H1: one v6 page (null on provider/network failure); cursors retained for paging. */
+    suspend fun planPage(
+        from: LatLng,
+        to: LatLng,
+        timeMillis: Long? = null,
+        arriveBy: Boolean = false,
+        pageCursor: String? = null,
+    ): TransitPlanPage? {
+        val r = Http.getOrNull(
+            planPageURL(from, to, timeMillis = timeMillis, arriveBy = arriveBy, pageCursor = pageCursor),
+            headers, client,
+        ) ?: return null
+        if (r.code != 200) return null
+        return parsePage(r.body, nowMillis())
+    }
+
+    /** Parses a v6 page body; itinerary/leg shapes share the v1 mapper with v6 fallbacks. */
+    fun parsePage(data: ByteArray, fetchedAtMillis: Long = nowMillis()): TransitPlanPage {
+        val root = Json.obj(data)
+        val trips = parse(data)
+        return TransitPlanPage(
+            trips = trips,
+            nextPageCursor = (root?.get("nextPageCursor") as? String)?.takeIf { it.isNotBlank() },
+            previousPageCursor = (root?.get("previousPageCursor") as? String)?.takeIf { it.isNotBlank() },
+            fetchedAtMillis = fetchedAtMillis,
+            status = if (trips.isEmpty()) TransitPlanPageStatus.EMPTY else TransitPlanPageStatus.OK,
+        )
     }
 
     /** Whole-service trip details are cached by provider trip id; live results shorter than timetable. */
@@ -539,8 +586,9 @@ object Transitous {
     fun parse(data: ByteArray): List<TransitTrip> {
         val its = Json.obj(data)?.get("itineraries").asMaps() ?: return emptyList()
         val trips = its.mapNotNull { itinerary(it) }
-        val seen = HashSet<String>()
-        return trips.filter { seen.add(it.rides.joinToString(",") { r -> r.line } + "${(it.depart ?: 0) / 1000}") }
+        // H1: verified-identity dedupe (stop sequence/service/trip/boarding/times), so
+        // different departures on one line survive and one run never shows twice.
+        return TransitItineraryIdentity.dedupe(trips)
     }
 
     private fun itinerary(it: Map<String, Any?>): TransitTrip? {
@@ -559,8 +607,9 @@ object Transitous {
         val mode = l["mode"] as? String ?: ""
         val from = l["from"].asMap() ?: emptyMap()
         val to = l["to"].asMap() ?: emptyMap()
-        val start = date(l["startTime"])
-        val end = date(l["endTime"])
+        // v1 names first; v6 (MOTIS v2.11.4 TripSegment) departure/arrival fallbacks.
+        val start = date(l["startTime"]) ?: date(l["departure"]) ?: date(l["scheduledDeparture"])
+        val end = date(l["endTime"]) ?: date(l["arrival"]) ?: date(l["scheduledArrival"])
         val dur = l["duration"].num() ?: if (start != null && end != null) (end - start) / 1000.0 else 0.0
         val out = TransitLeg(TransitLeg.Vehicle.of(mode) == TransitLeg.Vehicle.WALK, mode, fromName = from["name"] as? String ?: "",
             toName = to["name"] as? String ?: "", depart = start, arrive = end, durationSeconds = dur,
@@ -584,8 +633,8 @@ object Transitous {
         out.toStopId = (to["stopId"] as? String)
         out.fromPlatform = (from["platform"] as? String) ?: (from["stopCode"] as? String)
         out.toPlatform = (to["platform"] as? String) ?: (to["stopCode"] as? String)
-        out.scheduledDepart = date(l["scheduledStartTime"]) ?: date(from["scheduledDeparture"])
-        out.scheduledArrive = date(l["scheduledEndTime"]) ?: date(to["scheduledArrival"])
+        out.scheduledDepart = date(l["scheduledStartTime"]) ?: date(l["scheduledDeparture"]) ?: date(from["scheduledDeparture"])
+        out.scheduledArrive = date(l["scheduledEndTime"]) ?: date(l["scheduledArrival"]) ?: date(to["scheduledArrival"])
         out.realtime = l["realTime"] == true
         out.cancelled = l["cancelled"] == true || l["tripCancelled"] == true
         if (out.isWalk) return out

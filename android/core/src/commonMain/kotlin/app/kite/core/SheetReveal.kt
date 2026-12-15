@@ -48,6 +48,13 @@ object SheetReveal {
     fun showsBody(liveHeightDp: Float, minimumDp: Float): Boolean =
         liveHeightDp > minimumDp.coerceAtLeast(0f) + MINIMUM_BODY_DP
 
+    /**
+     * H1/Photo 7 regression: after a panelKey switch the ever-shown latch must follow the
+     * CURRENT allowance immediately (true stays true across keys), never wait for a change.
+     */
+    fun nextEverShown(wasEverShown: Boolean, bodyAllowed: Boolean): Boolean =
+        wasEverShown || bodyAllowed
+
     /** The actual room left for the body under the measured header at this live height. */
     fun bodyViewportDp(liveHeightDp: Float, headerDp: Float): Float =
         (liveHeightDp - headerDp.coerceAtLeast(0f)).coerceAtLeast(0f)
