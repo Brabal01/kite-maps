@@ -82,7 +82,6 @@ fun SavedPage(model: AppModel) {
         AuroraTopVeil(height = 156.dp)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = KSpace.md).padding(top = 8.dp, bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            KiteBrandHeader(compact = true)
             Text("Saved places", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, modifier = Modifier.padding(horizontal = 2.dp))
             Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MineTile(model, Icons.Filled.Home, Vela.routeBlue, "Home", s.home, PickKind.HOME, ::go, ::distance) {
@@ -431,7 +430,6 @@ fun SettingsPage(model: AppModel) {
     Box(Modifier.fillMaxSize().background(Aurora.canvas(dark))) {
         AuroraTopVeil(height = 156.dp)
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            KiteBrandHeader(compact = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             if (screen == SettingsSection.MENU) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = KSpace.md).padding(top = 2.dp, bottom = 8.dp),
@@ -2788,7 +2786,7 @@ fun LayersSheet(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Vela.chip(dark))
                     .tap {
                         transitExpanded = !transitExpanded
-                        if (transitExpanded && (s.transitLines || s.transitVehicles)) model.transitFilterOpen = true
+                        if (transitExpanded && model.transitPanel.enabledLayers.isNotEmpty()) model.openTransitPanel()
                     }
                     .semantics {
                         contentDescription = if (transitExpanded) {
@@ -2824,8 +2822,7 @@ fun LayersSheet(
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DataLayerRow(SettingsText.pick("Linky", "Lines", lang), lineStatus,
                         LayerFeatureRoles.lines, s.transitLines) {
-                        s.transitLines = it
-                        if (it) model.transitFilterOpen = true
+                        model.setTransitLayerEnabled(TransitMapLayer.LINES, it)
                     }
                     if (s.transitLines) {
                         TransitModeChipRow(
@@ -2840,8 +2837,7 @@ fun LayersSheet(
                     }
                     DataLayerRow(SettingsText.pick("Vozidla živě", "Live vehicles", lang), liveStatus,
                         LayerFeatureRoles.liveVehicles, s.transitVehicles) {
-                        s.transitVehicles = it
-                        if (it) model.transitFilterOpen = true
+                        model.setTransitLayerEnabled(TransitMapLayer.LIVE_VEHICLES, it)
                     }
                     if (s.transitVehicles) {
                         if (s.transitSource == TransitProvider.TRANSITOUS) {
@@ -2858,7 +2854,12 @@ fun LayersSheet(
                         !s.transitStops -> SettingsText.pick("Vypnuto", "Off", lang)
                         zoom != null && zoom < TransitLayers.STOP_MIN_ZOOM -> SettingsText.pick("Přibližte", "Zoom in", lang)
                         else -> SettingsText.pick("Zapnuto", "On", lang)
-                    }, LayerFeatureRoles.stops, s.transitStops) { s.transitStops = it }
+                    }, LayerFeatureRoles.stops, s.transitStops) {
+                        model.setTransitLayerEnabled(TransitMapLayer.STOPS, it)
+                    }
+                    if (s.transitStops) {
+                        TransitModeChipRow(s.transitStopModes) { s.transitStopModes = it }
+                    }
                 }
                 if (s.transitLines && lineNote != null) {
                     Text(lineNote, fontSize = KType.caption2, color = secondaryText)
@@ -2908,6 +2909,7 @@ fun LayersSheet(
                         "transitStops" -> s.transitStops = value
                         "transitVehicles" -> s.transitVehicles = value
                     }
+                    model.syncTransitPanelFromSettings()
                 }
                 model.mapTick++
             }

@@ -237,7 +237,10 @@ fun PlaceBody(model: AppModel, place: Place) {
             place.source == "google" -> "Place details from Google · Map: ${AppSettings.mapEngine.label}"
             else -> "Place data © OpenStreetMap contributors · Map: ${AppSettings.mapEngine.label}"
         }
-        Text(attribution, fontSize = KType.caption, color = secondaryText)
+        Text(
+            attribution, fontSize = KType.caption, color = secondaryText,
+            modifier = Modifier.padding(bottom = 24.dp),
+        )
     }
 }
 

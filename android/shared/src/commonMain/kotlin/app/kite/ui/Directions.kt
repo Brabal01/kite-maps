@@ -677,6 +677,7 @@ fun TripHeader(model: AppModel) {
     val dark = LocalDark.current
     val picked = d.route
     if (!d.transit && picked != null) {
+        var showAiAsk by remember { mutableStateOf(false) }
         val bestSec = d.current.minOfOrNull { it.durationSeconds } ?: picked.durationSeconds
         val saved = AppSettings.isSaved(d.destination)
         // C4: one comparison model for planning cards and live alternatives. Deltas are always
@@ -702,26 +703,29 @@ fun TripHeader(model: AppModel) {
         }
         Column(Modifier.padding(horizontal = KSpace.md).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ModeTabs(model, d)
-            // V2 A2: compact natural-language plan entry + why-this-route explanation.
-            // The proposal applies only after explicit confirmation in its chips card;
-            // the explanation text is always computed in code from these comparison rows.
-            KiteAiAskRow(model, SettingsText.pick("Např. Domů přes lékárnu, bez mýtného", "e.g. Home via a pharmacy, avoid tolls")) {
-                model.askKiteAiPlan(it)
+            // A2 polish: first-open peek stays clean — the NL ask row is tucked behind the
+            // toolbar sparkle action and only expands on explicit tap.
+            if (showAiAsk) {
+                KiteAiAskRow(model, SettingsText.pick("Např. Domů přes lékárnu, bez mýtného", "e.g. Home via a pharmacy, avoid tolls")) {
+                    model.askKiteAiPlan(it)
+                }
+                KiteAiProposalCard(model)
             }
-            KiteAiProposalCard(model)
-            val explainRevision = (d.destination.id + "|" + d.selected + "|" +
-                d.current.joinToString(",") { it.id }).hashCode().toLong()
-            PillButton(
-                SettingsText.pick("Proč jet tudy?", "Why this route?"),
-                Icons.Filled.AutoAwesome,
-            ) { model.explainAlternatives(comparisons.values.toList(), picked.id, explainRevision) }
-            KiteAiExplainCard(model.kiteAi.explanation, explainRevision)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
                     Text(NavText.pick("Cíl trasy", "Route to"), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = primaryText, maxLines = 1)
                     Text(d.destination.name, fontSize = 13.sp, color = secondaryText, maxLines = 2, lineHeight = 17.sp, overflow = TextOverflow.Ellipsis)
                 }
+                CircleIconButton(
+                    Icons.Filled.AutoAwesome,
+                    Modifier.semantics {
+                        contentDescription = SettingsText.pick(
+                            "Zeptejte se Kite AI v přirozeném jazyce",
+                            "Ask Kite AI in natural language",
+                        )
+                    },
+                ) { showAiAsk = !showAiAsk }
                 RouteOptionsButton(model)
                 CircleIconButton(Icons.Filled.ZoomOutMap,
                     Modifier.semantics { contentDescription = NavText.pick("Zobrazit celou trasu", "Show the whole route") }) { model.fitPlannedRoute() }
@@ -1095,6 +1099,15 @@ fun TripBody(model: AppModel) {
                         schedule = d.schedule, dwellSeconds = d.totalDwellSeconds,
                     ).associateBy { it.routeId }
                 }
+                // V2 A2 polish: why-this-route lives in the body, not the first-open header.
+                // Text is always computed in code from these comparison rows.
+                val explainRevision = (d.destination.id + "|" + d.selected + "|" +
+                    d.current.joinToString(",") { it.id }).hashCode().toLong()
+                PillButton(
+                    SettingsText.pick("Proč jet tudy?", "Why this route?"),
+                    Icons.Filled.AutoAwesome,
+                ) { model.explainAlternatives(comparisons.values.toList(), r.id, explainRevision) }
+                KiteAiExplainCard(model.kiteAi.explanation, explainRevision)
                 // C7 lives in the scrollable body (like C6 stops), so the first-open peek —
                 // route cards + Start — keeps its checkpoint-1 bounds untouched.
                 TripScheduleControl(model, d)

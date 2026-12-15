@@ -140,6 +140,16 @@ object AppSettings {
         },
         { e, v -> e.putStringSet("transitVehicleModes", v.map { it.key }.toSet()) })
     /**
+     * B2: Stops have their own mode filter, independent of the Lines filter above. Until the
+     * user touches it every known mode is shown; an explicit clear really means no stops.
+     */
+    var transitStopModes: Set<TransitFilterMode> by Pref("transitStopModes",
+        { p ->
+            if (!p.contains("transitStopModes")) TransitFilterMode.entries.toSet()
+            else TransitFilterMode.ofKeys(p.getStringSet("transitStopModes").orEmpty())
+        },
+        { e, v -> e.putStringSet("transitStopModes", v.map { it.key }.toSet()) })
+    /**
      * Automatic is the default for new installs. Existing stored `obehy`/`transitous` values are
      * read unchanged and are never migrated to Automatic.
      */

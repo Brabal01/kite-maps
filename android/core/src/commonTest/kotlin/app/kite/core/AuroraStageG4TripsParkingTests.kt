@@ -246,9 +246,9 @@ class AuroraStageG4TripsParkingTests {
         // after the G-4 block; the block itself is unchanged and still precedes them.
         assertEquals(
             listOf("privateMode", "tripHistory", "parkingTimer", "parkingNote", "evProfile", "placeCollections", "travelMode"),
-            keys.subList(keys.lastIndex - 11, keys.lastIndex - 4),
+            keys.subList(keys.lastIndex - 12, keys.lastIndex - 5),
         )
-        assertEquals("offlineRegions", keys[keys.lastIndex - 12])
+        assertEquals("offlineRegions", keys[keys.lastIndex - 13])
         assertEquals("false", SettingsPreferenceContract.spec("privateMode")?.defaultValue)
         assertEquals("[]", SettingsPreferenceContract.spec("tripHistory")?.defaultValue)
         assertEquals("null", SettingsPreferenceContract.spec("parkingTimer")?.defaultValue)

@@ -345,13 +345,13 @@ class AuroraStageG6GpxCollectionsTravelSimTests {
         assertEquals(
             listOf(
                 "placeCollections", "travelMode", "navMetrics", "locationMarkerStyle",
-                "aiEnabled", "aiEngine", "aiWifiOnly",
+                "aiEnabled", "aiEngine", "aiWifiOnly", "transitStopModes",
             ),
-            keys.takeLast(7),
+            keys.takeLast(8),
         )
         assertEquals("[]", SettingsPreferenceContract.spec("placeCollections")?.defaultValue)
         assertEquals("off", SettingsPreferenceContract.spec("travelMode")?.defaultValue)
-        assertEquals("evProfile", keys[keys.lastIndex - 7])
+        assertEquals("evProfile", keys[keys.lastIndex - 8])
         assertTrue(SettingsPreferenceContract.validate())
     }
 }

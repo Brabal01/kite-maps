@@ -169,6 +169,8 @@ class AuroraStageFSettingsTests {
             "navMetrics", "locationMarkerStyle",
             // V2 A1 optional additions (AI off until explicit opt-in; historical keys unchanged).
             "aiEnabled", "aiEngine", "aiWifiOnly",
+            // V2 B2 optional addition (Stops' own mode filter; historical keys unchanged).
+            "transitStopModes",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
@@ -200,6 +202,7 @@ class AuroraStageFSettingsTests {
         assertEquals("false", SettingsPreferenceContract.spec("aiEnabled")?.defaultValue)
         assertEquals("AUTO_LOCAL", SettingsPreferenceContract.spec("aiEngine")?.defaultValue)
         assertEquals("true", SettingsPreferenceContract.spec("aiWifiOnly")?.defaultValue)
+        assertEquals("all", SettingsPreferenceContract.spec("transitStopModes")?.defaultValue)
         // The historical speeding toggle stays the one canonical key (default off).
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
         assertNull(SettingsPreferenceContract.spec("speedLimitAlert"))

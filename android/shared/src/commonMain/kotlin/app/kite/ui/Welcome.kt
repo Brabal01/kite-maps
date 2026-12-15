@@ -104,7 +104,6 @@ fun WelcomeScreen() {
             skipLabel = SettingsText.pick("Přeskočit", "Skip", SettingsText.language),
             onSkip = { skip() },
         ) {
-            KiteBrandHeader()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(OnboardingPolicy.stepTitle(OnboardingPolicy.STEP_SOURCE, czech),
                     fontSize = 30.sp, lineHeight = 35.sp, fontWeight = FontWeight.Bold, color = primaryText)
@@ -148,7 +147,6 @@ fun WelcomeScreen() {
                 skipLabel = SettingsText.pick("Přeskočit", "Skip", SettingsText.language),
                 onSkip = { skip() },
             ) {
-                KiteBrandHeader()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(OnboardingPolicy.stepTitle(OnboardingPolicy.STEP_PERMISSIONS, czech),
                         fontSize = 30.sp, lineHeight = 35.sp, fontWeight = FontWeight.Bold, color = primaryText)

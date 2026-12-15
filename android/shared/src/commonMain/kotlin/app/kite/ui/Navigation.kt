@@ -387,10 +387,6 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                 .onSizeChanged { model.navHeaderHeightDp = it.height / density.density + statusInset.value }
                 .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (h >= 780.dp && !tight && !nav.arrived && mainAlert == null && !gpsStatus.visible &&
-                    model.navPlace == null && fontScale <= 1.15f) {
-                    KiteBrandHeader(Modifier.padding(start = 2.dp), compact = true)
-                }
                 if (nav.arrived) {
                     ArrivedCard(nav.destination.name, if (nav.route.mode == TravelMode.DRIVE) ({ model.saveParking(ParkingSaveContext.FINAL_ARRIVAL) }) else null,
                         note = if (nav.wazeWarned > 0) "Waze drivers warned you about ${nav.wazeWarned} report${if (nav.wazeWarned == 1) "" else "s"} on the way" else null) {

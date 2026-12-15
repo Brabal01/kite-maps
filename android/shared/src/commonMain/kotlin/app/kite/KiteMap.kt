@@ -1258,7 +1258,7 @@ class KiteMap(private val model: AppModel) {
         } else emptyList()
         val owned = if (s.transitStops || model.transitLine != null) emptyList() else lineOwnedStopItems()
         val shown = TransitLayers.dedupeStops(standalone + owned, map?.cameraPosition?.target)
-        val filter = s.transitFilterModes.map { it.key }.sorted().joinToString(",")
+        val filter = s.transitStopModes.map { it.key }.sorted().joinToString(",")
         val labels = TransitLayers.stopLabelLimitForZoom(zoom)
         val shownIds = shown.joinToString(",") { stop -> stop.pinId + ":" + TransitLayers.stopGlyph(stop.modes).key }
         val key = "${s.transitStops}:$filter:${transitStopsVersion}:${transitLineStopsVersion}:$shownIds:$labels"
@@ -1936,7 +1936,8 @@ class KiteMap(private val model: AppModel) {
         }
         val cap = limit ?: TransitLayers.stopLimitForZoom(model.map?.cameraPosition?.zoom ?: 0.0)
         val inView = TransitLayers.dedupeStops(TransitLayers.stopsInView(transitStops, bounds), center)
-            .filter { TransitLayers.matches(model.settings.transitFilterModes, TransitLayers.modesOf(it)) }
+            // B2: Stops answer to their own mode filter, never the Lines filter.
+            .filter { TransitLayers.matches(model.settings.transitStopModes, TransitLayers.modesOf(it)) }
         // Interchange/endpoint stops survive the density cap and earn labels first in both
         // engines; nearest remains the tiebreak, so uncrowded views look as before.
         return rankedStops(inView, center, cap = cap, owned = false)

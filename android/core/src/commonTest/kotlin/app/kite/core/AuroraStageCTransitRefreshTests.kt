@@ -185,19 +185,24 @@ class AuroraStageCTransitRefreshTests {
 
     @Test
     fun filterCloseAndReopenDecisions() {
-        // X on the live-vehicle target switches the layer itself off...
-        assertTrue(transitFilterCloseTurnsVehiclesOff(activeTargetIsVehicles = true))
-        // ...X on the lines target only closes the strip.
-        assertFalse(transitFilterCloseTurnsVehiclesOff(activeTargetIsVehicles = false))
+        // B2 supersedes the Stage C coupled decisions: X (closePanel) NEVER disables a layer,
+        // and enabling from Layers opens the panel focused on that layer. The full state
+        // machine lives in TransitLayerPanelTests; pin the two headline rules here too.
+        val allOn = TransitLayerPanelState(
+            enabledLayers = TransitMapLayer.entries.toSet(),
+            editTarget = TransitMapLayer.LIVE_VEHICLES,
+            panelOpen = true,
+        )
+        val closed = TransitLayerPanelPolicy.closePanel(allOn)
+        assertEquals(allOn.enabledLayers, closed.enabledLayers)
+        assertEquals(allOn.editTarget, closed.editTarget)
+        assertFalse(closed.panelOpen)
+        assertTrue(closed.eyeVisible)
 
-        // Auto-open only on off->on transitions: the X switch-off (vehicles true->false,
-        // lines staying on) must not reopen the strip it just closed.
-        assertFalse(transitFilterShouldOpen(linesWas = true, vehiclesWas = true, linesNow = true, vehiclesNow = false))
-        assertFalse(transitFilterShouldOpen(linesWas = true, vehiclesWas = false, linesNow = true, vehiclesNow = false))
-        // Layers -> Live vehicles ON again reopens the strip over the preserved modes.
-        assertTrue(transitFilterShouldOpen(linesWas = true, vehiclesWas = false, linesNow = true, vehiclesNow = true))
-        assertTrue(transitFilterShouldOpen(linesWas = false, vehiclesWas = false, linesNow = true, vehiclesNow = false))
-        assertTrue(transitFilterShouldOpen(linesWas = false, vehiclesWas = false, linesNow = false, vehiclesNow = true))
+        val opened = TransitLayerPanelPolicy.enableLayer(closed, TransitMapLayer.STOPS)
+        assertTrue(opened.panelOpen)
+        assertEquals(TransitMapLayer.STOPS, opened.editTarget)
+        assertEquals(allOn.enabledLayers, opened.enabledLayers)
     }
 
     @Test

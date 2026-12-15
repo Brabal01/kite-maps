@@ -74,22 +74,39 @@ fun BrowseOverlay(model: AppModel) {
     val focus = LocalFocusManager.current
     val hasSheet = model.selected != null || model.results.isNotEmpty()
     val idle = !hasSheet && !focused
-    // Turning a transit layer back on is an explicit request for the filter strip.
-    // Turning one off (including the strip's own X on Live vehicles) must not reopen
-    // a strip the user just closed, so only off->on transitions open it.
-    var filterWasLines by remember { mutableStateOf(false) }
-    var filterWasVehicles by remember { mutableStateOf(false) }
-    LaunchedEffect(s.transitLines, s.transitVehicles) {
-        if (transitFilterShouldOpen(filterWasLines, filterWasVehicles, s.transitLines, s.transitVehicles)) {
-            model.transitFilterOpen = true
+    // B2: the transit panel state lives solely in AppModel.transitPanel (pure core policy).
+    // Settings written elsewhere (e.g. a wholesale Layers reset) re-sync into it here, but
+    // pans/refreshes/coverage never reopen or dismiss it — only explicit user actions do.
+    LaunchedEffect(s.transitLines, s.transitStops, s.transitVehicles) {
+        val enabled = buildSet {
+            if (s.transitVehicles) add(TransitMapLayer.LIVE_VEHICLES)
+            if (s.transitLines) add(TransitMapLayer.LINES)
+            if (s.transitStops) add(TransitMapLayer.STOPS)
+        }
+        if (enabled != model.transitPanel.enabledLayers) {
+            val current = model.transitPanel
+            model.transitPanel = current.copy(
+                enabledLayers = enabled,
+                editTarget = if (current.editTarget in enabled) current.editTarget
+                else TransitMapLayer.firstEnabled(enabled),
+                panelOpen = current.panelOpen && enabled.isNotEmpty(),
+            )
         }
         // F3: turning the Vehicles layer off clears the inspected/followed vehicle.
         if (!s.transitVehicles) model.clearSelectedVehicle()
-        filterWasLines = s.transitLines
-        filterWasVehicles = s.transitVehicles
     }
-    // B4: panning the exploration map hides secondary chrome (brand/category/transit strip);
+    // B1: place-sheet expansion owns the top chrome (measured live fraction, hysteresis in core).
+    var placeChromeHidden by remember { mutableStateOf(false) }
+    var searchChromeHeightDp by remember { mutableStateOf(54.dp) }
+    SideEffect {
+        placeChromeHidden = PlaceSheetChromePolicy.shouldHide(
+            if (model.selected != null) model.placeSheetFraction else 0f,
+            placeChromeHidden,
+        )
+    }
+    // B4: panning the exploration map hides secondary chips;
     // SearchBar, attribution and the restore pill stay. Sheets/search always bring it back.
+    // (The transit panel is NOT part of generic chrome anymore — see TransitLayerPanel.)
     var chromeHidden by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(model.browsePanTick) {
         if (model.browsePanTick > 0 && ChromePolicy.shouldAutoHide(hasSheet, focused, model.nav != null)) chromeHidden = true
@@ -111,7 +128,6 @@ fun BrowseOverlay(model: AppModel) {
         var sheetMeasuredDp by remember { mutableStateOf(0.dp) }
         var homeStackDp by remember { mutableStateOf(0.dp) }
         var topChromeDp by remember { mutableStateOf(0.dp) }
-        val showBrand = !focused && !chromeHidden && full >= 680.dp && !wide && !hasSheet && density.fontScale <= 1.35f
         val tallSheet = hasSheet && sheetMeasuredDp >= full * 0.65f
         val bottomObstruction = when {
             hasSheet -> sheetMeasuredDp + 14.dp
@@ -149,9 +165,10 @@ fun BrowseOverlay(model: AppModel) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         if (compactRail) {
-                            if (!showBrand && freeRailDp >= 118.dp) MoreMapControls(model)
+                            if (freeRailDp >= 118.dp) MoreMapControls(model)
                         } else {
                             MapFab(Icons.Outlined.Layers) { model.showLayers = true }
+                            MoreMapControls(model)
                             if (s.parkingButton || s.parking != null) {
                                 MapFab(Icons.Filled.LocalParking, tint = if (s.parking != null) Aurora.accent(dark) else null) {
                                     val p = s.parking
@@ -229,6 +246,7 @@ fun BrowseOverlay(model: AppModel) {
                     key(place.id) {
                         BottomSheet(model.detent, { model.detent = it }, full, panelKey = "place:${place.id}", peekHeight = 240.dp,
                             minimumHeight = 112.dp,
+                            onLiveFraction = { model.placeSheetFraction = it },
                             minimumAction = {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -249,6 +267,7 @@ fun BrowseOverlay(model: AppModel) {
                 } else {
                     BottomSheet(model.detent, { model.detent = it }, full, panelKey = "results", peekHeight = 230.dp,
                         minimumHeight = 96.dp,
+                        onLiveFraction = { model.placeSheetFraction = it },
                         minimumAction = {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -271,15 +290,26 @@ fun BrowseOverlay(model: AppModel) {
                 .padding(top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (showBrand) {
-                KiteBrandHeader(Modifier.padding(horizontal = KSpace.md), trailing = { MoreMapControls(model) })
+            // B1: no brand row on map surfaces (identity lives in the app icon + About).
+            // MoreMapControls now lives only in the side rail — one reachable place, no
+            // duplicate ellipsis. The search chrome unmounts (height reserved, no jump)
+            // as the place sheet rises over it, restoring exactly as it lowers.
+            if (placeChromeHidden) {
+                Box(Modifier.fillMaxWidth().height(searchChromeHeightDp))
+            } else {
+                Box(Modifier.onSizeChanged { searchChromeHeightDp = (it.height / density.density).dp }) {
+                    SearchBar(
+                        model = model,
+                        focused = focused,
+                        onFocus = { model.searchFocused = it },
+                        unfocus = { focus.clearFocus(); model.searchFocused = false },
+                    )
+                }
             }
-            SearchBar(
-                model = model,
-                focused = focused,
-                onFocus = { model.searchFocused = it },
-                unfocus = { focus.clearFocus(); model.searchFocused = false },
-            )
+            // Sharing notices are scoped to the share flow and never float over the sheet.
+            if (!placeChromeHidden) {
+                model.shareNotice?.let { share -> NoticeBanner(share) { model.clearShareNotice() } }
+            }
             // C1: voice search denied/restricted/unavailable says why and offers Settings,
             // while the field below stays ready for typing.
             if (!focused) model.voiceIssue?.let { issue -> VoiceIssueNotice(issue) { model.voiceIssue = null } }
@@ -297,10 +327,29 @@ fun BrowseOverlay(model: AppModel) {
                     }
                 }
             }
-            if ((s.transitLines || s.transitVehicles || s.transitStops) && model.transitFilterOpen && !focused && !chromeHidden) {
-                TransitModeFilterBar(model)
+            // B2: the transit panel answers only to its own state (never chromeHidden/pan).
+            // A focused keyboard reclaims the space temporarily; the intent is preserved.
+            if (model.transitPanel.panelOpen && model.transitPanel.enabledLayers.isNotEmpty() && !focused) {
+                TransitLayerPanelBar(model)
             }
-            if (hasSheet && !focused && !chromeHidden) {
+            // B2 transit eye: visible exactly when layers run and the panel is hidden.
+            // One tap restores the panel with the prior edit target and filters.
+            if (model.transitPanel.eyeVisible && !focused && !placeChromeHidden) {
+                Row(Modifier.fillMaxWidth().padding(end = KSpace.sm), horizontalArrangement = Arrangement.End) {
+                    Box(
+                        Modifier.size(44.dp).glass(CircleShape).tap { model.openTransitPanel() }
+                            .semantics {
+                                contentDescription = SettingsText.pick(
+                                    "Zobrazit filtry MHD", "Show transit filters",
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.DirectionsTransit, "Show transit filters", tint = primaryText, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+            if (hasSheet && !focused && !chromeHidden && !placeChromeHidden) {
                 QuickCategoryChipRow(model)
             }
             if (focused) {
@@ -312,7 +361,7 @@ fun BrowseOverlay(model: AppModel) {
                     PillButton("Search here", Icons.Filled.Search, filled = true) { model.searchHereNow() }
                 }
             }
-            if (n != null && !focused) NoticeBanner(n) { model.notice = null }
+            if (n != null && !focused && !placeChromeHidden) NoticeBanner(n) { model.notice = null }
             if (n != null) LaunchedEffect(n, Connectivity.online) {
                 if (n.startsWith("No internet") && Connectivity.online) { model.notice = null; return@LaunchedEffect }
                 kotlinx.coroutines.delay(if (n.startsWith("Saved") || n.startsWith("Parking spot saved") ||
@@ -560,13 +609,6 @@ private fun HomeTransportModeRow(
     }
 }
 
-private enum class TransitFilterTarget { LINES, VEHICLES }
-
-private fun TransitFilterTarget.label(lang: AppLanguage): String = when (this) {
-    TransitFilterTarget.LINES -> SettingsText.pick("Linky", "Lines", lang)
-    TransitFilterTarget.VEHICLES -> SettingsText.pick("Vozidla živě", "Live vehicles", lang)
-}
-
 private fun TransitFilterMode.localizedLabel() = SettingsText.pick(when (this) {
     TransitFilterMode.TRAM -> "Tramvaj"
     TransitFilterMode.BUS -> "Autobus"
@@ -812,161 +854,6 @@ fun TransitModeChipRow(
     }
 }
 
-/**
- * The top transit-mode filter strip. Lines default to explicit opt-in; Live vehicles have their
- * own independent set. Tapping a chip adds its mode, tapping it again removes it. Closing the
- * strip keeps the choice.
- */
-@Composable
-private fun TransitModeFilterBar(model: AppModel) {
-    val s = AppSettings
-    val dark = LocalDark.current
-    val lang = SettingsText.language
-    val both = s.transitLines && s.transitVehicles
-    // Boolean state is saveable on both Compose targets; the enum is derived below.
-    var vehicleTarget by rememberSaveable { mutableStateOf(!s.transitLines) }
-    LaunchedEffect(s.transitLines, s.transitVehicles) {
-        if (!s.transitLines && s.transitVehicles) vehicleTarget = true
-        else if (!s.transitVehicles && s.transitLines) vehicleTarget = false
-    }
-    val target = if ((vehicleTarget || !s.transitLines) && s.transitVehicles) TransitFilterTarget.VEHICLES else TransitFilterTarget.LINES
-    val selected = if (target == TransitFilterTarget.LINES) s.transitFilterModes else s.transitVehicleModes
-    val vehicles = target == TransitFilterTarget.VEHICLES
-    val options = if (both) TransitFilterTarget.entries else listOf(target)
-    val closeLabel = if (vehicles) SettingsText.pick("Vypnout živá vozidla", "Turn off live vehicles", lang)
-        else SettingsText.pick("Zavřít filtr", "Close filter", lang)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-        .glass(KRadius.panel).padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            for (option in options) {
-                val active = target == option
-                val isLive = option == TransitFilterTarget.VEHICLES
-                val selectedColor = if (isLive) Color(0xFF007369) else Color(0xFF2456CE)
-                val label = option.label(lang)
-                val ink = if (active) Color.White else primaryText
-                Row(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
-                    .background(if (active) selectedColor else Vela.chip(dark))
-                    .then(if (both) Modifier.selectable(active) { vehicleTarget = isLive } else Modifier)
-                    .padding(horizontal = 4.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
-                    Icon(if (isLive) Icons.Filled.DirectionsBus else Icons.Filled.AltRoute,
-                        null, tint = ink, modifier = Modifier.size(18.dp))
-                    Text(label, color = ink, fontWeight = FontWeight.Bold, fontSize = 14.sp,
-                        lineHeight = 17.sp, textAlign = TextAlign.Center, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                }
-            }
-            Box(Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark)).tap {
-                if (transitFilterCloseTurnsVehiclesOff(vehicles)) {
-                    s.transitVehicles = false
-                    model.map?.let { model.kiteMap?.loadTransitVehicles(it) }
-                }
-                model.transitFilterOpen = false
-            }, contentAlignment = Alignment.Center) {
-                Icon(if (vehicles) Icons.Filled.PowerSettingsNew else Icons.Filled.Close,
-                    closeLabel, tint = primaryText, modifier = Modifier.size(20.dp))
-            }
-        }
-        // B3: Stops and Departures join Lines/Live vehicles in one legible transit control.
-        // Stops is its own layer switch; Departures arms the stop layer and points at a stop
-        // (boards still open from the stop itself — no fake data, filters preserved).
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
-                .background(if (s.transitStops) Color(0xFF2456CE) else Vela.chip(dark))
-                .tap { s.transitStops = !s.transitStops }
-                .semantics { this.selected = s.transitStops }
-                .padding(horizontal = 4.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
-                Icon(Icons.Filled.Place, null, tint = if (s.transitStops) Color.White else primaryText, modifier = Modifier.size(18.dp))
-                Text(SettingsText.pick("Zastávky", "Stops", lang), color = if (s.transitStops) Color.White else primaryText,
-                    fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
-                if (s.transitStops) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
-            }
-            Row(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
-                .background(Vela.chip(dark))
-                .tap {
-                    s.transitStops = true
-                    model.notice = SettingsText.pick("Klepněte na zastávku pro odjezdy", "Tap a stop to see departures", lang)
-                }
-                .padding(horizontal = 4.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
-                Icon(Icons.Filled.Schedule, null, tint = primaryText, modifier = Modifier.size(18.dp))
-                Text(SettingsText.pick("Odjezdy", "Departures", lang), color = primaryText,
-                    fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
-            }
-        }
-        // Genuine live state (B3): every input comes from the real vehicle store/feed state —
-        // fetch jobs, fresh/stale counts, provider coverage and the zoom floor — classified by
-        // the pure core resolver so loading/stale/empty/zoom/no-feed/unavailable stay distinct.
-        if (vehicles) {
-            val kiteMap = model.kiteMap
-            val liveCount = kiteMap?.transitVehicleLiveCount ?: 0
-            val staleCount = kiteMap?.transitVehicleStaleCount ?: 0
-            val note = kiteMap?.transitVehicleNote
-            val ageSec = kiteMap?.transitVehicleFreshestAgeMs?.let { it / 1000 }
-            val zoomTooLow = (model.map?.cameraPosition?.zoom?.let { it < 10 } == true) ||
-                note?.startsWith("Zoom in") == true
-            val status = TransitControl.resolve(
-                enabled = s.transitVehicles,
-                loading = kiteMap?.transitVehicleLoading == true,
-                liveCount = liveCount,
-                staleOnly = liveCount == 0 && staleCount > 0,
-                hasUsableSource = s.transitSource != TransitProvider.TRANSITOUS &&
-                    note?.contains("Outside Oběhy") != true,
-                failed = note?.contains("unavailable") == true || note?.contains("rate limited") == true,
-                zoomTooLow = zoomTooLow,
-            )
-            val freshSuffix = if (ageSec != null && ageSec < 120) " · ${ageSec}s" else ""
-            val statusText = when (status) {
-                TransitControlStatus.OFF -> SettingsText.pick("Živá vozidla vypnuta", "Live vehicles off", lang)
-                TransitControlStatus.LOADING -> SettingsText.pick("Načítám živá vozidla…", "Loading live vehicles…", lang)
-                TransitControlStatus.LIVE -> SettingsText.pick("Živě: $liveCount vozidel$freshSuffix", "$liveCount live vehicles$freshSuffix", lang)
-                TransitControlStatus.STALE -> SettingsText.pick("Jen zastaralá vozidla ($staleCount)", "Stale vehicles only ($staleCount)", lang)
-                TransitControlStatus.ZOOM_IN -> note ?: SettingsText.pick("Přibližte pro živá vozidla", "Zoom in for live vehicles", lang)
-                TransitControlStatus.EMPTY -> note ?: SettingsText.pick("V tomto pohledu žádná živá vozidla", "No live vehicles in this view", lang)
-                TransitControlStatus.UNAVAILABLE -> note ?: SettingsText.pick("Živá vozidla nejsou dostupná", "Live vehicles unavailable", lang)
-                TransitControlStatus.NO_FEED -> note ?: SettingsText.pick("Živý zdroj není k dispozici", "No live vehicle feed", lang)
-            }
-            Text(statusText, fontSize = KType.caption, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        key(target) {
-            TransitModeChipRow(
-                selected,
-                colorMode = if (vehicles) TransitLineColorMode.BY_TRANSPORT_TYPE else s.transitLineColorMode,
-                onChange = {
-                    if (vehicles) s.transitVehicleModes = it else model.setTransitFilterModes(it)
-                },
-                onIsolate = if (vehicles) null else { mode -> model.isolateTransitMode(mode) },
-                isolatedMode = if (vehicles) null else model.transitIsolatedMode,
-                onRestoreSelection = if (vehicles) null else ({ model.restoreTransitModes() }),
-            )
-            if (!vehicles) {
-                TransitLineColorModeSwitch(model)
-                if (model.transitFocusedLineKey != null) {
-                    Row(
-                        Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Vela.chip(dark))
-                            .tap { model.clearTransitLineFocus() }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Icons.Filled.Clear, null, tint = secondaryText, modifier = Modifier.size(16.dp))
-                        Text(
-                            SettingsText.pick("Zrušit zaměření linky", "Clear line focus"),
-                            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = primaryText, maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 internal fun transitFilterIcon(mode: TransitFilterMode): ImageVector = when (mode) {
     TransitFilterMode.TRAM -> Icons.Filled.Tram
     TransitFilterMode.BUS -> Icons.Filled.DirectionsBus
@@ -1030,10 +917,13 @@ private fun MoreMapControls(model: AppModel) {
                 leadingIcon = { Icon(Icons.Outlined.Layers, null) },
                 onClick = { menu = false; model.showLayers = true },
             )
-            if (s.transitLines || s.transitVehicles) {
-                DropdownMenuItem(text = { Text(if (model.transitFilterOpen) "Hide transit filters" else "Show transit filters") },
+            if (model.transitPanel.enabledLayers.isNotEmpty()) {
+                DropdownMenuItem(text = { Text(if (model.transitPanel.panelOpen) "Hide transit filters" else "Show transit filters") },
                     leadingIcon = { Icon(Icons.Filled.Tram, null) },
-                    onClick = { menu = false; model.transitFilterOpen = !model.transitFilterOpen })
+                    onClick = {
+                        menu = false
+                        if (model.transitPanel.panelOpen) model.closeTransitPanel() else model.openTransitPanel()
+                    })
             }
             if (s.parkingButton || s.parking != null) {
                 DropdownMenuItem(

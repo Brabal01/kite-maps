@@ -325,60 +325,6 @@ fun KiteTheme(content: @Composable () -> Unit) {
 val primaryText: Color @Composable get() = Aurora.textPrimary(LocalDark.current)
 val secondaryText: Color @Composable get() = Aurora.textSecondary(LocalDark.current)
 
-/** Folded kite with four contrasting facets. */
-@Composable
-fun KiteEmblem(size: Dp = 26.dp, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(size).clearAndSetSemantics {}) {
-        val w = this.size.width
-        val h = this.size.height
-        fun facet(a: Offset, b: Offset, c: Offset, color: Color) {
-            drawPath(Path().apply {
-                moveTo(a.x, a.y)
-                lineTo(b.x, b.y)
-                lineTo(c.x, c.y)
-                close()
-            }, color)
-        }
-        val north = Offset(w * 0.79f, 0f)
-        val west = Offset(w * 0.04f, h * 0.34f)
-        val east = Offset(w * 0.98f, h * 0.60f)
-        val south = Offset(w * 0.27f, h)
-        val hub = Offset(w * 0.54f, h * 0.47f)
-        facet(north, west, hub, Color(0xFF52E7FF))
-        facet(north, hub, east, Color(0xFF19A3FF))
-        facet(west, hub, south, Color(0xFF1660F6))
-        facet(hub, east, south, Color(0xFF805CFF))
-    }
-}
-
-@Composable
-fun KiteBrandHeader(
-    modifier: Modifier = Modifier,
-    compact: Boolean = false,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    val dark = LocalDark.current
-    val fontSize = if (compact) 19.sp else 23.sp
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        KiteEmblem(size = if (compact) 22.dp else 26.dp)
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Kite", fontSize = fontSize, fontWeight = FontWeight.Bold, color = Aurora.textPrimary(dark), maxLines = 1)
-            Text(
-                "Maps",
-                fontSize = fontSize,
-                fontWeight = FontWeight.Normal,
-                color = if (dark) Color(0xFFA6C4FC) else Aurora.textSecondary(false),
-                maxLines = 1,
-            )
-        }
-        trailing?.invoke()
-    }
-}
-
 /** Static 3-layer Aurora top veil (soft rose/violet + turquoise atmospheric glow) without intercepting touches. */
 @Composable
 fun AuroraTopVeil(height: Dp = 164.dp, modifier: Modifier = Modifier) {

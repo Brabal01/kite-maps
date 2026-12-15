@@ -1,6 +1,7 @@
 package app.kite
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -572,8 +573,55 @@ class AppModel {
     private var selectedTripAt = 0L
     private var planningGestureAt = 0L
     var showLayers by mutableStateOf(false)
-    /** The top transit-mode strip stays available while Lines is on until the user closes it. */
-    var transitFilterOpen by mutableStateOf(true)
+    /**
+     * B2: the one transit layer panel owner. Enabled layers, edit target, and panel
+     * visibility are independent of generic map chrome; settings booleans mirror
+     * [TransitLayerPanelState.enabledLayers] on every transition (see [applyTransitPanel]).
+     */
+    var transitPanel by mutableStateOf(
+        TransitLayerPanelPolicy.restore(settings.transitLines, settings.transitStops, settings.transitVehicles),
+    )
+    /** B1: live place-sheet height fraction of full (reported by BottomSheet; 0 = none). */
+    var placeSheetFraction by mutableFloatStateOf(0f)
+
+    fun applyTransitPanel(next: TransitLayerPanelState) {
+        val vehiclesChanged = next.isEnabled(TransitMapLayer.LIVE_VEHICLES) !=
+            transitPanel.isEnabled(TransitMapLayer.LIVE_VEHICLES)
+        transitPanel = next
+        settings.transitVehicles = next.isEnabled(TransitMapLayer.LIVE_VEHICLES)
+        settings.transitLines = next.isEnabled(TransitMapLayer.LINES)
+        settings.transitStops = next.isEnabled(TransitMapLayer.STOPS)
+        if (!settings.transitVehicles) clearSelectedVehicle()
+        if (vehiclesChanged) map?.let { kiteMap?.loadTransitVehicles(it) }
+    }
+
+    /** Re-reads the persisted layer toggles (e.g. after a wholesale Layers reset). */
+    fun syncTransitPanelFromSettings() {
+        val restored = TransitLayerPanelPolicy.restore(
+            settings.transitLines, settings.transitStops, settings.transitVehicles,
+        )
+        transitPanel = restored.copy(panelOpen = transitPanel.panelOpen && restored.enabledLayers.isNotEmpty())
+    }
+
+    fun setTransitLayerEnabled(layer: TransitMapLayer, enabled: Boolean) = applyTransitPanel(
+        if (enabled) TransitLayerPanelPolicy.enableLayer(transitPanel, layer)
+        else TransitLayerPanelPolicy.disableLayer(transitPanel, layer),
+    )
+
+    fun tapTransitTab(layer: TransitMapLayer) =
+        applyTransitPanel(TransitLayerPanelPolicy.tapTab(transitPanel, layer))
+
+    fun turnOffTransitTarget() =
+        applyTransitPanel(TransitLayerPanelPolicy.turnOffCurrentTarget(transitPanel))
+
+    /** X hides ONLY the panel: layers, feeds, selected vehicle, and filters are untouched. */
+    fun closeTransitPanel() {
+        transitPanel = TransitLayerPanelPolicy.closePanel(transitPanel)
+    }
+
+    fun openTransitPanel(focus: TransitMapLayer? = null) {
+        transitPanel = TransitLayerPanelPolicy.openPanel(transitPanel, focus)
+    }
     var tab by mutableStateOf(AppTab.MAP)
     /** Live Waze reports in view, for the "Live from Waze" chip; null until Waze answers. */
     var wazeLiveCount by mutableStateOf<Int?>(null)
@@ -1107,6 +1155,8 @@ class AppModel {
         selected = null
         searching = false
         notice = null
+        shareNotice = null
+        placeSheetFraction = 0f
         voiceIssue = null
     }
 
@@ -1161,6 +1211,7 @@ class AppModel {
     fun select(place: Place, focus: Boolean = true) {
         dismissCorridorChoices()
         cancelPendingRecenter()
+        shareNotice = null
         var p = place
         settings.addRecentPlace(place)
         if (p.distanceMeters == null) userLatLng?.let { p = p.copy(distanceMeters = it.distanceTo(p.location)) }
@@ -1853,6 +1904,18 @@ class AppModel {
     fun pickKiteAiDestination(place: Place) {
         val current = kiteAi.proposal ?: return
         kiteAi.proposal = current.withChosenDestination(place)
+    }
+
+    /** A2 polish: tapping a proposal chip edits it (mode cycles, avoidance clears, via removes, schedule cycles). */
+    fun editKiteAiChip(chip: TripAssistantChip) {
+        val current = kiteAi.proposal ?: return
+        kiteAi.proposal = when (chip.kind) {
+            TripAssistantChipKind.MODE -> current.cycleMode()
+            TripAssistantChipKind.AVOID -> current.clearAvoidance(chip.label)
+            TripAssistantChipKind.VIA -> current.removeVia(chip.label)
+            TripAssistantChipKind.SCHEDULE -> current.cycleSchedule()
+            else -> current
+        }
     }
 
     /**
@@ -4210,10 +4273,17 @@ class AppModel {
     /** G7: opt-in live trip share session (local contract only — see TripSharingPolicy). */
     var liveTripShare by mutableStateOf<LiveTripShareSession?>(null); private set
 
+    /**
+     * B1: sharing-flow notices only. Scoped to the active share flow: set by share actions,
+     * cleared on revoke, navigation end, search clear, or place selection change — never
+     * left floating over an unrelated place sheet.
+     */
+    var shareNotice by mutableStateOf<String?>(null); private set
+
     fun startLiveTripShare(recipient: String, durationMinutes: Int?, untilArrival: Boolean) {
         val n = nav ?: return
         if (SimulationIsolationPolicy.blocksLiveSharing(simulation.active)) {
-            notice = if (AppSettings.appLanguage == AppLanguage.CS) {
+            shareNotice = if (AppSettings.appLanguage == AppLanguage.CS) {
                 "Sdílení je během simulace blokováno."
             } else {
                 "Sharing is blocked while simulating."
@@ -4231,7 +4301,7 @@ class AppModel {
             generation = (liveTripShare?.generation ?: 0L) + 1L,
         )
         if (session == null) {
-            notice = if (settings.privateMode) {
+            shareNotice = if (settings.privateMode) {
                 LiveTripShareCoordinator.blockedInPrivateMode(AppSettings.appLanguage == AppLanguage.CS)
             } else if (AppSettings.appLanguage == AppLanguage.CS) {
                 "Zadejte příjemce a dobu sdílení."
@@ -4242,12 +4312,17 @@ class AppModel {
             return
         }
         liveTripShare = session
-        notice = LiveTripShareCoordinator.backendExplanation(AppSettings.appLanguage == AppLanguage.CS)
+        shareNotice = LiveTripShareCoordinator.backendExplanation(AppSettings.appLanguage == AppLanguage.CS)
         mapTick++
+    }
+
+    fun clearShareNotice() {
+        shareNotice = null
     }
 
     fun revokeLiveTripShare() {
         liveTripShare = liveTripShare?.let { LiveTripShareCoordinator.revoke(it) }
+        shareNotice = null
         mapTick++
     }
 
@@ -4693,6 +4768,7 @@ class AppModel {
         // D6 overlays opened over guidance must never outlive the guidance itself.
         showNavSettings = false
         addingNavStop = false
+        shareNotice = null
         if (transitJourney != null) {
             endTransitJourney()
             return

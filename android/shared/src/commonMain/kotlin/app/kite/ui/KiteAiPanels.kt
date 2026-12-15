@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,9 +157,20 @@ fun KiteAiProposalCard(model: AppModel) {
         if (proposal != null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 proposal.chips().forEach { chip ->
+                    val editable = chip.kind in setOf(
+                        TripAssistantChipKind.MODE, TripAssistantChipKind.AVOID,
+                        TripAssistantChipKind.VIA, TripAssistantChipKind.SCHEDULE,
+                    )
                     Box(
                         Modifier.clip(CircleShape)
                             .background(Vela.chip(dark))
+                            .then(if (editable) Modifier.tap { model.editKiteAiChip(chip) } else Modifier)
+                            .semantics {
+                                if (editable) {
+                                    contentDescription = chipDisplayLabel(chip.kind, chip.label) + ", " +
+                                        SettingsText.pick("klepnutím upravit", "tap to edit")
+                                }
+                            }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(

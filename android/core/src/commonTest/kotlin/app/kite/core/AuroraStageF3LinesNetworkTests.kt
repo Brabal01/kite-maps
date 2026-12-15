@@ -266,19 +266,20 @@ class AuroraStageF3LinesNetworkTests {
         // appended offlineRegions/G-4/G-6 keys, Stage H added navMetrics/locationMarkerStyle,
         // and V2 A1 appended aiEnabled/aiEngine/aiWifiOnly after them.
         val keys = SettingsPreferenceContract.specs.map { it.key }
-        assertEquals("aiWifiOnly", keys.last())
-        assertEquals("aiEngine", keys[keys.lastIndex - 1])
-        assertEquals("aiEnabled", keys[keys.lastIndex - 2])
-        assertEquals("locationMarkerStyle", keys[keys.lastIndex - 3])
-        assertEquals("navMetrics", keys[keys.lastIndex - 4])
-        assertEquals("travelMode", keys[keys.lastIndex - 5])
-        assertEquals("placeCollections", keys[keys.lastIndex - 6])
-        assertEquals("evProfile", keys[keys.lastIndex - 7])
-        assertEquals("parkingNote", keys[keys.lastIndex - 8])
-        assertEquals("parkingTimer", keys[keys.lastIndex - 9])
-        assertEquals("tripHistory", keys[keys.lastIndex - 10])
-        assertEquals("privateMode", keys[keys.lastIndex - 11])
-        assertEquals("offlineRegions", keys[keys.lastIndex - 12])
+        assertEquals("transitStopModes", keys.last())
+        assertEquals("aiWifiOnly", keys[keys.lastIndex - 1])
+        assertEquals("aiEngine", keys[keys.lastIndex - 2])
+        assertEquals("aiEnabled", keys[keys.lastIndex - 3])
+        assertEquals("locationMarkerStyle", keys[keys.lastIndex - 4])
+        assertEquals("navMetrics", keys[keys.lastIndex - 5])
+        assertEquals("travelMode", keys[keys.lastIndex - 6])
+        assertEquals("placeCollections", keys[keys.lastIndex - 7])
+        assertEquals("evProfile", keys[keys.lastIndex - 8])
+        assertEquals("parkingNote", keys[keys.lastIndex - 9])
+        assertEquals("parkingTimer", keys[keys.lastIndex - 10])
+        assertEquals("tripHistory", keys[keys.lastIndex - 11])
+        assertEquals("privateMode", keys[keys.lastIndex - 12])
+        assertEquals("offlineRegions", keys[keys.lastIndex - 13])
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
     }
 

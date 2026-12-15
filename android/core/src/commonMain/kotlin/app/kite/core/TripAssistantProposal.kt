@@ -96,11 +96,75 @@ class TripAssistantProposal(
     val destination: TripAssistantPlaceResolution?,
     val origin: TripAssistantPlaceResolution?,
     val viaPlaces: List<Place>,
+    private val planOverride: TripAssistantPlan? = null,
 ) {
     var confirmed: Boolean = false
         private set
 
-    val plan: TripAssistantPlan? get() = result.plan
+    /** The plan as currently edited by chip taps; starts as the validated result's plan. */
+    val plan: TripAssistantPlan? get() = planOverride ?: result.plan
+
+    /** A2 polish: a copy with an edited plan (editing always requires re-confirmation). */
+    fun edited(transform: (TripAssistantPlan) -> TripAssistantPlan): TripAssistantProposal {
+        val current = plan ?: return this
+        val updated = transform(current)
+        return TripAssistantProposal(
+            result = result.copy(plan = updated),
+            destination = destination,
+            origin = origin,
+            viaPlaces = viaPlaces,
+            planOverride = updated,
+        )
+    }
+
+    /** Mode chip tap: DRIVE → BIKE → WALK → TRANSIT → DRIVE (unset starts at DRIVE). */
+    fun cycleMode(): TripAssistantProposal = edited { p ->
+        p.copy(mode = when (p.mode) {
+            null, TripAssistantMode.TRANSIT -> TripAssistantMode.DRIVE
+            TripAssistantMode.DRIVE -> TripAssistantMode.BIKE
+            TripAssistantMode.BIKE -> TripAssistantMode.WALK
+            TripAssistantMode.WALK -> TripAssistantMode.TRANSIT
+        })
+    }
+
+    /** Avoidance chip tap toggles that avoidance off (the chip only exists while on). */
+    fun clearAvoidance(label: String): TripAssistantProposal = edited { p ->
+        when (label) {
+            "tolls" -> p.copy(avoidTolls = false)
+            "highways" -> p.copy(avoidHighways = false)
+            "ferries" -> p.copy(avoidFerries = false)
+            else -> p
+        }
+    }
+
+    /** Via chip tap removes that via point (text reference and/or resolved place). */
+    fun removeVia(label: String): TripAssistantProposal {
+        val current = plan ?: return this
+        val copy = TripAssistantProposal(
+            result = result,
+            destination = destination,
+            origin = origin,
+            viaPlaces = viaPlaces.filter { it.name != label },
+            planOverride = current.copy(viaTexts = current.viaTexts.filter { it != label }),
+        )
+        return copy
+    }
+
+    /**
+     * Schedule chip tap cycles LEAVE_NOW → DEPART_AT → ARRIVE_BY → LEAVE_NOW (clearing the
+     * instant), preserving the instant when one exists; without an instant it simply clears.
+     */
+    fun cycleSchedule(): TripAssistantProposal = edited { p ->
+        val millis = p.scheduleAtMillis
+        when {
+            millis == null -> p.copy(scheduleKind = TripScheduleKind.LEAVE_NOW, scheduleAtMillis = null)
+            p.scheduleKind == TripScheduleKind.LEAVE_NOW ->
+                p.copy(scheduleKind = TripScheduleKind.DEPART_AT)
+            p.scheduleKind == TripScheduleKind.DEPART_AT ->
+                p.copy(scheduleKind = TripScheduleKind.ARRIVE_BY)
+            else -> p.copy(scheduleKind = TripScheduleKind.LEAVE_NOW, scheduleAtMillis = null)
+        }
+    }
 
     /** Honest provenance: rules/template answers are never labeled an active AI model. */
     val provenanceLabel: String get() = result.provenanceLabel
@@ -134,6 +198,7 @@ class TripAssistantProposal(
             destination = TripAssistantPlaceResolution.Resolved(place),
             origin = origin,
             viaPlaces = viaPlaces,
+            planOverride = planOverride,
         )
         copy.confirmed = confirmed
         return copy

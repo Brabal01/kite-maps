@@ -96,6 +96,8 @@ fun BottomSheet(
     minimumAction: (@Composable () -> Unit)? = null,
     fixedAction: (@Composable () -> Unit)? = null,
     onPeekMeasured: ((Dp) -> Unit)? = null,
+    /** B1: live sheet height as a fraction of FULL (0..1), for chrome-overlap policies. */
+    onLiveFraction: ((Float) -> Unit)? = null,
     header: @Composable ColumnScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -189,6 +191,7 @@ fun BottomSheet(
     val top = with(density) { fullHeight.toPx() }
     val current = (if (dragging) target else animated)
         .coerceIn(rawHeight(usable.firstOrNull() ?: SheetDetent.MINIMUM) * 0.8f, top)
+    SideEffect { onLiveFraction?.invoke(if (top > 0f) (current / top).coerceIn(0f, 1f) else 0f) }
 
     /** Start a drag from the frame on screen, even when it interrupted a spring animation. */
     fun beginDrag() {
