@@ -358,7 +358,7 @@ final class LocalAiLlamaRuntime {
             }
             var buffer = [Int8](repeating: 0, count: 256)
             let written = buffer.withUnsafeMutableBufferPointer { pointer in
-                llama_token_to_piece(vocab, token, pointer.baseAddress, Int32(buffer.count), 0, false)
+                llama_token_to_piece(vocab, token, pointer.baseAddress, Int32(pointer.count), 0, false)
             }
             if written > 0 {
                 pieces.append(contentsOf: buffer.prefix(Int(written)).map { UInt8(bitPattern: $0) })
