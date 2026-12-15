@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -110,15 +111,34 @@ fun DirectionsOverlay(model: AppModel) {
                 fixedAction = when {
                     d?.transit == true && d.pickedTrip != null -> {
                         {
-                            val trip = d.pickedTrip
-                            if (trip != null) {
-                                AuroraPrimaryButton(
-                                    title = NavText.pick("Spustit navigaci", "Start"),
-                                    icon = Icons.Filled.NearMe,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    height = 56.dp,
-                                    onClick = { model.startTransitNavigation(trip) },
-                                )
+                            val trip = d?.pickedTrip
+                            val state = d
+                            if (trip != null && state != null) {
+                                when {
+                                    // H-review: a cancelled service never starts navigation.
+                                    trip.cancelled -> AuroraPrimaryButton(
+                                        title = NavText.pick("Zrušeno · vyberte jiný", "Cancelled · choose another"),
+                                        icon = Icons.Filled.Close,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        height = 56.dp,
+                                        onClick = {
+                                            model.notice = NavText.pick(
+                                                "Tento spoj je zrušený. Vyberte jiný z nabídky.",
+                                                "This service is cancelled. Choose another from the list.",
+                                            )
+                                        },
+                                    )
+                                    // H-review: preview trips (fixed origin / reversed) show
+                                    // the preview line instead of a Start that cannot run.
+                                    state.previewOnly -> PreviewLine(model, state)
+                                    else -> AuroraPrimaryButton(
+                                        title = NavText.pick("Spustit navigaci", "Start"),
+                                        icon = Icons.Filled.NearMe,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        height = 56.dp,
+                                        onClick = { model.startTransitNavigation(trip) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -191,81 +211,6 @@ fun DirectionsOverlay(model: AppModel) {
     // only a second Back leaves the planner.
     androidx.compose.ui.backhandler.BackHandler {
         if (model.plannerPreviewIndex != null) model.closePlannerJunctionPreview() else model.closeDirections()
-    }
-}
-
-@Composable
-private fun TransitHeroBanner(model: AppModel, d: DirectionsState, trip: TransitTrip) {
-    val dark = LocalDark.current
-    val firstRide = trip.rides.firstOrNull()
-    val timing = TransitTimingRules.of(trip)
-    val waitMins = firstRide?.depart?.let { max(0, ((it - nowMillis()) / 60_000L).toInt()) }
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(if (dark) Aurora.transitDarkGradient else Aurora.ctaGradient)
-                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)).tap { model.closeDirections() }, contentAlignment = Alignment.Center) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(22.dp))
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        if (firstRide != null) "Board" else "Transit to ${d.destination.name}",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (firstRide != null) LineChip(firstRide)
-                }
-                val sub = firstRide?.let { "at ${it.fromName} · ${trip.provider.label}" } ?: d.destination.name
-                Text(sub, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (waitMins != null) {
-                Column(horizontalAlignment = Alignment.End) {
-                    // "Wait" is time until boarding; the line below is the in-vehicle ride the
-                    // traveller actually sees. A 253-minute itinerary for a 19-minute ride is not
-                    // 19 minutes of travel.
-                    Text(
-                        if (waitMins <= 0) "Now" else "Wait $waitMins min",
-                        fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
-                    )
-                    Text(
-                        "${Fmt.shortDuration(timing.rideSeconds)} ride · ${trip.transfers} transfer${if (trip.transfers == 1) "" else "s"}",
-                        fontSize = 12.sp, color = Color.White.copy(alpha = 0.82f),
-                    )
-                }
-            }
-        }
-        if (timing.materialWait) {
-            Text(
-                "Wait ${Fmt.shortDuration(timing.waitSeconds)} · ride ${Fmt.shortDuration(timing.rideSeconds)} · total ${Fmt.shortDuration(trip.durationSeconds)}",
-                fontSize = KType.caption, color = Color.White.copy(alpha = 0.86f),
-            )
-        }
-        if (!d.previewOnly) {
-            AuroraPrimaryButton(
-                title = if (trip.cancelled) "Choose another trip" else "Start navigation",
-                icon = Icons.Filled.Navigation,
-                subtitle = if (trip.cancelled) "This service is cancelled" else "Walk, ride and get off step by step",
-                modifier = Modifier.fillMaxWidth(),
-                height = 48.dp,
-            ) {
-                if (trip.cancelled) model.notice = "Choose another trip from the list."
-                else model.startTransitNavigation(trip)
-            }
-        }
-        model.transitStartError?.let { error ->
-            Text(error, fontSize = KType.caption, color = Color.White.copy(alpha = 0.92f))
-        }
     }
 }
 
@@ -1015,7 +960,9 @@ fun TripHeader(model: AppModel, bodyScroll: androidx.compose.foundation.ScrollSt
 /** Instead of Go when the trip doesn't start where you are. */
 @Composable
 private fun PreviewLine(model: AppModel, d: DirectionsState) {
-    if (d.origin == null || d.transit) return
+    // Also used by the transit fixed action in previewOnly state (H-review): the
+    // "Navigate from here" choice re-plans from the current location for every mode.
+    if (d.origin == null) return
     val dark = LocalDark.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Filled.Visibility, null, tint = secondaryText, modifier = Modifier.size(18.dp))
@@ -2149,7 +2096,9 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
                 fontSize = KType.subheadline, color = secondaryText, modifier = Modifier.padding(vertical = 16.dp),
             )
             else -> {
-                val rows = remember(trips, state.arriveBy) { TransitComparison.rows(trips, state.arriveBy) }
+                val rows = remember(trips, state.arriveBy, state.transitTime) {
+                    TransitComparison.rows(trips, state.arriveBy, state.transitTime ?: nowMillis())
+                }
                 val axisMax = remember(rows) { TransitTimeline.axisMaxSeconds(rows.map { it.trip }) }
                 Text(
                     NavText.pick("${rows.size} spojení", "${rows.size} connections") +
@@ -2178,17 +2127,23 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
                     }
                 }
                 // Earlier/Later paging retains list position and the picked trip (AppModel).
+                // H-review: a button is shown only while its cursor exists, never as a
+                // dead tap when the provider has no further page in that direction.
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PillButton(
-                        NavText.pick("Dříve", "Earlier"), Icons.Filled.ArrowBack,
-                    ) {
-                        state.transitPrevCursor?.let { model.loadTransitPage(it, later = false) }
+                    state.transitPrevCursor?.let { cursor ->
+                        PillButton(
+                            NavText.pick("Dříve", "Earlier"), Icons.Filled.ArrowBack,
+                        ) {
+                            model.loadTransitPage(cursor, later = false)
+                        }
                     }
-                    PillButton(
-                        NavText.pick("Později", "Later"), Icons.Filled.ArrowForward,
-                        filled = true,
-                    ) {
-                        state.transitNextCursor?.let { model.loadTransitPage(it, later = true) }
+                    state.transitNextCursor?.let { cursor ->
+                        PillButton(
+                            NavText.pick("Později", "Later"), Icons.Filled.ArrowForward,
+                            filled = true,
+                        ) {
+                            model.loadTransitPage(cursor, later = true)
+                        }
                     }
                 }
                 state.pickedTrip?.let { t ->
@@ -2215,12 +2170,20 @@ fun TransitBody(model: AppModel, state: DirectionsState) {
     }
 }
 
-/** H2 shared-axis timeline: walk / wait / ride segments on one common time axis. */
+/**
+ * H2 shared-axis timeline: walk / wait / ride segments on one common time axis.
+ * H-review: segment weights are true fractions of [axisMaxSeconds] and a trailing
+ * spacer keeps shorter trips proportionally shorter (the bar is not stretched to
+ * full width per card). Walks draw as dots, waits as a transparent gap with an
+ * outline, rides solid in the line colour.
+ */
 @Composable
 private fun TransitTimelineBar(trip: TransitTrip, axisMaxSeconds: Double) {
     val dark = LocalDark.current
     val segments = remember(trip.id) { TransitTimeline.segments(trip) }
     if (segments.isEmpty()) return
+    val totalSeconds = segments.maxOfOrNull { it.endOffsetSeconds } ?: 0.0
+    val remaining = if (axisMaxSeconds > totalSeconds) axisMaxSeconds - totalSeconds else 0.0
     Row(
         Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp))
             .background(Vela.chip(dark)),
@@ -2228,17 +2191,37 @@ private fun TransitTimelineBar(trip: TransitTrip, axisMaxSeconds: Double) {
     ) {
         segments.forEach { segment ->
             val leg = trip.legs.getOrNull(segment.legIndex)
-            val color = when (segment.kind) {
-                TransitTimelineKind.WALK -> Color(0xFF94A3B8).copy(alpha = 0.75f)
-                TransitTimelineKind.WAIT -> Color(0xFF64748B).copy(alpha = 0.35f)
-                TransitTimelineKind.RIDE -> leg?.let {
-                    Color(0xFF000000 or TransitStyle.mapColor(it, dark))
-                } ?: Color(0xFF64748B)
+            val weight = segment.fractionOf(axisMaxSeconds).toFloat()
+            when (segment.kind) {
+                TransitTimelineKind.WALK -> {
+                    val dotColor = Color(0xFF94A3B8).copy(alpha = 0.9f)
+                    Canvas(Modifier.weight(weight).fillMaxHeight()) {
+                        val radius = size.height * 0.30f
+                        val step = radius * 2.8f
+                        var x = radius
+                        while (x <= size.width - radius + 0.5f) {
+                            drawCircle(dotColor, radius = radius, center = Offset(x, size.height / 2f))
+                            x += step
+                        }
+                    }
+                }
+                TransitTimelineKind.WAIT -> Box(
+                    Modifier.weight(weight).fillMaxHeight()
+                        .border(1.dp, Color(0xFF64748B).copy(alpha = 0.55f), RoundedCornerShape(3.dp)),
+                )
+                TransitTimelineKind.RIDE -> {
+                    val color = leg?.let {
+                        Color(0xFF000000 or TransitStyle.mapColor(it, dark))
+                    } ?: Color(0xFF64748B)
+                    Box(
+                        Modifier.weight(weight).fillMaxHeight()
+                            .clip(RoundedCornerShape(3.dp)).background(color),
+                    )
+                }
             }
-            Box(
-                Modifier.weight(segment.fractionOf(axisMaxSeconds).toFloat()).fillMaxHeight()
-                    .clip(RoundedCornerShape(3.dp)).background(color),
-            )
+        }
+        if (remaining > 0.0 && axisMaxSeconds > 0.0) {
+            Spacer(Modifier.weight((remaining / axisMaxSeconds).toFloat()).fillMaxHeight())
         }
     }
 }
@@ -2720,7 +2703,13 @@ fun TripRow(
         listOfNotNull(row.departMillis?.let { clock(it) }, row.arriveMillis?.let { clock(it) })
             .takeIf { it.size == 2 }?.joinToString(" → "),
         Fmt.duration(row.totalSeconds),
-        leaveIn?.let { if (it == 0L) NavText.pick("Odjezd teď", "Leave now") else NavText.pick("Odjezd za $it min", "Leave in $it min") },
+        leaveIn?.let {
+            when {
+                it < 0L -> NavText.pick("Odjel", "Departed")
+                it == 0L -> NavText.pick("Odjezd teď", "Leave now")
+                else -> NavText.pick("Odjezd za $it min", "Leave in $it min")
+            }
+        },
         "${trip.transfers} ${NavText.pick("přestupů", "transfers")}",
         firstRide?.fromName,
         firstRide?.headsign?.let { "→ $it" },
@@ -2758,14 +2747,68 @@ fun TripRow(
             }
             if (leaveIn != null) {
                 Text(
-                    if (leaveIn == 0L) NavText.pick("Odjezd teď", "Leave now")
-                    else NavText.pick("Za $leaveIn min", "In $leaveIn min"),
+                    when {
+                        leaveIn < 0L -> NavText.pick("Odjel", "Departed")
+                        leaveIn == 0L -> NavText.pick("Odjezd teď", "Leave now")
+                        else -> NavText.pick("Za $leaveIn min", "In $leaveIn min")
+                    },
                     fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                    color = Aurora.accent(dark), maxLines = 1,
+                    color = if (leaveIn < 0L) (if (dark) Vela.closedDark else Vela.closed) else Aurora.accent(dark),
+                    maxLines = 1,
                 )
             }
         }
         TransitTimelineBar(trip, axisMaxSeconds)
+        // H-review: per-leg mode icons and line badges under the timeline. A ride
+        // chip opens that exact service's detail (verified trip id, never the line
+        // number); between legs the transfer arrow carries the true wait gap.
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            trip.legs.forEachIndexed { idx, leg ->
+                if (idx > 0) {
+                    val gapSeconds = ((leg.depart ?: 0L) - (trip.legs[idx - 1].arrive ?: 0L)) / 1000.0
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(Icons.Filled.ArrowForward, null, tint = secondaryText, modifier = Modifier.size(13.dp))
+                        if (gapSeconds > 0.0) {
+                            Text(
+                                Fmt.shortDuration(gapSeconds),
+                                fontSize = KType.caption, color = secondaryText, maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (leg.isWalk) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(vehicleIcon(leg.vehicle), null, tint = secondaryText, modifier = Modifier.size(14.dp))
+                        Text(
+                            Fmt.shortDuration(leg.durationSeconds),
+                            fontSize = KType.caption, color = secondaryText, maxLines = 1,
+                        )
+                    }
+                } else {
+                    Row(
+                        Modifier
+                            .tap { model.openTransitLine(leg.tripId, trip) }
+                            .semantics {
+                                contentDescription = listOfNotNull(
+                                    leg.line.ifEmpty { leg.vehicle.label },
+                                    leg.headsign,
+                                ).joinToString(", ")
+                            },
+                    ) {
+                        LineChip(leg)
+                    }
+                }
+            }
+        }
         Text(
             listOfNotNull(
                 firstRide?.fromName,
@@ -2821,7 +2864,9 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {
                     when (TransitTransferPolicy.margin(prevArrive, leg.depart, prevWalk?.durationSeconds ?: 0.0)) {
                         TransitTransferMargin.TIGHT -> Text(
                             NavText.pick("Těsný přestup", "Tight transfer"),
-                            fontSize = KType.caption, fontWeight = FontWeight.Bold, color = Color(0xFFB45309),
+                            fontSize = KType.caption, fontWeight = FontWeight.Bold,
+                            // H-review/Stage G: the light-mode amber fails on dark sheets.
+                            color = if (dark) Color(0xFFFBBF24) else Color(0xFFB45309),
                         )
                         TransitTransferMargin.MISSED -> Text(
                             NavText.pick("Přestup nestihnete", "Connection missed"),

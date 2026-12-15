@@ -50,6 +50,29 @@ data class TransitPlanPage(
     val hasLater: Boolean get() = nextPageCursor != null
 }
 
+/**
+ * H-review cursor merge policy for Earlier/Later paging: paging in one direction must
+ * never discard the opposite direction's cursor. Going Later refreshes only the next
+ * cursor (keeping the previous one, falling back to the page's own only when none is
+ * held); going Earlier is symmetric.
+ */
+object TransitPaging {
+
+    data class Cursors(val next: String?, val previous: String?)
+
+    fun mergedCursors(
+        later: Boolean,
+        currentNext: String?,
+        currentPrevious: String?,
+        pageNext: String?,
+        pagePrevious: String?,
+    ): Cursors = if (later) {
+        Cursors(next = pageNext, previous = currentPrevious ?: pagePrevious)
+    } else {
+        Cursors(next = currentNext ?: pageNext, previous = pagePrevious)
+    }
+}
+
 data class TransitComparisonRow(
     val trip: TransitTrip,
     val departMillis: Long?,
@@ -61,14 +84,21 @@ data class TransitComparisonRow(
     val transfers: Int,
     val badges: Set<TransitBadge> = emptySet(),
 ) {
-    /** Minutes until departure (negative once departed); null without a departure time. */
+    /**
+     * Minutes until departure, rounded to the nearest minute. Negative means the
+     * departure is already in the past; null without a departure time.
+     */
     fun leaveInMinutes(nowMillis: Long): Long? =
-        departMillis?.let { max(0L, (it - nowMillis + 30_000L) / 60_000L) }
+        departMillis?.let { (it - nowMillis + 30_000L) / 60_000L }
 }
 
 object TransitComparison {
 
-    fun rows(trips: List<TransitTrip>, arriveBy: Boolean = false): List<TransitComparisonRow> {
+    fun rows(
+        trips: List<TransitTrip>,
+        arriveBy: Boolean = false,
+        referenceTimeMillis: Long? = null,
+    ): List<TransitComparisonRow> {
         val deduped = TransitItineraryIdentity.dedupe(trips)
         val sorted = deduped.sortedWith(
             compareBy<TransitTrip> { it.let { t -> if (arriveBy) t.arrive ?: Long.MAX_VALUE else t.depart ?: Long.MAX_VALUE } }
@@ -105,16 +135,31 @@ object TransitComparison {
             )
         }
         if (raw.size <= 1) return raw
-        val fastest = raw.minOf { it.totalSeconds }
+        // FASTEST is measured from the reference moment (now / picked departure time):
+        // (arrive - reference) includes the wait for a later departure, so a later
+        // express arriving sooner wins, while a short trip leaving in two hours is
+        // never falsely crowned fastest ahead of an earlier arrival. Trips departing
+        // before the reference (or without times) fall back to their own duration.
+        fun fastestCost(row: TransitComparisonRow): Double {
+            val ref = referenceTimeMillis
+            val depart = row.departMillis
+            val arrive = row.arriveMillis
+            return if (!arriveBy && ref != null && depart != null && depart >= ref && arrive != null) {
+                (arrive - ref) / 1000.0
+            } else {
+                row.totalSeconds
+            }
+        }
+        val fastest = raw.minOf { fastestCost(it) }
         val fewest = raw.minOf { it.transfers }
         val leastWalk = raw.minOf { it.walkSeconds }
-        fun uniqueMin(value: Double, min: Double): Boolean =
-            raw.count { it.totalSeconds == min } == 1 && min < raw.maxOf { it.totalSeconds }
+        fun uniqueMin(cost: Double, min: Double): Boolean =
+            raw.count { fastestCost(it) == min } == 1 && min < raw.maxOf { fastestCost(it) }
         fun uniqueMinInt(value: Int, min: Int): Boolean =
             raw.count { it.transfers == min } == 1 && min < raw.maxOf { it.transfers }
         return raw.map { row ->
             val badges = buildSet {
-                if (row.totalSeconds == fastest && uniqueMin(row.totalSeconds, fastest)) add(TransitBadge.FASTEST)
+                if (fastestCost(row) == fastest && uniqueMin(fastestCost(row), fastest)) add(TransitBadge.FASTEST)
                 if (row.transfers == fewest && uniqueMinInt(row.transfers, fewest)) add(TransitBadge.FEWEST_CHANGES)
                 if (row.walkSeconds == leastWalk && raw.count { it.walkSeconds == leastWalk } == 1 &&
                     leastWalk < raw.maxOf { it.walkSeconds }

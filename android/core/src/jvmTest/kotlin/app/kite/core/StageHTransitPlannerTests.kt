@@ -128,6 +128,30 @@ class StageHTransitousV6Tests {
         assertTrue(empty.trips.isEmpty())
         assertNull(empty.nextPageCursor)
     }
+
+    @Test fun pagingPreservesOppositeCursor() {
+        // H-review: paging Later must never discard the Earlier cursor (and vice versa).
+        val later = TransitPaging.mergedCursors(
+            later = true, currentNext = "n1", currentPrevious = "p1",
+            pageNext = "n2", pagePrevious = "p2",
+        )
+        assertEquals("n2", later.next)
+        assertEquals("p1", later.previous, "Earlier stays reachable after paging Later")
+
+        val earlier = TransitPaging.mergedCursors(
+            later = false, currentNext = "n1", currentPrevious = "p1",
+            pageNext = "n2", pagePrevious = "p2",
+        )
+        assertEquals("n1", earlier.next, "Later stays reachable after paging Earlier")
+        assertEquals("p2", earlier.previous)
+
+        // The page's own opposite cursor is used only when none is currently held.
+        val fallback = TransitPaging.mergedCursors(
+            later = true, currentNext = "n1", currentPrevious = null,
+            pageNext = "n2", pagePrevious = "p2",
+        )
+        assertEquals("p2", fallback.previous)
+    }
 }
 
 class StageHComparisonTests {
@@ -228,16 +252,59 @@ class StageHComparisonTests {
         val rows = TransitComparison.rows(listOf(earlyDepartLateArrive, lateDepartEarlyArrive), arriveBy = true)
         assertEquals(lateDepartEarlyArrive.id, rows[0].trip.id)
     }
+
+    @Test fun leaveInMinutesNegativeZeroPositive() {
+        // H-review: negative means departed (never clamped to 0), 0 means now.
+        val t = trip(leg(departMin = 10, arriveMin = 20))
+        val row = TransitComparison.rows(listOf(t)).single()
+        val depart = 1_700_000_000_000L + 10 * 60_000L
+        assertEquals(10L, row.leaveInMinutes(depart - 600_000L))
+        assertEquals(0L, row.leaveInMinutes(depart))
+        assertEquals(-1L, row.leaveInMinutes(depart + 120_000L))
+        assertEquals(-2L, row.leaveInMinutes(depart + 180_000L))
+    }
+
+    @Test fun fastestWithReferenceTimeRewardsEarlierArrivalNotShortestTrip() {
+        // H-review: with a reference time, FASTEST measures (arrive - reference), so the
+        // later express arriving first wins and a short trip leaving in 2 hours does not.
+        val base = 1_700_000_000_000L
+        val local = trip(leg(departMin = 0, arriveMin = 50))
+        val express = trip(leg(departMin = 10, arriveMin = 35, tripId = "express"))
+        val lateShort = trip(leg(departMin = 120, arriveMin = 130, tripId = "late-short"))
+
+        val withRef = TransitComparison.rows(
+            listOf(local, express, lateShort), referenceTimeMillis = base,
+        )
+        assertTrue(
+            TransitBadge.FASTEST in withRef.first { it.trip.id == express.id }.badges,
+            "later express arriving sooner is fastest from the reference time",
+        )
+        assertFalse(
+            TransitBadge.FASTEST in withRef.first { it.trip.id == lateShort.id }.badges,
+            "a 10-minute trip departing in 2 hours must not be crowned fastest",
+        )
+        assertFalse(TransitBadge.FASTEST in withRef.first { it.trip.id == local.id }.badges)
+
+        // Without a reference, the raw shortest duration wins (documented fallback).
+        val withoutRef = TransitComparison.rows(listOf(local, express, lateShort))
+        assertTrue(TransitBadge.FASTEST in withoutRef.first { it.trip.id == lateShort.id }.badges)
+    }
 }
 
 class StageHGuidanceAdviceTests {
 
-    private fun phase(kind: TransitPhaseKind, departMin: Long?, durationMin: Long = 10): TransitPhase {
+    private fun phase(
+        kind: TransitPhaseKind,
+        departMin: Long?,
+        durationMin: Long = 10,
+        arriveMin: Long? = null,
+    ): TransitPhase {
         val base = 1_700_000_000_000L
         return TransitPhase(
             kind = kind,
             legIndex = 0,
             depart = departMin?.let { base + it * 60_000L },
+            arrive = arriveMin?.let { base + it * 60_000L },
             durationSeconds = durationMin * 60.0,
         )
     }
@@ -277,5 +344,39 @@ class StageHGuidanceAdviceTests {
         // Boarding from WAIT is the explicit manual action, distinct from time passing.
         assertEquals(1, waiting.board().phaseIndex)
         assertEquals(0, waiting.phaseIndex, "advice/board calls do not mutate the original state")
+    }
+
+    @Test fun ridingWithoutNextRideIsComfortable() {
+        // H-review regression: during an active RIDE the current ride's past departure
+        // must never read as a missed connection.
+        val base = 1_700_000_000_000L
+        val riding = state(
+            listOf(phase(TransitPhaseKind.RIDE, departMin = 0, arriveMin = 30)),
+            index = 0,
+        )
+        assertEquals(
+            TransitTransferMargin.COMFORTABLE,
+            TransitGuidanceAdvice.transferWarning(riding, base + 10 * 60_000L),
+        )
+        assertFalse(TransitGuidanceAdvice.offerReplacement(riding, base + 10 * 60_000L))
+    }
+
+    @Test fun ridingWithTightOrMissedSecondRide() {
+        // Slack is measured from max(now, current ride arrival) minus the walk between
+        // rides: arrive 20 + 5 min walk -> depart 26 is tight (1 min), 23 is missed.
+        val base = 1_700_000_000_000L
+        fun journey(secondDepartMin: Long): TransitJourneyState = state(
+            listOf(
+                phase(TransitPhaseKind.RIDE, departMin = 0, arriveMin = 20),
+                phase(TransitPhaseKind.WALK, departMin = 20, durationMin = 5),
+                phase(TransitPhaseKind.RIDE, departMin = secondDepartMin, arriveMin = secondDepartMin + 15),
+            ),
+            index = 0,
+        )
+        val now = base + 10 * 60_000L
+        assertEquals(TransitTransferMargin.TIGHT, TransitGuidanceAdvice.transferWarning(journey(26), now))
+        assertEquals(TransitTransferMargin.MISSED, TransitGuidanceAdvice.transferWarning(journey(23), now))
+        assertTrue(TransitGuidanceAdvice.offerReplacement(journey(23), now))
+        assertFalse(TransitGuidanceAdvice.offerReplacement(journey(26), now))
     }
 }

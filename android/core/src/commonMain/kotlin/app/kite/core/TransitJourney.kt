@@ -833,12 +833,30 @@ object TransitPhases {
 object TransitGuidanceAdvice {
 
     fun transferWarning(state: TransitJourneyState, nowMillis: Long): TransitTransferMargin {
-        val upcomingRide = state.plan.phases.drop(state.phaseIndex)
+        val phases = state.plan.phases
+        val current = phases.getOrNull(state.phaseIndex)
+        if (current?.kind == TransitPhaseKind.RIDE) {
+            // Already riding: the current ride's departure is in the past and must never
+            // read as a missed connection. Judge only the NEXT ride, with slack measured
+            // from the later of now and this ride's scheduled arrival, minus the walk
+            // phases in between. No next ride means nothing can be missed.
+            val nextRide = phases.drop(state.phaseIndex + 1)
+                .firstOrNull { it.kind == TransitPhaseKind.RIDE }
+                ?: return TransitTransferMargin.COMFORTABLE
+            val depart = nextRide.depart ?: return TransitTransferMargin.COMFORTABLE
+            val fromMillis = maxOf(nowMillis, current.arrive ?: nowMillis)
+            val walkSeconds = phases.drop(state.phaseIndex + 1)
+                .takeWhile { it.kind != TransitPhaseKind.RIDE }
+                .filter { it.kind == TransitPhaseKind.WALK }
+                .sumOf { it.durationSeconds }
+            return TransitTransferPolicy.margin(fromMillis, depart, walkSeconds)
+        }
+        val upcomingRide = phases.drop(state.phaseIndex)
             .firstOrNull { it.kind == TransitPhaseKind.RIDE }
             ?: return TransitTransferMargin.COMFORTABLE
         val depart = upcomingRide.depart ?: return TransitTransferMargin.COMFORTABLE
         // Transfer walk seconds: sum of walk phases from now until that ride.
-        val walkSeconds = state.plan.phases.drop(state.phaseIndex)
+        val walkSeconds = phases.drop(state.phaseIndex)
             .takeWhile { it.kind != TransitPhaseKind.RIDE }
             .filter { it.kind == TransitPhaseKind.WALK }
             .sumOf { it.durationSeconds }

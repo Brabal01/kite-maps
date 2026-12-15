@@ -2708,6 +2708,12 @@ class AppModel {
         walkGeometryJob?.cancel()
         walkGeometryJob = null
         val req = transitRequest
+        // H-review: capture the trips on screen BEFORE clearing them, so an offline
+        // failure can restore them as OFFLINE_CACHE for the same destination/origin.
+        // (Reading directions inside the catch saw only the just-cleared null state.)
+        val previousTrips = d.trips?.takeIf { it.isNotEmpty() }
+        val previousOriginId = d.origin?.id
+        val previousReversed = d.reversed
         edit { it.copy(trips = null, tripsError = null, trip = 0) }
         scope.launch {
             try {
@@ -2757,8 +2763,13 @@ class AppModel {
                 throw e
             } catch (e: Exception) {
                 if (directions?.destination?.id != destId || transitRequest != req) return@launch
-                // Offline with previously loaded trips keeps them, labeled as cache.
-                val kept = directions?.trips?.takeIf { it.isNotEmpty() }
+                // Offline with previously loaded trips keeps them, labeled as cache —
+                // but only when the planner still targets the same destination/origin.
+                val kept = previousTrips?.takeIf {
+                    directions?.destination?.id == destId &&
+                        directions?.origin?.id == previousOriginId &&
+                        directions?.reversed == previousReversed
+                }
                 edit {
                     it.copy(
                         trips = kept ?: emptyList(),
@@ -2804,10 +2815,19 @@ class AppModel {
                     edit { it.copy(transitPageStatus = TransitPlanPageStatus.PROVIDER_FAILURE) }
                     return@launch
                 }
+                // Same exact-trip Oběhy enrichment as loadTransit; a failure leaves the
+                // fetched page untouched and never blocks paging.
+                val useObehy = settings.transitProviderAt(from, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY ||
+                    settings.transitProviderAt(to, TransitCapability.ENRICHMENT) == TransitProvider.OBEHY
+                val pageTrips = if (useObehy && page.trips.isNotEmpty()) {
+                    try { Obehy.enrich(page.trips) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { page.trips }
+                } else page.trips
                 val current = directions ?: return@launch
                 val keepId = current.pickedTrip?.id
                 val merged = TransitItineraryIdentity.dedupe(
-                    if (later) current.trips.orEmpty() + page.trips else page.trips + current.trips.orEmpty(),
+                    if (later) current.trips.orEmpty() + pageTrips else pageTrips + current.trips.orEmpty(),
                 )
                 val keepIndex = merged.indexOfFirst { it.id == keepId }.takeIf { it >= 0 } ?: 0
                 val status = when {
@@ -2815,12 +2835,21 @@ class AppModel {
                     merged.size == 1 -> TransitPlanPageStatus.ONE_ITINERARY
                     else -> TransitPlanPageStatus.OK
                 }
+                // H-review: refresh only the paged direction's cursor; keep the opposite
+                // one so Earlier stays reachable after paging Later (and vice versa).
+                val cursors = TransitPaging.mergedCursors(
+                    later = later,
+                    currentNext = current.transitNextCursor,
+                    currentPrevious = current.transitPrevCursor,
+                    pageNext = page.nextPageCursor,
+                    pagePrevious = page.previousPageCursor,
+                )
                 edit {
                     it.copy(
                         trips = merged,
                         trip = keepIndex,
-                        transitNextCursor = page.nextPageCursor,
-                        transitPrevCursor = page.previousPageCursor,
+                        transitNextCursor = cursors.next,
+                        transitPrevCursor = cursors.previous,
                         transitFetchedAtMillis = page.fetchedAtMillis,
                         transitPageStatus = status,
                     )
