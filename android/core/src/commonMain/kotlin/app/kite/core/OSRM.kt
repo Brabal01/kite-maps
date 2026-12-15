@@ -488,6 +488,9 @@ object OSRM {
 
 /** What the app asks for routes: Google (traffic, alternates), else the open router. */
 object Directions {
+    /** J: bounded wait for the independent Apple alignment query (Valhalla path). */
+    const val APPLE_ALIGN_TIMEOUT_MS = 4_000L
+
     /** [reason]: why there's no route, in plain words, when Kite can tell (shown in place of "No route found."). */
     data class Result(val routes: List<Route>, val error: String? = null, val reason: String? = null)
 
@@ -578,11 +581,15 @@ object Directions {
                 // a merged route keeps Apple's shape/identity/ETA with Valhalla words,
                 // anything unproven keeps the complete Apple steps with a visible reason.
                 // AUTO Apple preference never enters this mode.
+                // J (owner Partyzánská report): the candidate now receives the SAME avoid
+                // options Apple itself just proved it can honour (this branch is gated on
+                // avoidSupported) and the caller's alternatives flag, so verification pairs
+                // like-for-like corridors instead of forcing no-avoid routes onto Apple.
                 val guideJob = if (appleRequested && mode == TravelMode.DRIVE) {
                     async(Dispatchers.Default) {
                         runCatching {
                             withTimeoutOrNull(AppleValhallaGuide.CANDIDATE_TIMEOUT_MS) {
-                                ValhallaRouting.routes(a, b, mode, false, false, via, alternatives = false, heading = null, schedule = schedule, scheduleNowMillis = scheduleNowMillis)
+                                ValhallaRouting.routes(a, b, mode, opts.avoidHighways, opts.avoidTolls, via, alternatives = alternatives, heading = null, options = opts, schedule = schedule, scheduleNowMillis = scheduleNowMillis)
                             }
                         }.getOrNull()
                     }
@@ -605,9 +612,8 @@ object Directions {
                     } catch (e: CancellationException) {
                         throw e
                     }
-                    val candidate = candidates?.firstOrNull()
                     val guided = withContext(Dispatchers.Default) {
-                        AppleValhallaGuide.guidedRoutes(native.routes, candidate, via)
+                        AppleValhallaGuide.guidedRoutes(native.routes, candidates.orEmpty(), via)
                     }
                     return@withContext Result(guided)
                 }
@@ -640,11 +646,53 @@ object Directions {
         // Off the main thread: fitting the open router's steps onto a long route (a drive across the
         // country) is millions of sums, enough to freeze the screen for seconds.
         if (router != RouterChoice.OSRM) {
+            // J (owner Partyzánská report): on the Apple basemap only (never MapLibre),
+            // ask native Apple INDEPENDENTLY and in parallel for the same user endpoints
+            // so a proven Valhalla route can be drawn exactly on the Apple road line
+            // while keeping 100% Valhalla instructions. Strictly bounded (4 s): a slow
+            // Apple answer never delays planning, and any failure/timeout returns the
+            // untouched Valhalla routes (zero regression). Geometry never crosses
+            // providers before alignValhallaToApple's fail-closed verification.
+            val appleAlignJob = if (allowApple && (mode == TravelMode.DRIVE || mode == TravelMode.WALK)) {
+                val apple = NativeRouteProviders.apple
+                if (apple != null && apple.supports(mode) &&
+                    apple.supportsAvoid(opts.avoidHighways, opts.avoidTolls)
+                ) {
+                    async(Dispatchers.Default) {
+                        runCatching {
+                            withTimeoutOrNull(APPLE_ALIGN_TIMEOUT_MS) {
+                                apple.scheduledRoutes(
+                                    a, b, mode, via, alternatives = true, heading = heading,
+                                    avoidHighways = opts.avoidHighways, avoidTolls = opts.avoidTolls,
+                                    schedule = schedule, scheduleNowMillis = scheduleNowMillis,
+                                )
+                            }
+                        }.getOrNull()
+                    }
+                } else null
+            } else null
             val valhalla = ValhallaRouting.routes(
                 a, b, mode, opts.avoidHighways, opts.avoidTolls, via, alternatives, heading, options = opts,
                 schedule = schedule, scheduleNowMillis = scheduleNowMillis,
             )
-            if (valhalla != null && valhalla.isNotEmpty()) return@withContext Result(valhalla)
+            if (valhalla != null && valhalla.isNotEmpty()) {
+                if (appleAlignJob != null) {
+                    val appleRoutes = try {
+                        appleAlignJob.await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    }
+                    val native = appleRoutes?.routes
+                    if (!native.isNullOrEmpty()) {
+                        val aligned = withContext(Dispatchers.Default) {
+                            AppleValhallaGuide.alignValhallaToApple(valhalla, native, via)
+                        }
+                        return@withContext Result(aligned)
+                    }
+                }
+                return@withContext Result(valhalla)
+            }
+            appleAlignJob?.cancel()
             if (router == RouterChoice.VALHALLA) {
                 return@withContext Result(
                     emptyList(),

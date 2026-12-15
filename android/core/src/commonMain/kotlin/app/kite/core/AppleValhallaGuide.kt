@@ -100,6 +100,20 @@ object AppleValhallaGuide {
         candidate: Route?,
         via: List<LatLng> = emptyList(),
         expectedAppleRouteId: String? = null,
+    ): AppleGuideVerdict = verifyMode(apple, candidate, via, expectedAppleRouteId, TravelMode.DRIVE)
+
+    /**
+     * Shared strict same-corridor verification for one deliberate mode. [verify] is the
+     * public DRIVE entry (contract unchanged); the WALK alignment path in
+     * [alignValhallaToApple] uses this helper directly so walking alignment can never be
+     * smuggled through the DRIVE-only public verdict.
+     */
+    private fun verifyMode(
+        apple: Route,
+        candidate: Route?,
+        via: List<LatLng>,
+        expectedAppleRouteId: String?,
+        requiredMode: TravelMode,
     ): AppleGuideVerdict {
         fun reject(reason: AppleGuideRejection) = AppleGuideVerdict(false, reason, null)
 
@@ -108,7 +122,7 @@ object AppleValhallaGuide {
         }
         if (candidate == null) return reject(AppleGuideRejection.NO_CANDIDATE)
         if (apple.source != "apple" || candidate.source != "valhalla" ||
-            apple.mode != TravelMode.DRIVE || candidate.mode != TravelMode.DRIVE ||
+            apple.mode != requiredMode || candidate.mode != requiredMode ||
             !apple.stepsComplete || apple.polyline.size < 2 || candidate.polyline.size < 2 ||
             apple.maneuvers.isEmpty() || candidate.maneuvers.isEmpty() ||
             candidate.maneuvers.first().type != ManeuverType.DEPART ||
@@ -360,6 +374,72 @@ object AppleValhallaGuide {
                     r.copy(guidanceFallbackReason = verdict.reason?.name)
                 }
         }
+    }
+
+    /**
+     * J (owner Partyzánská report): multi-candidate pairing for one explicit-Apple
+     * request. Each Apple route takes the FIRST Valhalla candidate that verifies against
+     * it; the index-0 fallback keeps the existing bundle semantics (first candidate
+     * whole, else Apple steps with the visible reason).
+     */
+    fun guidedRoutes(
+        apples: List<Route>,
+        candidates: List<Route>,
+        via: List<LatLng> = emptyList(),
+    ): List<Route> {
+        if (apples.isEmpty()) return listOfNotNull(bundle(candidates.firstOrNull()))
+        return apples.mapIndexed { index, r ->
+            val verdicts = candidates.map { verify(r, it, via) }
+            val accepted = verdicts.firstOrNull { it.accepted }
+            accepted?.route
+                ?: if (index == 0) {
+                    bundle(candidates.firstOrNull())
+                        ?: r.copy(
+                            guidanceFallbackReason = (verdicts.firstOrNull()?.reason
+                                ?: AppleGuideRejection.NO_CANDIDATE).name,
+                        )
+                } else {
+                    r.copy(
+                        guidanceFallbackReason = (verdicts.firstOrNull()?.reason
+                            ?: AppleGuideRejection.NO_CANDIDATE).name,
+                    )
+                }
+        }
+    }
+
+    /**
+     * J (owner Partyzánská report): keep Valhalla instructions, draw Apple geometry.
+     * For each Valhalla route (DRIVE or WALK), find the first same-mode Apple route that
+     * passes the strict bidirectional same-corridor verification, then return that route
+     * drawn on the smooth Apple polyline (exactly the basemap road) with 100% of the
+     * Valhalla instruction set — maneuvers, lanes, roundabout exits — and Valhalla's own
+     * typicalSeconds; only locations/alongMeters/distanceMeters/lanesAt are remapped onto
+     * the Apple line by the verifier. Any doubt (different street, failed verification,
+     * no Apple route) returns the untouched Valhalla route: streets are never mixed and
+     * instructions never lost. Both providers were queried independently from the same
+     * user endpoints; no geometry crosses between them before this proof.
+     */
+    fun alignValhallaToApple(
+        valhallas: List<Route>,
+        apples: List<Route>,
+        via: List<LatLng> = emptyList(),
+    ): List<Route> = valhallas.map { valhalla ->
+        val aligned = apples.filter { it.mode == valhalla.mode }
+            .firstNotNullOfOrNull { apple ->
+                val verdict = when (valhalla.mode) {
+                    TravelMode.DRIVE -> verify(apple, valhalla, via)
+                    TravelMode.WALK -> verifyMode(apple, valhalla, via, null, TravelMode.WALK)
+                    else -> null
+                }
+                verdict?.route?.copy(
+                    id = valhalla.id,
+                    typicalSeconds = valhalla.typicalSeconds,
+                    guidanceSource = "valhalla",
+                    guidanceFallbackReason = null,
+                    guidanceBundle = false,
+                )
+            }
+        aligned ?: valhalla
     }
 
     private fun mappedByIdentity(mapped: List<Pair<Maneuver, Double>>, target: Maneuver): Double? =

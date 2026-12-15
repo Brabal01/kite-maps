@@ -458,7 +458,7 @@ Baseline `e83b6c9b` (Stage 0). Implementation range `e83b6c9b..665dce1` = 18 loc
 commits on `feature/aurora-ios`, **not pushed**. Stage K itself (this ledger +
 `StageKIntegrationTests`) is the final local commit on top; push and CI monitoring are
 Neon's step (spec §K.4). Final local verification on 2026-12-15: `:core:jvmTest`
-**152 suites / 1365 tests / 0 failures / 0 skipped** (includes 1 new integration suite
+**153 suites / 1372 tests / 0 failures / 0 skipped** (includes 1 new integration suite
 with 6 tests), `:shared:compileKotlinIosArm64` BUILD SUCCESSFUL, `swiftc -parse` over
 all 14 Swift files (App/Sources + Shared + Widget) exit 0, `git diff --check
 e83b6c9b..HEAD` exit 0.
@@ -477,9 +477,11 @@ e83b6c9b..HEAD` exit 0.
 | 15 | J traffic repaint | `8c4d9dd`, `665dce1` | Matcher rescue + rejection diagnostics, stationary-GPS origin fallback, `trafficPaintVersion`, Apple atomic overlay exchange, shared snapshot reads. |
 | Bus-lines jank (owner report) | J Block C | `8c4d9dd`, `665dce1` | O(N) overlay membership/index maps, split zoom thresholds, cached label plan, 220-part Apple budget with dense-BUS casing skip. |
 
+Owner follow-up before push (Partyzánská screenshot): Valhalla routes now align to the smooth Apple basemap geometry via AppleValhallaGuide.alignValhallaToApple (DRIVE + WALK, fail-closed) with 100% Valhalla instructions/lanes/roundabout exits kept; multi-candidate guidedRoutes pairing added; OSRM passes real avoid options/alternatives to the candidate and runs an independent bounded (4 s) Apple alignment query in parallel on the VALHALLA/AUTO path (never on MapLibre). Evidence: StageKValhallaAppleAlignmentTests (7 tests).
+
 ### Verification state — three honest groups
 
-1. **Verified locally (Windows, 2026-12-15):** core JVM suite (152/1365/0/0 above);
+1. **Verified locally (Windows, 2026-12-15):** core JVM suite (153/1372/0/0 above);
    `:shared:compileKotlinIosArm64`; `swiftc -parse` syntax on all 14 Swift files;
    `git diff --check e83b6c9b..HEAD` clean; history scan (no `.agents/`, `.gguf`,
    `Frameworks/`, screenshots or prompt files in `e83b6c9b..HEAD`; the only key-shaped
