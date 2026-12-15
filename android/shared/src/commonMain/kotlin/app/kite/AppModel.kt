@@ -727,6 +727,9 @@ class AppModel {
     var liveCamRoute by mutableStateOf<List<LiveCam>>(emptyList())
     /** The "Add stop" search sheet. */
     var addingStop by mutableStateOf(false)
+    /** Stage F: the open StopPicker is choosing an itinerary visit / a replacement destination. */
+    var itineraryPickingStop by mutableStateOf(false)
+    var itineraryPickingDestination by mutableStateOf(false)
     var picking by mutableStateOf<PickKind?>(null)
     var showSteps by mutableStateOf(false)
     /** "Start" on a place: begin the drive as soon as its route arrives. */
@@ -4143,6 +4146,42 @@ class AppModel {
 
     fun applyItinerary() {
         nav?.applyItinerary()
+    }
+
+    fun rebaseItinerary() {
+        nav?.rebaseItinerary()
+    }
+
+    fun replaceItineraryDestination(place: Place) {
+        nav?.replaceItineraryDestination(place)
+    }
+
+    fun removeItineraryDestination() {
+        nav?.removeItineraryDestination()
+    }
+
+    fun promoteItineraryStopToDestination(index: Int) {
+        nav?.promoteItineraryStopToDestination(index)
+    }
+
+    fun setItineraryLockFinal(lock: Boolean) {
+        nav?.setItineraryLockFinal(lock)
+    }
+
+    fun addItineraryVisit(place: Place) {
+        nav?.addItineraryVisit(place)
+    }
+
+    /** Stage F: open the map-first picker to add a pending visit to the draft. */
+    fun startItineraryStopPick() {
+        itineraryPickingStop = true
+        addingStop = true
+    }
+
+    /** Stage F: open the map-first picker to replace the draft's final destination. */
+    fun startItineraryDestinationPick() {
+        itineraryPickingDestination = true
+        addingStop = true
     }
 
     fun cancelItinerary() {

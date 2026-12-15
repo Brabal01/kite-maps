@@ -31,7 +31,7 @@ class FasterOffer(
 data class LimitDrop(val kmh: Double, val meters: Double)
 
 /** Why an explicit Add stop or itinerary edit did not change the route. */
-enum class StopAddError { ROUTE_CHANGED, ROUTING_FAILED, POSITION_CHANGED }
+enum class StopAddError { ROUTE_CHANGED, ROUTING_FAILED, POSITION_CHANGED, LAST_TARGET_BLOCKED }
 
 /** How long the alternative card stays before it expires without changing the route. */
 const val FASTER_WAIT_MS = 20_000L
@@ -2243,7 +2243,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         if (stopped || arrived || stopAdding || itinerary != null) return
         clearAlternatives()
         itineraryRequest++
-        val dwells = stops.mapNotNull { stop -> stopDwells[stop.id]?.let { stop.id to it } }.toMap()
+        val visitIds = stops.mapIndexed { i, stop -> "visit-$i-${stop.id}" }
+        val dwells = stops.mapIndexedNotNull { i, stop ->
+            stopDwells[stop.id]?.let { visitIds[i] to it }
+        }.toMap()
         itinerary = ItineraryDraft(
             stops = stops,
             destination = destination,
@@ -2252,6 +2255,8 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             requestId = itineraryRequest,
             dwells = dwells,
             baseDwells = dwells,
+            baseDestination = destination,
+            visitIds = visitIds,
         )
         itineraryApplying = false
         itineraryError = null
@@ -2266,15 +2271,124 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         onItineraryChanged?.invoke()
     }
 
-    /** Build the exact-order preview; the draft order is unchanged until an explicit Apply. */
+    /**
+     * Stage F: build the travel-time preview from real provider costs (never straight-line
+     * labeled fastest). Driving uses one OSRM table request; walk/bike fetch bounded legs.
+     * Incomplete costs report missing data honestly and preserve manual editing.
+     */
     fun previewItineraryOptimization() {
         if (itineraryApplying) return
         val draft = itinerary ?: return
         val from = lastFix?.takeIf { it.ageMs <= 15_000 }?.coord ?: progress?.snapped
-        itinerary = draft.copy(
-            optimization = StopItineraryPlanner.optimize(draft.stops, from, draft.destination),
-        )
+        val pool = draft.stops + if (draft.lockFinalDestination) emptyList() else listOf(draft.destination)
+        if (from == null || pool.size <= 1) {
+            itinerary = draft.copy(
+                optimization = StopItineraryPlanner.optimizeTravelTime(
+                    stops = draft.stops,
+                    destination = draft.destination,
+                    lockFinal = draft.lockFinalDestination,
+                    from = from,
+                    dwellsByIndex = draft.visits.map { it.dwellMinutes },
+                    matrix = null,
+                ),
+            )
+            onItineraryChanged?.invoke()
+            return
+        }
+        val req = itineraryRequest
+        scope.launch {
+            val points = listOf(from) + pool.map { it.location }
+            val matrix: List<List<Double?>>? = when (route.mode) {
+                TravelMode.DRIVE -> OSRM.travelTimeMatrix(points)
+                else -> if (points.size <= 6) {
+                    val m = mutableListOf<List<Double?>>()
+                    var failed = false
+                    for (a in points) {
+                        val row = mutableListOf<Double?>()
+                        for (b in points) {
+                            if (a == b) {
+                                row += 0.0
+                            } else {
+                                val secs = Directions.routes(
+                                    a, b, route.mode, routeOptions.avoidHighways, routeOptions.avoidTolls,
+                                    !AppSettings.noGoogle, via = emptyList(),
+                                    heading = null, alternatives = false, router = AppSettings.routeProvider,
+                                    preferApple = false, allowApple = false, options = routeOptions,
+                                ).routes.firstOrNull()?.durationSeconds
+                                if (secs == null) failed = true
+                                row += secs
+                            }
+                        }
+                        m += row
+                    }
+                    if (failed) null else m
+                } else null
+            }
+            if (req != itineraryRequest) return@launch
+            val current = itinerary ?: return@launch
+            itinerary = current.copy(
+                optimization = StopItineraryPlanner.optimizeTravelTime(
+                    stops = current.stops,
+                    destination = current.destination,
+                    lockFinal = current.lockFinalDestination,
+                    from = from,
+                    dwellsByIndex = current.visits.map { it.dwellMinutes },
+                    matrix = matrix,
+                ),
+            )
+            onItineraryChanged?.invoke()
+        }
+    }
+
+    /** Stage F draft edits — all stay inside the draft until Apply. */
+    fun replaceItineraryDestination(place: Place) {
+        if (itineraryApplying) return
+        val next = itinerary?.replaceDestination(place) ?: return
+        itinerary = next
         onItineraryChanged?.invoke()
+    }
+
+    fun removeItineraryDestination() {
+        if (itineraryApplying) return
+        val draft = itinerary ?: return
+        val next = draft.removeDestination()
+        if (next == null) {
+            itineraryError = StopAddError.LAST_TARGET_BLOCKED
+            itinerary = draft
+        } else {
+            itinerary = next
+            itineraryError = null
+        }
+        onItineraryChanged?.invoke()
+    }
+
+    fun promoteItineraryStopToDestination(index: Int) {
+        if (itineraryApplying) return
+        val next = itinerary?.promoteToDestination(index) ?: return
+        itinerary = next
+        itineraryError = null
+        onItineraryChanged?.invoke()
+    }
+
+    fun setItineraryLockFinal(lock: Boolean) {
+        if (itineraryApplying) return
+        val next = itinerary?.withLockFinalDestination(lock) ?: return
+        itinerary = next
+        onItineraryChanged?.invoke()
+    }
+
+    fun addItineraryVisit(place: Place) {
+        if (itineraryApplying) return
+        val next = itinerary?.addVisit(place) ?: return
+        itinerary = next
+        itineraryError = null
+        onItineraryChanged?.invoke()
+    }
+
+    /** Stage F: discard the stale draft and reopen from the current live trip. */
+    fun rebaseItinerary() {
+        cancelItinerary()
+        openItinerary()
     }
 
     /** Adopt the previewed order into the draft only; route recalculation still needs Apply changes. */
@@ -2322,8 +2436,8 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         // Dwell is itinerary metadata, not a routing constraint: apply it without a provider
         // request (and without any risk to the accepted route, progress or voice state). The
         // changed times are visible in the card, so no spoken chatter is needed for this edit.
-        if (draft.stops == draft.baseStops) {
-            stopDwells = draft.dwells
+        if (draft.stops == draft.baseStops && draft.destination == draft.baseDestination) {
+            stopDwells = draft.visits.associate { it.place.id to it.dwellMinutes }
             itinerary = null
             itineraryApplying = false
             itineraryError = null
@@ -2354,7 +2468,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         scope.launch {
             var r = runCatching {
                 Directions.routes(
-                    from, destination.location, mode, routeOptions.avoidHighways, routeOptions.avoidTolls, !AppSettings.noGoogle,
+                    from, requestDraft.destination.location, mode, routeOptions.avoidHighways, routeOptions.avoidTolls, !AppSettings.noGoogle,
                     proposed.map { it.location }, course, router = AppSettings.routeProvider,
                     preferApple = mode == TravelMode.DRIVE && AppSettings.routeProvider == RouterChoice.AUTO && appleBasemap,
                     allowApple = appleBasemap,
@@ -2367,7 +2481,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
                     Directions.touches(first.polyline, avoid)
                 ) {
                     runCatching {
-                        Directions.avoiding(from, destination.location, proposed.map { it.location }, avoid)
+                        Directions.avoiding(from, requestDraft.destination.location, proposed.map { it.location }, avoid)
                     }.getOrNull()
                 } else null
                 // A touching first answer is only replaced by a genuinely clear avoiding route.
@@ -2377,7 +2491,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
             }
             if (stopped || req != itineraryRequest || itinerary?.requestId != req) return@launch
             // A reroute or an actual stop pass while the answer was in flight makes it stale.
-            if (!requestDraft.isCurrent(req, routeGeneration, stops, stopped, arrived)) {
+            if (!requestDraft.isCurrent(req, routeGeneration, stops, stopped, arrived, currentDestination = destination)) {
                 itineraryApplying = false
                 itineraryError = StopAddError.ROUTE_CHANGED
                 onItineraryChanged?.invoke()
@@ -2409,7 +2523,8 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
                 return@launch
             }
             stops = proposed
-            stopDwells = proposed.associate { it.id to (requestDraft.dwells[it.id] ?: 0) }
+            destination = requestDraft.destination
+            stopDwells = requestDraft.visits.associate { it.place.id to it.dwellMinutes }
             itinerary = null
             itineraryApplying = false
             itineraryError = null

@@ -2973,7 +2973,11 @@ fun StopPicker(model: AppModel, target: EndpointPickTarget? = null, forNavStop: 
             EndpointPickTarget.DESTINATION -> model.pickingDestination = false
             // D6: the navigation variant closes only itself; picking opens the nav-place
             // card, whose own Add stop is the commit (never a silent route change).
-            null -> if (forNavStop) model.addingNavStop = false else model.addingStop = false
+            null -> {
+                model.itineraryPickingStop = false
+                model.itineraryPickingDestination = false
+                if (forNavStop) model.addingNavStop = false else model.addingStop = false
+            }
         }
     }
     fun run() {
@@ -3005,7 +3009,10 @@ fun StopPicker(model: AppModel, target: EndpointPickTarget? = null, forNavStop: 
         EndpointPickTarget.DESTINATION -> "Destination"
         null -> "Add stop"
     }
-    PickerPage(title, ::close, topPanel = forNavStop && target == null) {
+    PickerPage(
+        title, ::close,
+        topPanel = target == null && (forNavStop || model.itineraryPickingStop || model.itineraryPickingDestination),
+    ) {
         PickerSearchField(
             query, { query = it },
             when (target) {
@@ -3020,7 +3027,12 @@ fun StopPicker(model: AppModel, target: EndpointPickTarget? = null, forNavStop: 
                 when (target) {
                     EndpointPickTarget.ORIGIN -> model.setOrigin(p)
                     EndpointPickTarget.DESTINATION -> model.setDestination(p)
-                    null -> if (forNavStop) model.openNavPlace(p) else model.addStop(p)
+                    null -> when {
+                        model.itineraryPickingDestination -> model.replaceItineraryDestination(p)
+                        model.itineraryPickingStop -> model.addItineraryVisit(p)
+                        forNavStop -> model.openNavPlace(p)
+                        else -> model.addStop(p)
+                    }
                 }
                 close()
             }

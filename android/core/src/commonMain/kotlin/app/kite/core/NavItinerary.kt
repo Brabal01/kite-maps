@@ -11,9 +11,18 @@ data class ItineraryEntry(
     val isDestination: Boolean get() = stopNumber == null
 }
 
+/** Stage F: one pending visit with a stable identity — duplicates stay distinct visits. */
+data class ItineraryVisit(
+    val visitId: String,
+    val place: Place,
+    val dwellMinutes: Int = 0,
+)
+
 /**
- * Stage D's editable itinerary. It copies only the remaining stops; a passed stop has already gone
- * from the live trip. Nothing here touches the accepted route until an explicit apply succeeds.
+ * Stage D/F editable itinerary. It copies only the remaining stops; a passed stop has
+ * already gone from the live trip. Nothing here touches the accepted route until an
+ * explicit apply succeeds. The final destination is fully editable like any pending stop:
+ * it can be replaced, removed (promoting the last stop), or swapped with a stop.
  */
 data class ItineraryDraft(
     val stops: List<Place>,
@@ -21,54 +30,141 @@ data class ItineraryDraft(
     val baseStops: List<Place>,
     val routeGeneration: Long,
     val requestId: Int,
-    /** Per-stop dwell minutes by place id; 0 when untouched. */
+    /** Per-visit dwell minutes keyed by visitId (legacy place-id keys still read as fallback). */
     val dwells: Map<String, Int> = emptyMap(),
     val baseDwells: Map<String, Int> = emptyMap(),
     /** A previewed stop order; never applied to [stops] until the user confirms it. */
     val optimization: StopOptimization? = null,
+    /** Stage F: the destination this draft started from — destination-only edits are changes. */
+    val baseDestination: Place = destination,
+    /** Stable per-visit identities parallel to [stops]; duplicates keep distinct ids/dwells. */
+    val visitIds: List<String> = stops.mapIndexed { i, p -> "visit-$i-${p.id}" },
+    /** Whether optimization must keep the current final destination fixed. */
+    val lockFinalDestination: Boolean = true,
 ) {
-    val changed: Boolean get() = stops != baseStops || dwells != baseDwells
+    val changed: Boolean
+        get() = stops != baseStops || destination != baseDestination || dwells != baseDwells || visitIds.size != stops.size
+
+    /** The pending visits with identity and dwell, in current draft order. */
+    val visits: List<ItineraryVisit>
+        get() = stops.mapIndexed { i, place ->
+            ItineraryVisit(
+                visitId = visitIds.getOrElse(i) { "visit-$i-${place.id}" },
+                place = place,
+                dwellMinutes = dwell(i),
+            )
+        }
 
     val rows: List<ItineraryEntry>
         get() = stops.mapIndexed { i, place ->
             ItineraryEntry(place, i + 1, next = i == 0)
         } + ItineraryEntry(destination, stopNumber = null, next = stops.isEmpty())
 
-    fun move(from: Int, to: Int): ItineraryDraft? =
-        NavItinerary.move(stops, from, to)?.let { copy(stops = it, optimization = null) }
+    fun move(from: Int, to: Int): ItineraryDraft? {
+        val newStops = NavItinerary.move(stops, from, to) ?: return null
+        val newIds = visitIds.toMutableList().apply { add(to, removeAt(from)) }
+        return copy(stops = newStops, visitIds = newIds, optimization = null)
+    }
 
-    fun remove(index: Int): ItineraryDraft? =
-        NavItinerary.remove(stops, index)?.let {
-            val gone = stops.getOrNull(index)?.id
-            copy(stops = it, dwells = if (gone == null) dwells else dwells - gone, optimization = null)
-        }
+    fun remove(index: Int): ItineraryDraft? {
+        val newStops = NavItinerary.remove(stops, index) ?: return null
+        val goneId = visitIds.getOrNull(index)
+        return copy(
+            stops = newStops,
+            visitIds = visitIds.filterIndexed { i, _ -> i != index },
+            dwells = if (goneId == null) dwells else dwells - goneId,
+            optimization = null,
+        )
+    }
 
-    /** Set one stop's dwell time; a preview derived from the old timing is discarded. */
+    /** Set one visit's dwell time; a preview derived from the old timing is discarded. */
     fun setDwell(index: Int, minutes: Int): ItineraryDraft? {
         val place = stops.getOrNull(index) ?: return null
+        val visitId = visitIds.getOrElse(index) { "visit-$index-${place.id}" }
         val clean = minutes.coerceIn(0, 24 * 60)
-        val nextDwells = if (clean == 0) dwells - place.id else dwells + (place.id to clean)
+        val nextDwells = (dwells - place.id) +
+            if (clean == 0) emptyMap() else mapOf(visitId to clean)
         return copy(dwells = nextDwells, optimization = null)
     }
 
-    /** Adopt a previewed order into the draft only; a route request still needs its own apply. */
+    fun dwell(index: Int): Int {
+        val place = stops.getOrNull(index) ?: return 0
+        val visitId = visitIds.getOrNull(index)
+        return (visitId?.let { dwells[it] } ?: dwells[place.id]) ?: 0
+    }
+
+    /** Append a new pending visit (distinct identity even for a duplicate place). */
+    fun addVisit(place: Place): ItineraryDraft {
+        val newId = "visit-${visitIds.size}-${place.id}"
+        return copy(stops = stops + place, visitIds = visitIds + newId, optimization = null)
+    }
+
+    /** Replace a pending stop's place; the visit (and its dwell) stays the same visit. */
+    fun replaceStop(index: Int, place: Place): ItineraryDraft? {
+        if (index !in stops.indices) return null
+        return copy(stops = stops.toMutableList().apply { this[index] = place }, optimization = null)
+    }
+
+    /** Replace the final destination directly (map-first search commits here, draft only). */
+    fun replaceDestination(place: Place): ItineraryDraft =
+        copy(destination = place, optimization = null)
+
+    /**
+     * Remove the final destination: the last pending stop is promoted to final. With no
+     * pending stop left there is no honest target — returns null (caller must require a
+     * replacement or an explicit trip cancellation; never an empty destination).
+     */
+    fun removeDestination(): ItineraryDraft? {
+        val last = stops.lastOrNull() ?: return null
+        val lastId = visitIds.getOrNull(stops.lastIndex)
+        return copy(
+            stops = stops.dropLast(1),
+            destination = last,
+            visitIds = visitIds.dropLast(1),
+            dwells = if (lastId == null) dwells else dwells - lastId,
+            optimization = null,
+        )
+    }
+
+    /** Swap a pending stop with the final destination (old final becomes an intermediate stop). */
+    fun promoteToDestination(index: Int): ItineraryDraft? {
+        val promoted = stops.getOrNull(index) ?: return null
+        val newVisitId = "visit-dest-${visitIds.size}-${destination.id}"
+        val newStops = stops.filterIndexed { i, _ -> i != index } + destination
+        val newIds = visitIds.filterIndexed { i, _ -> i != index } + newVisitId
+        val promotedId = visitIds.getOrNull(index)
+        return copy(
+            stops = newStops,
+            visitIds = newIds,
+            destination = promoted,
+            dwells = if (promotedId == null) dwells else dwells - promotedId,
+            optimization = null,
+        )
+    }
+
+    fun withLockFinalDestination(lock: Boolean): ItineraryDraft =
+        copy(lockFinalDestination = lock, optimization = null)
+
+    /** Adopt a previewed order (and flexible final destination) into the draft only. */
     fun adoptOptimization(): ItineraryDraft? {
         val preview = optimization ?: return null
         if (!preview.improved) return null
-        return copy(stops = preview.proposed, optimization = null)
+        return copy(
+            stops = preview.proposed,
+            destination = preview.proposedDestination ?: destination,
+            optimization = null,
+        )
     }
-
-    fun dwell(index: Int): Int = stops.getOrNull(index)?.let { dwells[it.id] ?: 0 } ?: 0
 
     fun timing(
         from: LatLng?,
         nowMillis: Long,
         totalSeconds: Double,
         legSeconds: List<Double>? = null,
-    ): ItineraryTiming = StopItineraryPlanner.timing(
+    ): ItineraryTiming = StopItineraryPlanner.timingByIndex(
         stops = stops,
         destination = destination,
-        dwells = dwells,
+        dwellsByIndex = visits.map { it.dwellMinutes },
         from = from,
         nowMillis = nowMillis,
         totalSeconds = totalSeconds,
@@ -82,8 +178,10 @@ data class ItineraryDraft(
         currentStops: List<Place>,
         stopped: Boolean,
         arrived: Boolean,
+        currentDestination: Place? = null,
     ): Boolean = !stopped && !arrived && currentRequestId == requestId &&
-        currentGeneration == routeGeneration && currentStops == baseStops
+        currentGeneration == routeGeneration && currentStops == baseStops &&
+        (currentDestination == null || currentDestination == baseDestination)
 }
 
 /** One stop's estimated timing after dwell and every preceding leg. */
@@ -101,16 +199,31 @@ data class ItineraryTiming(
     val totalSeconds: Double,
 )
 
-/** Current order vs a proposed order, with the estimated distance saving. Never auto-applied. */
+/**
+ * Current order vs a proposed order. Costs are meters for the legacy straight-line planner
+ * and seconds when [travelTimeBased] (field names kept for compatibility). Never auto-applied.
+ */
 data class StopOptimization(
     val current: List<Place>,
     val proposed: List<Place>,
     val currentCostMeters: Double,
     val proposedCostMeters: Double,
+    /** True when the order is a proven optimum for the supplied costs (Held-Karp). */
+    val exact: Boolean = true,
+    /** True when costs are provider travel times (never straight-line distance). */
+    val travelTimeBased: Boolean = false,
+    /** True when travel-time costs were unavailable/incomplete — no order was optimized. */
+    val missingCostData: Boolean = false,
+    val currentDestination: Place? = null,
+    val proposedDestination: Place? = null,
 ) {
-    val improved: Boolean get() = proposedCostMeters < currentCostMeters - 1.0
+    val improved: Boolean get() = !missingCostData && proposedCostMeters < currentCostMeters - 1.0
     val savedMeters: Double get() = (currentCostMeters - proposedCostMeters).coerceAtLeast(0.0)
+    val savedSeconds: Double? get() = if (travelTimeBased && !missingCostData) savedMeters else null
     val reordered: Boolean get() = current.map { it.id } != proposed.map { it.id }
+    val destinationChanged: Boolean
+        get() = proposedDestination != null && currentDestination != null &&
+            proposedDestination.id != currentDestination.id
 }
 
 /**
@@ -196,6 +309,187 @@ object StopItineraryPlanner {
         )
     }
 
+    /**
+     * Stage F travel-time optimization over a complete provider matrix ([matrix] rows/cols are
+     * `[from] + stops + [destination]`, seconds; null/incomplete = honestly missing, never
+     * straight-line). Exact Held-Karp for the ordering pool ≤ 8 (dwell of intermediate visits
+     * included, final dwell excluded); bounded nearest-neighbour + swap improvement above
+     * that, labeled heuristic. [lockFinal] keeps [destination] as the terminal node; otherwise
+     * the destination itself is part of the ordering pool and may end elsewhere.
+     */
+    fun optimizeTravelTime(
+        stops: List<Place>,
+        destination: Place,
+        lockFinal: Boolean,
+        from: LatLng?,
+        dwellsByIndex: List<Int> = stops.map { 0 },
+        matrix: List<List<Double?>>?,
+    ): StopOptimization {
+        fun missing() = StopOptimization(
+            current = stops, proposed = stops,
+            currentCostMeters = 0.0, proposedCostMeters = 0.0,
+            exact = false, travelTimeBased = true, missingCostData = true,
+            currentDestination = destination, proposedDestination = destination,
+        )
+        if (from == null) return missing()
+        // Universe: stops (0..s-1) + destination (s). Matrix node i+1 corresponds to universe i.
+        val universe = stops + destination
+        val s = stops.size
+        val destNode = s
+        if (matrix == null || matrix.size != universe.size + 1 ||
+            matrix.any { it.size != universe.size + 1 }
+        ) return missing()
+        fun leg(i: Int, j: Int): Double? = matrix[i][j]?.takeIf { it.isFinite() && it >= 0.0 }
+        for (i in 0..universe.size) for (j in 0..universe.size) {
+            if (i != j && leg(i, j) == null) return missing()
+        }
+        fun dwellOf(node: Int): Double =
+            if (node == destNode) 0.0 else (dwellsByIndex.getOrNull(node) ?: 0) * 60.0
+
+        // Ordering pool: stops only when locked (destination is the terminal leg), else universe.
+        val pool: List<Int> = if (lockFinal) (0 until s).toList() else (0..s).toList()
+        fun orderCost(order: List<Int>): Double {
+            var total = 0.0
+            var prev = 0
+            for ((pos, node) in order.withIndex()) {
+                total += leg(prev, node + 1) ?: return Double.POSITIVE_INFINITY
+                if (pos < order.lastIndex) total += dwellOf(node)
+                prev = node + 1
+            }
+            if (lockFinal) total += leg(prev, destNode + 1) ?: return Double.POSITIVE_INFINITY
+            return total
+        }
+        val currentOrder = pool
+        val currentTotal = orderCost(currentOrder)
+        if (pool.isEmpty()) {
+            return StopOptimization(
+                current = stops, proposed = stops,
+                currentCostMeters = currentTotal, proposedCostMeters = currentTotal,
+                exact = true, travelTimeBased = true,
+                currentDestination = destination, proposedDestination = destination,
+            )
+        }
+        val exact = pool.size <= MAX_OPTIMIZE_STOPS
+        val bestOrder = if (exact) {
+            exactOrder(pool, lockFinal, destNode, leg = { i, j -> leg(i, j)!! }, dwellOf = { dwellOf(it) })
+        } else {
+            heuristicOrder(pool, lockFinal, destNode, leg = { i, j -> leg(i, j)!! }, dwellOf = { dwellOf(it) })
+        }
+        val proposedTotal = orderCost(bestOrder)
+        val improved = proposedTotal < currentTotal - 1.0
+        val proposedUniverse = bestOrder.map { universe[it] }
+        val proposedStops = if (lockFinal) proposedUniverse else proposedUniverse.dropLast(1)
+        val proposedDestination = if (lockFinal) destination else proposedUniverse.last()
+        return StopOptimization(
+            current = stops,
+            proposed = if (improved) proposedStops else stops,
+            currentCostMeters = currentTotal,
+            proposedCostMeters = if (improved) proposedTotal else currentTotal,
+            exact = exact,
+            travelTimeBased = true,
+            currentDestination = destination,
+            proposedDestination = if (improved) proposedDestination else destination,
+        )
+    }
+
+    /** Held-Karp over [pool] (universe indices); matrix indices are node+1, 0 = start. */
+    private fun exactOrder(
+        pool: List<Int>,
+        lockFinal: Boolean,
+        destNode: Int,
+        leg: (Int, Int) -> Double,
+        dwellOf: (Int) -> Double,
+    ): List<Int> {
+        val n = pool.size
+        if (n == 0) return emptyList()
+        val full = (1 shl n) - 1
+        val inf = Double.POSITIVE_INFINITY
+        val dp = Array(1 shl n) { DoubleArray(n) { inf } }
+        val prev = Array(1 shl n) { IntArray(n) { -1 } }
+        for (i in 0 until n) dp[1 shl i][i] = leg(0, pool[i] + 1)
+        for (mask in 1..full) {
+            for (last in 0 until n) {
+                if (mask and (1 shl last) == 0 || dp[mask][last] == inf) continue
+                for (next in 0 until n) {
+                    if (mask and (1 shl next) != 0) continue
+                    val candidate = dp[mask][last] + dwellOf(pool[last]) + leg(pool[last] + 1, pool[next] + 1)
+                    if (candidate < dp[mask or (1 shl next)][next] - 1e-9) {
+                        dp[mask or (1 shl next)][next] = candidate
+                        prev[mask or (1 shl next)][next] = last
+                    }
+                }
+            }
+        }
+        var bestLast = -1
+        var bestTotal = inf
+        for (last in 0 until n) {
+            var total = dp[full][last]
+            if (lockFinal) total += leg(pool[last] + 1, destNode + 1)
+            if (total < bestTotal - 1e-9) { bestTotal = total; bestLast = last }
+        }
+        if (bestLast < 0) return pool
+        val order = MutableList(n) { 0 }
+        var mask = full
+        var at = bestLast
+        var slot = n - 1
+        while (at >= 0 && mask != 0) {
+            order[slot--] = pool[at]
+            val p = prev[mask][at]
+            mask = mask and (1 shl at).inv()
+            at = p
+        }
+        return order
+    }
+
+    /** Bounded nearest-neighbour + pairwise-swap improvement; always labeled heuristic. */
+    private fun heuristicOrder(
+        pool: List<Int>,
+        lockFinal: Boolean,
+        destNode: Int,
+        leg: (Int, Int) -> Double,
+        dwellOf: (Int) -> Double,
+    ): List<Int> {
+        val remaining = pool.toMutableList()
+        val order = mutableListOf<Int>()
+        var prevNode = -1
+        while (remaining.isNotEmpty()) {
+            val next = remaining.minByOrNull { leg(prevNode + 1, it + 1) + dwellOf(it) } ?: break
+            order += next
+            remaining.remove(next)
+            prevNode = next
+        }
+        fun total(o: List<Int>): Double {
+            var sum = 0.0
+            var p = 0
+            for ((pos, node) in o.withIndex()) {
+                sum += leg(p, node + 1)
+                if (pos < o.lastIndex) sum += dwellOf(node)
+                p = node + 1
+            }
+            if (lockFinal && o.isNotEmpty()) sum += leg(o.last() + 1, destNode + 1)
+            return sum
+        }
+        var best = total(order)
+        var improved = true
+        var passes = 0
+        while (improved && passes < 100) {
+            improved = false
+            passes++
+            for (i in order.indices) {
+                for (j in i + 1 until order.size) {
+                    val swapped = order.toMutableList().apply {
+                        val tmp = this[i]; this[i] = this[j]; this[j] = tmp
+                    }
+                    val cost = total(swapped)
+                    if (cost < best - 1e-9) {
+                        order.clear(); order.addAll(swapped); best = cost; improved = true
+                    }
+                }
+            }
+        }
+        return order
+    }
+
     private fun currentCost(
         stops: List<Place>,
         from: LatLng?,
@@ -227,6 +521,25 @@ object StopItineraryPlanner {
         nowMillis: Long,
         totalSeconds: Double,
         legSeconds: List<Double>? = null,
+    ): ItineraryTiming = timingByIndex(
+        stops = stops,
+        destination = destination,
+        dwellsByIndex = stops.map { dwells[it.id] ?: 0 },
+        from = from,
+        nowMillis = nowMillis,
+        totalSeconds = totalSeconds,
+        legSeconds = legSeconds,
+    )
+
+    /** Stage F: timing with per-visit dwells aligned by index (duplicates stay independent). */
+    fun timingByIndex(
+        stops: List<Place>,
+        destination: Place,
+        dwellsByIndex: List<Int>,
+        from: LatLng?,
+        nowMillis: Long,
+        totalSeconds: Double,
+        legSeconds: List<Double>? = null,
     ): ItineraryTiming {
         val count = stops.size + 1
         val validActual = legSeconds?.takeIf { it.size == count && it.all { s -> s.isFinite() && s >= 0.0 } }
@@ -234,7 +547,7 @@ object StopItineraryPlanner {
         var at = nowMillis
         val rows = mutableListOf<StopTiming>()
         for ((i, stop) in stops.withIndex()) {
-            val dwell = (dwells[stop.id] ?: 0).coerceIn(0, 24 * 60)
+            val dwell = (dwellsByIndex.getOrNull(i) ?: 0).coerceIn(0, 24 * 60)
             val arrival = at + (legs.getOrNull(i) ?: 0.0).times(1000.0).toLong()
             val departure = arrival + dwell * 60_000L
             rows += StopTiming(stop, dwell, arrival, departure)

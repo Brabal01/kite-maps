@@ -70,6 +70,32 @@ object OSRM {
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
     }
 
+    /**
+     * Stage F: one table request for the full pairwise driving-time matrix over [points]
+     * (seconds; null entries stay null so callers can report missing costs honestly).
+     * Null overall when the router didn't answer. Driving profile only — walk/bike matrix
+     * callers use bounded leg routing instead.
+     */
+    suspend fun travelTimeMatrix(points: List<LatLng>): List<List<Double?>>? {
+        if (points.size < 2) return null
+        val coords = points.joinToString(";") { fmt("%.6f,%.6f", it.lng, it.lat) }
+        val indexes = (0 until points.size).joinToString(";")
+        val url = "https://routing.openstreetmap.de/routed-car/table/v1/driving/$coords" +
+            "?sources=$indexes&destinations=$indexes&annotations=duration"
+        return try {
+            val r = Http.get(url, mapOf("User-Agent" to userAgent))
+            if (r.code == 200) parseTravelTimeMatrix(r.body, points.size) else null
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+    }
+
+    fun parseTravelTimeMatrix(data: ByteArray, n: Int): List<List<Double?>>? {
+        val root = Json.obj(data) ?: return null
+        if (root["code"] != "Ok") return null
+        val d = root["durations"].asList()?.map { it.asList() ?: return null } ?: return null
+        if (d.size != n || d.any { it.size != n }) return null
+        return d.map { row -> row.map { it.num() } }
+    }
+
     fun parseDetours(data: ByteArray, n: Int): List<Double?>? {
         val root = Json.obj(data) ?: return null
         if (root["code"] != "Ok") return null

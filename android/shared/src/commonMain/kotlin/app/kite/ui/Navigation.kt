@@ -879,7 +879,13 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 onApplyOrder = { model.applyItineraryOptimization() },
                                 onCancelOrder = { model.cancelItineraryOptimization() },
                                 onApply = { model.applyItinerary() },
-                                onCancel = { model.cancelItinerary(); expanded = false })
+                                onCancel = { model.cancelItinerary(); expanded = false },
+                                onReplaceDestination = { model.startItineraryDestinationPick() },
+                                onRemoveDestination = { model.removeItineraryDestination() },
+                                onPromoteDestination = { index -> model.promoteItineraryStopToDestination(index) },
+                                onLockFinal = { lock -> model.setItineraryLockFinal(lock) },
+                                onAddStop = { model.startItineraryStopPick() },
+                                onRebase = { model.rebaseItinerary() })
                             alternativesOpen -> if (!alternativesStripExpanded) {
                                 AlternativeStripCard(
                                     nav = nav,
@@ -1549,6 +1555,7 @@ fun TripSheet(title: String, button: String, close: () -> Unit, content: @Compos
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+        scrimColor = Color.Transparent,
         containerColor = Vela.ground(dark),
         dragHandle = { AuroraSheetGrabber() },
     ) {
@@ -1819,6 +1826,13 @@ private fun NavPlaceCard(model: AppModel, nav: Navigator) {
                 StopAddError.ROUTE_CHANGED -> Text(NavText.routeChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
                 StopAddError.ROUTING_FAILED -> Text(NavText.couldNotAddStop, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
                 StopAddError.POSITION_CHANGED -> Text(NavText.positionChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
+                StopAddError.LAST_TARGET_BLOCKED -> Text(
+                    NavText.pick(
+                        "Žádný cíl nezbývá — vyberte náhradu, nebo cestu zrušte.",
+                        "No target would remain — choose a replacement, or cancel the trip.",
+                    ),
+                    fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2,
+                )
                 null -> {}
             }
         }
@@ -2858,6 +2872,12 @@ private fun ItineraryCard(
     onCancelOrder: () -> Unit,
     onApply: () -> Unit,
     onCancel: () -> Unit,
+    onReplaceDestination: () -> Unit = {},
+    onRemoveDestination: () -> Unit = {},
+    onPromoteDestination: (Int) -> Unit = {},
+    onLockFinal: (Boolean) -> Unit = {},
+    onAddStop: () -> Unit = {},
+    onRebase: () -> Unit = {},
 ) {
     val dark = LocalDark.current
     val draft = nav.itinerary ?: return
@@ -2934,7 +2954,24 @@ private fun ItineraryCard(
                                 )
                             }
                         }
+                        if (entry.isDestination && !nav.itineraryApplying) {
+                            Box(Modifier.size(44.dp).clip(CircleShape).tap(onReplaceDestination)
+                                .semantics { contentDescription = NavText.pick("Nahradit cíl", "Replace destination") },
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Search, null, tint = primaryText, modifier = Modifier.size(20.dp))
+                            }
+                            Box(Modifier.size(44.dp).clip(CircleShape).tap(onRemoveDestination)
+                                .semantics { contentDescription = NavText.pick("Odebrat cíl", "Remove destination") },
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Close, null, tint = Vela.muted(dark), modifier = Modifier.size(18.dp))
+                            }
+                        }
                         if (stopIndex != null && !nav.itineraryApplying) {
+                            Box(Modifier.size(44.dp).clip(CircleShape).tap { onPromoteDestination(stopIndex) }
+                                .semantics { contentDescription = NavText.pick("Nastavit jako cíl", "Make final destination") },
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Flag, null, tint = Aurora.accent(dark), modifier = Modifier.size(18.dp))
+                            }
                             Box(Modifier.size(44.dp).clip(CircleShape).tap {
                                 if (stopIndex > 0) onMove(stopIndex, stopIndex - 1)
                             }, contentAlignment = Alignment.Center) {
@@ -2967,12 +3004,26 @@ private fun ItineraryCard(
                 }
             }
         }
+        if (!nav.itineraryApplying) {
+            PillButton(NavText.addStopAction, Icons.Filled.AddLocationAlt, onClick = onAddStop)
+        }
         if (timing.stops.isNotEmpty()) {
             Text(
                 NavText.estimatedArrival(Fmt.time(timing.destinationArrivalAtMillis)) +
                     if (dwellTotal > 0) " · ${NavText.dwell} ${NavText.minutes(dwellTotal)}" else "",
                 fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 2,
             )
+        }
+        // Stage F: the final destination is either locked or part of the optimization.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton(
+                NavText.pick("Uzamknout cíl", "Lock final destination"),
+                Icons.Filled.Lock, filled = draft.lockFinalDestination,
+            ) { onLockFinal(true) }
+            PillButton(
+                NavText.pick("Zahrnout cíl do optimalizace", "Include final destination"),
+                Icons.Filled.LockOpen, filled = !draft.lockFinalDestination,
+            ) { onLockFinal(false) }
         }
         val optimization = draft.optimization
         if (optimization != null) {
@@ -2991,14 +3042,43 @@ private fun ItineraryCard(
                     optimization.proposed.joinToString(" → ") { it.name },
                     fontSize = 12.sp, color = secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    if (optimization.improved) {
-                        NavText.savingsMeters(optimization.savedMeters, Fmt.distance(optimization.savedMeters))
-                    } else {
-                        NavText.alreadyOptimal
-                    },
-                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
-                )
+                if (optimization.missingCostData) {
+                    Text(
+                        NavText.pick(
+                            "Chybí údaje o jízdních časech — pořadí se nezměnilo. Ruční úpravy zůstávají.",
+                            "Travel-time data is unavailable — order unchanged. Manual editing still works.",
+                        ),
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Vela.warnText(dark), maxLines = 3,
+                    )
+                } else {
+                    Text(
+                        if (optimization.travelTimeBased) {
+                            if (optimization.exact) NavText.pick("Přesně optimální", "Exact optimal")
+                            else NavText.pick("Časová heuristika", "Time-based heuristic")
+                        } else {
+                            NavText.alreadyOptimal
+                        },
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Aurora.accent(dark), maxLines = 1,
+                    )
+                    if (optimization.destinationChanged) {
+                        Text(
+                            NavText.pick("Nový cíl: ", "New final destination: ") +
+                                (optimization.proposedDestination?.name.orEmpty()),
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        if (optimization.improved) {
+                            optimization.savedSeconds?.let { secs ->
+                                NavText.pick("Úspora asi ", "Saves about ") + Fmt.shortDuration(secs)
+                            } ?: NavText.savingsMeters(optimization.savedMeters, Fmt.distance(optimization.savedMeters))
+                        } else {
+                            NavText.alreadyOptimal
+                        },
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2,
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PillButton(NavText.cancel, Icons.Filled.Close, onClick = onCancelOrder)
                     if (optimization.improved) {
@@ -3017,7 +3097,19 @@ private fun ItineraryCard(
             }
         }
         when (nav.itineraryError) {
-            StopAddError.ROUTE_CHANGED -> Text(NavText.routeChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
+            StopAddError.ROUTE_CHANGED -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(NavText.routeChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2, modifier = Modifier.weight(1f))
+                    PillButton(NavText.pick("Přizpůsobit aktuální cestě", "Rebase"), Icons.Filled.Refresh, onClick = onRebase)
+                }
+            }
+            StopAddError.LAST_TARGET_BLOCKED -> Text(
+                NavText.pick(
+                    "Žádný cíl nezbývá — vyberte náhradu, nebo cestu zrušte.",
+                    "No target would remain — choose a replacement, or cancel the trip.",
+                ),
+                fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2,
+            )
             StopAddError.ROUTING_FAILED -> Text(NavText.couldNotAddStop, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
             StopAddError.POSITION_CHANGED -> Text(NavText.positionChanged, fontSize = 12.sp, color = Color(0xFFB45309), maxLines = 2)
             null -> {}
