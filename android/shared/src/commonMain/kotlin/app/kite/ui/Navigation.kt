@@ -24,6 +24,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
@@ -127,6 +128,20 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
     // D2: alternatives start as the compact strip — never expanded, never inheriting a
     // previous sheet's height. Expansion is only by handle/tap during this panel opening.
     var alternativesStripExpanded by remember { mutableStateOf(false) }
+    var showMoreActions by remember { mutableStateOf(false) }
+    // E2: the ONE overlay owner — exactly one kind wins; Back closes only that level.
+    val overlayKind = NavOverlayPresentation.resolve(
+        itineraryOpen = nav.itinerary != null && !nav.arrived,
+        alternativesOpen = nav.alternativesOpen && !nav.arrived,
+        confirmEnd = confirmEnd,
+        showSteps = showSteps,
+        showAlong = showAlong,
+        addingStop = model.addingNavStop,
+        placePreview = model.navPlace != null,
+        showLayers = model.showLayers,
+        showSettings = model.showNavSettings,
+        showShare = showLiveShare,
+    )
     // Screenshot run: the end trip question.
     if (DemoScript.step == "endtrip") LaunchedEffect(Unit) { kotlinx.coroutines.delay(4000); confirmEnd = true }
 
@@ -195,6 +210,26 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         return "$snapshot\n${nav.destination.shareUrl}"
     }
 
+    // E1: the visible End control — always present in the compact bar (metrics shed first).
+    // It only opens the existing confirmation; swiping the bar can never trigger it.
+    @Composable
+    fun EndPill() {
+        if (nav.arrived) return
+        Box(
+            Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                .background(Vela.closed.copy(alpha = if (dark) 0.22f else 0.12f))
+                .tap { confirmEnd = true }
+                .semantics { contentDescription = NavText.endNavigation }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                NavText.pick("Konec", "End"), fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                color = if (dark) hex(0xFCA5A5) else Vela.closed, maxLines = 1,
+            )
+        }
+    }
+
     fun shareEtaSnapshot() {
         if (!PrivateModePolicy.allowsOneTimeShare(AppSettings.privateMode)) {
             val blocked = OneTimeEtaShare.blockedInPrivateMode(AppSettings.appLanguage == AppLanguage.CS)
@@ -244,6 +279,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         val sheetWidth = w - 12.dp - sideInsets.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr) -
             sideInsets.calculateEndPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
         val primaryLayout = NavMetricsPolicy.primaryLayout(AppSettings.navMetrics, tripStacked)
+        val barLayout = NavCompactBarPolicy.layout(sheetWidth.value, fontScale, nav.arrived)
         val metricBadgeValues = if (nav.arrived) emptyList() else navMetricBadgeValues(nav, model, sheetWidth.value)
         val metricsStripDp = if (metricBadgeValues.isNotEmpty()) 36.dp else 0.dp
         val collapsed = NavHudLayout.TripPanelLayout.collapsedSheetDp(
@@ -743,13 +779,13 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
                                 when {
                                     primaryLayout.showTime -> Text(if (quickControls) Fmt.shortDuration(left) else Fmt.duration(left),
-                                        fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark),
+                                        style = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = delayColor(nav.route, dark), fontFeatureSettings = "tnum"),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     primaryLayout.showEtaInLeft -> {
                                         Text("ETA", fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                             color = Aurora.mint(dark), lineHeight = 14.sp)
                                         Text(arrival.first + arrival.second,
-                                            fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+                                            style = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, fontFeatureSettings = "tnum"),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
@@ -761,7 +797,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (primaryLayout.showEtaRight) {
+                            if (primaryLayout.showEtaRight && barLayout.showOptionalMetrics) {
                                 // Width-budgeted from the measured text width: the arrival column
                                 // must never squeeze the duration column out at compact widths.
                                 if (quickControls) Box(Modifier.width(1.dp).height(34.dp).background(Aurora.border(dark)))
@@ -772,7 +808,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                     Text("ETA", fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                         color = Aurora.mint(dark), lineHeight = 14.sp)
                                     Text(arrival.first + arrival.second,
-                                        fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = primaryText, fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -784,10 +820,14 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 expanded = false
                                 model.recenterNav()
                             }
-                        } else Box(Modifier.fillMaxHeight().width(NavHudLayout.TripPanelLayout.CHEVRON_BOX_DP.dp),
-                            contentAlignment = Alignment.Center) {
-                            Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null,
-                                tint = primaryText, modifier = Modifier.size(26.dp))
+                            EndPill()
+                        } else {
+                            EndPill()
+                            Box(Modifier.fillMaxHeight().width(NavHudLayout.TripPanelLayout.CHEVRON_BOX_DP.dp),
+                                contentAlignment = Alignment.Center) {
+                                Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null,
+                                    tint = primaryText, modifier = Modifier.size(26.dp))
+                            }
                         }
                     }
                     if (!nav.arrived && tripStacked && primaryLayout.showEtaStacked) {
@@ -809,14 +849,20 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         NavMetricBadges(metricBadgeValues)
                     }
                 }
+                // E1: the pinned summary ends at a hard divider; below it ONLY the clipped
+                // scroll viewport — no scrolled fragment can peek under the header, and no
+                // hidden tap target lives behind it.
+                if (showExpanded) {
+                    HorizontalDivider(color = Aurora.border(dark))
+                }
                 if (showExpanded) {
                     Column(
-                        Modifier.fillMaxWidth().weight(1f)
+                        Modifier.fillMaxWidth().weight(1f).clipToBounds()
                             // The itinerary card owns its own bounded middle scroll so its header and
                             // Cancel/Apply footer stay visible on compact phones. Other panels keep
                             // the sheet's usual whole-body scroll.
                             .then(if (itineraryOpen && !confirmEnd) Modifier else Modifier.verticalScroll(rememberScrollState()))
-                            .padding(horizontal = 14.dp).padding(top = 2.dp, bottom = 12.dp),
+                            .padding(horizontal = 14.dp).padding(top = 2.dp, bottom = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         when {
@@ -869,7 +915,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 val actions = remember(nav, nav.route.mode, nav.voiceMode, previewing, quickControls,
                                     AppSettings.driveLook, nav.route.id, nav.guidancePaused) {
                                     NavTripActions.actions(nav.route.mode, quickControls).map { id ->
-                                        when (id) {
+                                        id to when (id) {
                                             NavTripActionId.STOPS_ITINERARY -> TripShortcut(NavText.tripStopsItinerary, Icons.AutoMirrored.Filled.List, Color(0xFF037DAE)) { model.openItinerary() }
                                             NavTripActionId.ADD_STOP -> TripShortcut(NavText.addStopAction, Icons.Filled.AddLocationAlt, Color(0xFF0E7C66)) {
                                                 expanded = false; model.addingNavStop = true
@@ -920,7 +966,35 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                         }
                                     }
                                 }
-                                TripShortcutGrid(actions)
+                                // E1: four primary actions first (Other routes, Add stop,
+                                // Itinerary, All steps — as available); the rest live in More,
+                                // grouped Route/Guidance/Sharing/Map with zero loss or duplicates.
+                                val primaryPairs = NavTripActionGroups.primary(actions.map { it.first })
+                                    .mapNotNull { pid -> actions.firstOrNull { it.first == pid } }
+                                TripShortcutGrid(primaryPairs.map { it.second })
+                                val moreCount = actions.size - primaryPairs.size
+                                if (moreCount > 0) {
+                                    PillButton(
+                                        if (showMoreActions) NavText.pick("Méně", "Less")
+                                        else NavText.pick("Více", "More") + " ($moreCount)",
+                                        Icons.Filled.KeyboardArrowDown,
+                                    ) { showMoreActions = !showMoreActions }
+                                }
+                                if (showMoreActions) {
+                                    for ((section, ids) in NavTripActionGroups.moreBySection(actions.map { it.first })) {
+                                        SectionTitle(
+                                            when (section) {
+                                                NavTripActionGroups.Section.ROUTE -> NavText.pick("Trasa", "Route")
+                                                NavTripActionGroups.Section.GUIDANCE -> NavText.pick("Navigace", "Guidance")
+                                                NavTripActionGroups.Section.SHARING -> NavText.pick("Sdílení", "Sharing")
+                                                NavTripActionGroups.Section.MAP -> NavText.pick("Mapa", "Map")
+                                            },
+                                        )
+                                        TripShortcutGrid(
+                                            ids.mapNotNull { mid -> actions.firstOrNull { it.first == mid }?.second },
+                                        )
+                                    }
+                                }
                                 if (nav.stops.isNotEmpty()) TripItinerarySummary(nav) { model.openItinerary() }
                                 if (AppSettings.traffic && nav.route.mode == TravelMode.DRIVE) {
                                     val intervals = remember(nav.route) { RouteTraffic.intervals(nav.route) }
@@ -981,12 +1055,19 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         }
     }
     androidx.compose.ui.backhandler.BackHandler {
-        when {
-            nav.itinerary != null -> model.cancelItinerary()
-            nav.alternativesOpen -> model.dismissAlternativeRoutes()
-            confirmEnd -> confirmEnd = false
-            !nav.arrived -> confirmEnd = true
-            else -> model.endNavigation()
+        // E2: Back closes ONLY the current overlay level — it never ends guidance directly.
+        when (overlayKind) {
+            NavOverlayKind.ITINERARY -> model.cancelItinerary()
+            NavOverlayKind.ALTERNATIVES -> model.dismissAlternativeRoutes()
+            NavOverlayKind.CONFIRM_END -> confirmEnd = false
+            NavOverlayKind.ALL_STEPS -> showSteps = false
+            NavOverlayKind.ALONG_ROUTE -> showAlong = false
+            NavOverlayKind.ADD_STOP -> model.addingNavStop = false
+            NavOverlayKind.PLACE_PREVIEW -> model.closeNavPlace()
+            NavOverlayKind.LAYERS -> model.showLayers = false
+            NavOverlayKind.SETTINGS -> model.showNavSettings = false
+            NavOverlayKind.SHARE -> showLiveShare = false
+            NavOverlayKind.NONE -> if (nav.arrived) model.endNavigation() else confirmEnd = true
         }
     }
 
@@ -1041,8 +1122,9 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
             },
         )
     }
-    if (showAlong) AlongRouteSheet(model, nav) { showAlong = false }
-    if (showSteps) {
+    // E2 single-owner: lower-priority sheets render only when they own the overlay.
+    if (showAlong && overlayKind == NavOverlayKind.ALONG_ROUTE) AlongRouteSheet(model, nav) { showAlong = false }
+    if (showSteps && overlayKind == NavOverlayKind.ALL_STEPS) {
         TripSheet("Your trip", "Done", { showSteps = false }) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 // The things that used to be buttons on the map, out of the way until wanted.
@@ -1084,7 +1166,17 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                         }
                     }
                 }
-                StepsList(nav.route, nav.progress?.nextIndex ?: 0)
+                // E3: tapping a step previews that exact maneuver (original index, generation-guarded).
+                val stepsGeneration = nav.routeGeneration
+                StepsList(nav.route, nav.progress?.nextIndex ?: 0) { tappedIndex ->
+                    val valid = UpcomingSteps.validTapIndex(
+                        nav.route, tappedIndex, stepsGeneration, nav.routeGeneration,
+                    )
+                    if (valid != null) {
+                        model.previewManeuverAt(valid, stepsGeneration)
+                        showSteps = false
+                    }
+                }
             }
         }
     }
@@ -1446,12 +1538,21 @@ private fun transitPhaseName(phase: TransitPhase): String = when (phase.kind) {
 private fun transitPhaseTime(phase: TransitPhase): String =
     (phase.depart ?: phase.arrive)?.let { Fmt.time(it) } ?: "—"
 
-/** A full-screen sheet with a title and one button on the right (Done or Close). */
+/**
+ * E2: a compact draggable bottom sheet (never a full-screen modal over guidance): it starts
+ * partially expanded with the live map corridor visible above, expands by drag/handle, and
+ * Back/dismiss closes only this sheet — guidance keeps running underneath throughout.
+ */
 @Composable
 fun TripSheet(title: String, button: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    FullScreenDialog(close) {
-        val dark = LocalDark.current
-        Column(Modifier.fillMaxSize().background(Vela.ground(dark)).systemBarsPadding()) {
+    val dark = LocalDark.current
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+        containerColor = Vela.ground(dark),
+        dragHandle = { AuroraSheetGrabber() },
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(bottom = 8.dp).navigationBarsPadding()) {
             Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
                 Text(title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.Center).padding(horizontal = 104.dp))

@@ -2092,23 +2092,25 @@ private fun PlannerJunctionPreviewCard(model: AppModel, d: DirectionsState) {
 
 /** The steps worth saying, each with the length of the quiet name changes after it added on. */
 @Composable
-fun StepsList(route: Route, from: Int = 0) {
-    val shown = remember(route.id, from) {
-        val out = mutableListOf<Maneuver>()
-        for (m in route.maneuvers.drop(from.coerceIn(0, route.maneuvers.size))) {
-            if (m.silent && out.isNotEmpty()) out[out.size - 1] = out.last().copy(distanceMeters = out.last().distanceMeters + m.distanceMeters)
-            else if (!m.silent) out += m
-        }
-        out
-    }
+fun StepsList(route: Route, from: Int = 0, onStepTap: ((Int) -> Unit)? = null) {
+    // E3: rows keep ORIGINAL maneuver indices (silent merges fold distance into the previous
+    // row without renumbering), so a navigation tap previews the exact maneuver tapped.
+    val shown = remember(route.id, from) { UpcomingSteps.displayRows(route, from) }
     Column {
-        shown.forEach { m ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        shown.forEach { row ->
+            val m = row.maneuver
+            Row(
+                Modifier.fillMaxWidth()
+                    .then(if (onStepTap != null) Modifier.tap { onStepTap(row.originalIndex) } else Modifier)
+                    .padding(vertical = 9.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 Icon(maneuverIcon(m.type), null, tint = primaryText, modifier = Modifier.size(30.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(SpokenText.forScreen(m.instruction), fontSize = 18.sp, fontWeight = FontWeight.Medium, color = primaryText)
                     m.laneHint?.let { Text(it, fontSize = KType.subheadline, color = secondaryText) }
-                    if (m.distanceMeters > 0) Text(Fmt.distance(m.distanceMeters), fontSize = KType.subheadline, color = secondaryText)
+                    if (row.distanceMeters > 0) Text(Fmt.distance(row.distanceMeters), fontSize = KType.subheadline, color = secondaryText)
                 }
             }
             HorizontalDivider(Modifier.padding(start = 44.dp))
@@ -2797,24 +2799,48 @@ fun TransitSteps(model: AppModel, trip: TransitTrip) {
 
 /** A full-screen page with a title bar and Cancel, used for the pickers. */
 @Composable
-fun PickerPage(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    FullScreenDialog(close) {
-        val dark = LocalDark.current
-        Column(Modifier.fillMaxSize().background(Vela.ground(dark)).systemBarsPadding().imePadding()) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                Box(Modifier.align(Alignment.CenterStart).padding(start = 8.dp).heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(8.dp)).tap(close).padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center) {
-                    Text("Cancel", fontSize = KType.body, color = Vela.accentText(dark), maxLines = 1)
-                }
-                // Title reserved clear of the Cancel slot (iOS: Cancel left, actions right),
-                // ellipsized instead of running under the button at large type.
-                Text(title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 96.dp))
+fun PickerPage(title: String, close: () -> Unit, topPanel: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    if (!topPanel) {
+        FullScreenDialog(close) {
+            val dark = LocalDark.current
+            Column(Modifier.fillMaxSize().background(Vela.ground(dark)).systemBarsPadding().imePadding()) {
+                PickerHeader(title, close)
+                content()
             }
-            content()
         }
+    } else {
+        // E2 map-first variant (nav stop search): a compact top panel over the live map —
+        // search field + a short bounded results list; the corridor stays visible below and
+        // the keyboard-docked list never covers the whole screen.
+        val dark = LocalDark.current
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.fillMaxWidth().fillMaxHeight(0.55f)
+                    .padding(horizontal = 12.dp).padding(top = 8.dp)
+                    .glass(RoundedCornerShape(24.dp))
+                    .systemBarsPadding().imePadding().padding(8.dp),
+            ) {
+                PickerHeader(title, close)
+                content()
+            }
+        }
+        androidx.compose.ui.backhandler.BackHandler { close() }
+    }
+}
+
+@Composable
+private fun PickerHeader(title: String, close: () -> Unit) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+        Box(Modifier.align(Alignment.CenterStart).padding(start = 8.dp).heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(8.dp)).tap(close).padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center) {
+            Text("Cancel", fontSize = KType.body, color = Vela.accentText(LocalDark.current), maxLines = 1)
+        }
+        // Title reserved clear of the Cancel slot (iOS: Cancel left, actions right),
+        // ellipsized instead of running under the button at large type.
+        Text(title, fontSize = KType.headline, fontWeight = FontWeight.SemiBold, color = primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 96.dp))
     }
 }
 
@@ -2979,7 +3005,7 @@ fun StopPicker(model: AppModel, target: EndpointPickTarget? = null, forNavStop: 
         EndpointPickTarget.DESTINATION -> "Destination"
         null -> "Add stop"
     }
-    PickerPage(title, ::close) {
+    PickerPage(title, ::close, topPanel = forNavStop && target == null) {
         PickerSearchField(
             query, { query = it },
             when (target) {

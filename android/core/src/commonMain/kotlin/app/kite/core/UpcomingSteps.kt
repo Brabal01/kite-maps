@@ -34,6 +34,50 @@ object UpcomingSteps {
         return tappedIndex
     }
 
+    /**
+     * E3: display rows for the full All-steps list with ORIGINAL maneuver indices preserved.
+     * Silent steps merge their distance into the previous shown row (exactly the historical
+     * StepsList behavior); leading silents drop. Roundabout exits keep their own row here
+     * (the list is a record, not guidance) at their real index.
+     */
+    data class StepDisplayRow(
+        val maneuver: Maneuver,
+        val originalIndex: Int,
+        val distanceMeters: Double,
+    )
+
+    fun displayRows(route: Route, from: Int = 0): List<StepDisplayRow> {
+        val out = mutableListOf<StepDisplayRow>()
+        val start = from.coerceIn(0, route.maneuvers.size)
+        for (index in start until route.maneuvers.size) {
+            val m = route.maneuvers[index]
+            if (m.silent && out.isNotEmpty()) {
+                val last = out.last()
+                out[out.lastIndex] = last.copy(distanceMeters = last.distanceMeters + m.distanceMeters)
+            } else if (!m.silent) {
+                out += StepDisplayRow(m, index, m.distanceMeters)
+            }
+        }
+        return out
+    }
+
+    /**
+     * E3 tap guard: a tap previews only when it still belongs to the displayed route
+     * generation, is a real maneuver index, and is not a silent merged step. Passed steps
+     * are additionally refused by [previewTarget] against the live position.
+     */
+    fun validTapIndex(
+        route: Route,
+        tappedIndex: Int,
+        generationAtDisplay: Long,
+        currentGeneration: Long,
+    ): Int? {
+        if (generationAtDisplay != currentGeneration) return null
+        if (tappedIndex !in route.maneuvers.indices) return null
+        if (route.maneuvers[tappedIndex].silent) return null
+        return tappedIndex
+    }
+
     fun after(
         route: Route,
         primaryIndex: Int?,

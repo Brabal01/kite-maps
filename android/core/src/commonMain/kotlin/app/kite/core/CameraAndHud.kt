@@ -278,6 +278,57 @@ object NavTripActions {
     )
 }
 
+/**
+ * E1 (KITE_NEON_MUSE_V2): expanded-sheet grouping. First view shows metrics plus four primary
+ * actions; everything else lives in More under Route / Guidance / Sharing / Map — partitioned
+ * from the same action list, so nothing is lost, duplicated, or reordered beyond the split.
+ */
+object NavTripActionGroups {
+    val PRIMARY_DEFAULT: List<NavTripActionId> = listOf(
+        NavTripActionId.OTHER_ROUTES,
+        NavTripActionId.ADD_STOP,
+        NavTripActionId.STOPS_ITINERARY,
+        NavTripActionId.ALL_STEPS,
+    )
+
+    enum class Section { ROUTE, GUIDANCE, SHARING, MAP }
+
+    fun sectionOf(id: NavTripActionId): Section = when (id) {
+        NavTripActionId.ROUTE_OVERVIEW, NavTripActionId.SEARCH_ALONG, NavTripActionId.OTHER_ROUTES,
+        NavTripActionId.STOPS_ITINERARY, NavTripActionId.ADD_STOP, NavTripActionId.ALL_STEPS -> Section.ROUTE
+        NavTripActionId.REPEAT_INSTRUCTION, NavTripActionId.PAUSE_RESUME, NavTripActionId.PREVIEW_TURN,
+        NavTripActionId.MAP_ANGLE, NavTripActionId.NAV_SETTINGS, NavTripActionId.VOICE -> Section.GUIDANCE
+        NavTripActionId.SHARE_ETA -> Section.SHARING
+        NavTripActionId.MAP_LAYERS, NavTripActionId.MY_LOCATION -> Section.MAP
+    }
+
+    /** The four primary actions available in this mode, in default order (pins honored by caller). */
+    fun primary(actions: List<NavTripActionId>): List<NavTripActionId> =
+        PRIMARY_DEFAULT.filter { it in actions }
+
+    /** Every non-primary action, grouped in section order; together with [primary] a partition. */
+    fun moreBySection(actions: List<NavTripActionId>): Map<Section, List<NavTripActionId>> {
+        val primary = primary(actions).toSet()
+        val rest = actions.filter { it !in primary }
+        return Section.entries.associateWith { section -> rest.filter { sectionOf(it) == section } }
+            .filterValues { it.isNotEmpty() }
+    }
+}
+
+/**
+ * E1 compact trip bar composition: End is never shed — optional metrics yield first.
+ * At narrow widths or large text the ETA stack drops before any action is truncated, so
+ * End (and voice/recentre when shown) always fit at 320pt.
+ */
+object NavCompactBarPolicy {
+    data class Layout(val showOptionalMetrics: Boolean, val showEnd: Boolean)
+
+    fun layout(widthDp: Float, fontScale: Float, arrived: Boolean): Layout = Layout(
+        showOptionalMetrics = widthDp >= 360f && fontScale <= 1.6f,
+        showEnd = !arrived,
+    )
+}
+
 enum class HudNotice { MANEUVER, LANES, URGENT_ALERT, GPS_NOTICE, THEN, RISK, JAM, ALSO_AHEAD, REROUTING, VOICE_MISSING, OFFLINE }
 
 object NavHudPriority {

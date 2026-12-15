@@ -5036,6 +5036,13 @@ class AppModel {
      * alerts continue on the live route, and tapping never advances it. The existing
      * return-to-guidance paths (recenter, back past the live step, gesture) apply.
      */
+    /** E3: a tap captured against an older route generation must never preview on the new route. */
+    fun previewManeuverAt(index: Int, generation: Long) {
+        val n = nav ?: return
+        if (generation != n.routeGeneration) return
+        previewManeuverAt(index)
+    }
+
     fun previewManeuverAt(index: Int) {
         val n = nav ?: return
         if (previewRouteId != null &&

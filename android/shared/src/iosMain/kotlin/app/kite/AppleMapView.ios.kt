@@ -242,7 +242,7 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                                 model.clearAlternativePreview()
                             } else {
                                 val index = nav.alternativeCandidates.indexOfFirst { it.route.id == id }
-                                if (index >= 0) { haptic(); model.previewAlternativeRoute(index) }
+                                if (index >= 0) { haptic(); model.adoptAlternativeRouteAt(index) }
                             }
                         }
                     }
@@ -305,9 +305,22 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
             override fun onRouteTapped(routeIndex: Int, isAlternative: Boolean, lat: Double, lng: Double) {
                 if (model.nav?.alternativesOpen == true && isAlternative && routeIndex >= 0) {
-                    // D2: a deliberate stroke/bubble tap adopts that candidate immediately.
+                    // D2 review: overlapping Apple strokes near the tap disambiguate like
+                    // MapLibre instead of guessing; a single clear hit adopts immediately.
+                    val navNow = model.nav!!
+                    val at = LatLng(lat, lng)
+                    val close = navNow.alternativeCandidates.mapIndexedNotNull { i, cand ->
+                        val cum = Geo.cumulative(cand.route.polyline)
+                        if (cum.size < 2) null else i to Geo.project(at, cand.route.polyline, cum).offset
+                    }.filter { it.second <= 40.0 }.sortedBy { it.second }
                     haptic()
-                    model.adoptAlternativeRouteAt(routeIndex)
+                    if (close.size > 1 && close[1].second <= close[0].second + 25.0) {
+                        model.resolveAlternativeTap(
+                            close.mapNotNull { navNow.alternativeCandidates.getOrNull(it.first)?.candidateId },
+                        )
+                    } else {
+                        model.adoptAlternativeRouteAt(routeIndex)
+                    }
                     return
                 }
                 if (model.nav?.alternativesOpen == true && !isAlternative) {
