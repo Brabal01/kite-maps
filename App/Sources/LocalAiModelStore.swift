@@ -309,7 +309,7 @@ final class LocalAiModelStore: NSObject, URLSessionDownloadDelegate {
             if wasPaused { return }
             let nsError = error as NSError
             if nsError.code == NSURLErrorCancelled { return }
-            if let data = nsError.userInfo[URLSessionDownloadTaskResumeData] as? Data {
+            if let data = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
                 resumeData = data
                 saveResumeData(data)
             }
