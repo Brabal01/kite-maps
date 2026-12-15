@@ -2416,6 +2416,59 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                         Icon(Icons.Filled.Close, null, tint = primaryText, modifier = Modifier.size(22.dp))
                     }
                 }
+                // C1: opened from a live vehicle — show its feed truth, never a guess.
+                state.vehicleRun?.let { ctx ->
+                    val liveVehicle = remember(ctx.vehicleId, model.mapTick) {
+                        model.kiteMap?.transitVehicles?.firstOrNull { it.id == ctx.vehicleId }
+                    }
+                    val progress = remember(liveVehicle, ride) {
+                        val path = ride?.let { TransitGeometry.mapPath(it) ?: it.path }.orEmpty()
+                        liveVehicle?.let { VehicleRunProgressPolicy.progress(path, it, nowMillis()) }
+                    }
+                    val observedAt = liveVehicle?.positionAt ?: ctx.observedAt
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            listOfNotNull(
+                                ctx.provider.label,
+                                ctx.upstreamSource,
+                                observedAt?.let { Fmt.time(it) },
+                                ctx.delayMinutes?.takeIf { it != 0 }?.let { d ->
+                                    if (d > 0) "$d min" else "${-d} min"
+                                },
+                            ).joinToString(" · "),
+                            fontSize = 12.sp, color = secondaryText, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when {
+                                state.vehicleRunResolution == "line_variant" -> NavText.pick(
+                                    "Ověřená varianta linky — přesný spoj není k dispozici.",
+                                    "Verified line variant — the exact run is unavailable.",
+                                )
+                                trip == null && !state.loading -> state.error ?: NavText.pick(
+                                    "Přesná trasa tohoto vozidla není k dispozici.",
+                                    "Exact route geometry is unavailable for this vehicle.",
+                                )
+                                progress?.trustworthy == true -> NavText.pick(
+                                    "Průběh podle živé polohy vozidla.",
+                                    "Progress from the vehicle's live position.",
+                                )
+                                liveVehicle != null -> NavText.pick(
+                                    "Živý průběh nelze spolehlivě určit (stará nebo vzdálená poloha).",
+                                    "Live progress cannot be trusted (stale or off-route position).",
+                                )
+                                else -> NavText.pick(
+                                    "Vozidlo teď není v živém zdroji.",
+                                    "This vehicle is not in the live feed right now.",
+                                )
+                            },
+                            fontSize = 12.sp, color = secondaryText, maxLines = 3,
+                        )
+                    }
+                }
                 if (compact) {
                     val exactDeparture = state.boarding != null && state.mine == null
                     val mineRide = state.mine?.rides?.firstOrNull { it.tripId == state.boarding?.tripId }

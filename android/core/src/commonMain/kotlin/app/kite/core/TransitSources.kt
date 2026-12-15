@@ -635,11 +635,12 @@ data class TransitVehicleStatus(
 /** Pure refresh policy for the stationary-map live-vehicle tick. */
 object TransitVehicleRefresh {
     /**
-     * How often the foreground tick checks a stationary visible cell. The cache revalidation
-     * window is separate ([ObehyVehicleStore.revalidationMs], 25 s), so checks at 15 s produce a
-     * real network refresh about every 30 s without turning the UI into a busy loop.
+     * C2: how often the foreground tick checks a stationary visible cell. With the matching
+     * 12 s cell revalidation the effective refresh for the visible viewport is ~12 s (the
+     * selected vehicle's cell at 10 s) instead of the old ~30 s — still bounded by in-flight
+     * dedupe, backoff, layer-off, background, and pan suppression in the caller.
      */
-    const val intervalMs = 15_000L
+    const val intervalMs = 12_000L
     /** One attempt per cell per tick; a retry is a later bounded window, never an inner loop. */
     const val transientRetryMs = 30_000L
     const val rateLimitRetryMs = 60_000L
@@ -680,8 +681,10 @@ object TransitVehicleRefresh {
         cells: List<Obehy.VehicleCell>,
         store: ObehyVehicleStore,
         now: Long = nowMillis(),
+        priorityKey: String? = null,
+        idle: Boolean = false,
     ): List<Obehy.VehicleCell> {
-        val due = store.due(cells.map { it.key }, now).toSet()
+        val due = store.due(cells.map { it.key }, now, priorityKey = priorityKey, idle = idle).toSet()
         return cells.filter { it.key in due }
     }
 

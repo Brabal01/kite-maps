@@ -629,6 +629,80 @@ class AppModel {
     fun openTransitPanel(focus: TransitMapLayer? = null) {
         transitPanel = TransitLayerPanelPolicy.openPanel(transitPanel, focus)
     }
+
+    // ------------------------------------------------------------------ C4: vehicles on one line
+
+    /** The active scoped single-line vehicle filter (core identity), or null when unscoped. */
+    var vehicleLineFilter by mutableStateOf<VehicleLineFilter?>(null)
+        private set
+    private var vehicleLineFilterSnapshot: VehicleLineFilterSnapshot? = null
+
+    /**
+     * Scopes live vehicles to one verified line (provider + route identity). The prior layer
+     * visibility, per-layer mode filters, and camera are snapshotted once and restored
+     * verbatim by [clearVehicleLineFilter] (Clear chip, Back).
+     */
+    fun showVehiclesOnLine(filter: VehicleLineFilter) {
+        if (vehicleLineFilterSnapshot == null) {
+            vehicleLineFilterSnapshot = VehicleLineFilterSnapshot(
+                filter = filter,
+                enabledLayers = transitPanel.enabledLayers,
+                editTarget = transitPanel.editTarget,
+                panelOpen = transitPanel.panelOpen,
+                linesModes = settings.transitFilterModes,
+                vehicleModes = settings.transitVehicleModes,
+                stopModes = settings.transitStopModes,
+                camera = map?.cameraPosition?.let { cam ->
+                    VehicleLineCamera(cam.target.lat, cam.target.lng, cam.zoom)
+                },
+            )
+        }
+        vehicleLineFilter = filter
+        if (TransitMapLayer.LIVE_VEHICLES !in transitPanel.enabledLayers) {
+            setTransitLayerEnabled(TransitMapLayer.LIVE_VEHICLES, true)
+        }
+        map?.let { kiteMap?.loadTransitVehicles(it) }
+    }
+
+    /** Clear/Back: restores prior layers, user filters, and camera exactly as snapshotted. */
+    fun clearVehicleLineFilter() {
+        vehicleLineFilter = null
+        val snap = vehicleLineFilterSnapshot ?: return
+        vehicleLineFilterSnapshot = null
+        applyTransitPanel(
+            TransitLayerPanelState(snap.enabledLayers, snap.editTarget, snap.panelOpen),
+        )
+        settings.transitFilterModes = snap.linesModes
+        settings.transitVehicleModes = snap.vehicleModes
+        settings.transitStopModes = snap.stopModes
+        snap.camera?.let { cam ->
+            map?.let { m ->
+                MapCam.animate(
+                    m,
+                    CameraPosition.Builder(m.cameraPosition)
+                        .target(LatLng(cam.lat, cam.lng)).zoom(cam.zoom).build(),
+                    ms = 350,
+                )
+            }
+        }
+    }
+
+    /** C3: a vehicle-source switch invalidates in-flight answers and reloads at once. */
+    fun onTransitVehicleSourceChanged() {
+        kiteMap?.reloadTransitVehiclesForSource()
+    }
+
+    /** Honest chip status from already-loaded vehicles only — never a whole-city fetch. */
+    fun vehicleLineFilterStatus(): VehicleLineFilterStatus {
+        val filter = vehicleLineFilter ?: return VehicleLineFilterStatus.NONE_REPORTED
+        val all = kiteMap?.transitVehicles.orEmpty()
+        val matched = VehicleLineFilterPolicy.filter(all, filter)
+        val bounds = map?.visibleBounds?.let {
+            SignalBounds(it.latitudeSouth, it.longitudeWest, it.latitudeNorth, it.longitudeEast)
+        }
+        val visible = if (bounds == null) matched.size else matched.count { bounds.contains(it.location) }
+        return VehicleLineFilterPolicy.status(visible, matched.size)
+    }
     var tab by mutableStateOf(AppTab.MAP)
     /** Live Waze reports in view, for the "Live from Waze" chip; null until Waze answers. */
     var wazeLiveCount by mutableStateOf<Int?>(null)
@@ -2728,11 +2802,26 @@ class AppModel {
      * Open the whole service for one verified provider trip id. The plan's own leg remains visible
      * as a fallback while `/api/v1/trip` loads; a failure never invents a different service.
      */
-    fun openTransitLine(tripId: String?, fallback: TransitTrip? = directions?.pickedTrip, boarding: TransitBoarding? = null) {
+    fun openTransitLine(
+        tripId: String?,
+        fallback: TransitTrip? = directions?.pickedTrip,
+        boarding: TransitBoarding? = null,
+        vehicleRun: VehicleRunContext? = null,
+    ) {
         val id = tripId?.trim().orEmpty()
         if (id.isEmpty() || nav != null || transitJourney != null) return
         dismissCorridorChoices()
-        val exactBoarding = (boarding ?: boardingOf(fallback, id))?.copy(requestId = transitLineRequest + 1L)
+        // C1: a vehicle-opened run has no boarding stop; identity comes from the vehicle
+        // (provider + trip id + service date + route/headsign), never from a line number.
+        val vehicleBoarding = vehicleRun?.let { ctx ->
+            TransitBoarding(
+                tripId = id, line = ctx.line, directionId = null, headsign = ctx.headsign,
+                routeId = ctx.routeId, stopId = null, stopName = "", depart = null, serviceAt = null,
+                provider = ctx.provider, serviceDate = ctx.serviceDate, platform = null,
+                stopSequence = null, mode = "", routeType = null, color = null, textColor = null,
+            )
+        }
+        val exactBoarding = (boarding ?: vehicleBoarding ?: boardingOf(fallback, id))?.copy(requestId = transitLineRequest + 1L)
         val rawFallback = fallback?.takeIf { t -> t.serviceKey == id || t.rides.any { it.tripId == id } }
         // Never keep a fallback section that contradicts the board's direction/terminus/sequence.
         val safeFallback = rawFallback?.takeIf { t ->
@@ -2748,7 +2837,7 @@ class AppModel {
         transitLine = TransitLineState(
             id, safeFallback, mine = safeFallback, boarding = exactBoard, loading = true,
             previousCamera = map?.cameraPosition, provider = provider, serviceDate = serviceDate,
-            requestId = requestId,
+            requestId = requestId, vehicleRun = vehicleRun,
         )
         // The inspected run owns the transit map until it closes: cancel other line/stop fetches
         // so a late layer answer cannot repopulate under the trip. This works with the Lines
@@ -2762,8 +2851,30 @@ class AppModel {
             // F2: guard by the monotonic request id (not the bare trip id), so rapid taps,
             // dismissal, or a reused trip id can never apply a stale late reply.
             if (!TransitExactTripRequests.accepts(requestId, transitLine?.requestId ?: 0L)) return@launch
+            var vehicleResolutionLabel: String? = null
+            var boardingForState = exactBoard
             val match = full?.let { f ->
-                exactBoard?.let { b -> TransitExactTripPolicy.resolveRide(f, b, id) }
+                if (vehicleRun != null) {
+                    when (val resolved = VehicleRunPolicy.resolveVehicleRun(vehicleRun.asVehicle(), f)) {
+                        is VehicleRunResolution.Exact -> {
+                            vehicleResolutionLabel = "exact"
+                            boardingForState = vehicleBoardingAtProgress(exactBoard, resolved.ride, vehicleRun)
+                            ExactRideMatch(resolved.ride, ExactRideResolution.MATCHED)
+                        }
+                        is VehicleRunResolution.LineVariant -> {
+                            vehicleResolutionLabel = "line_variant"
+                            boardingForState = vehicleBoardingAtProgress(exactBoard, resolved.ride, vehicleRun)
+                            ExactRideMatch(resolved.ride, ExactRideResolution.MATCHED)
+                        }
+                        is VehicleRunResolution.Unavailable -> ExactRideMatch(
+                            null,
+                            if (resolved.reason == "trip-id-mismatch") ExactRideResolution.DIRECTION_MISMATCH
+                            else ExactRideResolution.UNIDENTIFIED,
+                        )
+                    }
+                } else {
+                    exactBoard?.let { b -> TransitExactTripPolicy.resolveRide(f, b, id) }
+                }
             }
             val verifiedFull = full?.takeIf { exactBoard == null || match?.matched == true }
             val resolutionError = when {
@@ -2784,6 +2895,8 @@ class AppModel {
             transitLine = transitLine?.copy(
                 trip = chosenTrip,
                 loading = false,
+                boarding = boardingForState,
+                vehicleRunResolution = vehicleResolutionLabel,
                 provider = chosenTrip?.provider ?: provider,
                 serviceDate = chosenTrip?.serviceDate ?: serviceDate,
                 error = resolutionError ?: when {
@@ -2794,6 +2907,46 @@ class AppModel {
             )
             fitTransitLineTrip()
         }
+    }
+
+    /**
+     * C1: opens the tapped vehicle's actual run. Without a trip identity there is no honest
+     * geometry to show — say so instead of guessing by line number.
+     */
+    fun showVehicleRoute(vehicle: TransitVehicle) {
+        val tripId = vehicle.tripId?.trim().orEmpty()
+        if (tripId.isEmpty()) {
+            notice = uiText(
+                "Toto vozidlo nemá identifikátor spoje, jeho přesnou trasu nelze zobrazit.",
+                "This vehicle has no trip identity, so its exact route cannot be shown.",
+            )
+            mapTick++
+            return
+        }
+        openTransitLine(tripId, fallback = null, boarding = null, vehicleRun = VehicleRunContext.of(vehicle))
+    }
+
+    /**
+     * C1: when the vehicle's fix is trustworthy on the run's path, anchor the exact split at
+     * the nearest stop so passed (quiet) vs remaining (emphasized) portions are honest.
+     * Otherwise the boarding stays stop-less and the full path renders uniformly.
+     */
+    private fun vehicleBoardingAtProgress(
+        boarding: TransitBoarding?,
+        ride: TransitLeg,
+        ctx: VehicleRunContext,
+    ): TransitBoarding? {
+        val board = boarding ?: return null
+        val path = TransitGeometry.mapPath(ride) ?: ride.path
+        val progress = VehicleRunProgressPolicy.progress(path, ctx.asVehicle(), nowMillis())
+            ?: return board
+        if (!progress.trustworthy) return board
+        val here = LatLng(ctx.lat, ctx.lng)
+        val nearest = ride.stopTimes
+            .filter { it.lat != null && it.lng != null }
+            .minByOrNull { LatLng(it.lat!!, it.lng!!).distanceTo(here) }
+            ?: return board
+        return board.copy(stopId = nearest.id, stopName = nearest.name, stopSequence = nearest.sequence)
     }
 
     private fun boardingOf(trip: TransitTrip?, tripId: String): TransitBoarding? {
@@ -5719,6 +5872,10 @@ data class TransitLineState(
     val requestId: Long = 0L,
     /** F2 exact-departure view: true trims pre-boarding stops/path (separate from [showFull]). */
     val fromThisStop: Boolean = false,
+    /** C1: live-vehicle context when this run was opened from a vehicle marker. */
+    val vehicleRun: VehicleRunContext? = null,
+    /** C1: "exact" | "line_variant" | null (unverified/unavailable) for honest labeling. */
+    val vehicleRunResolution: String? = null,
 ) {
     val shownTrip: TransitTrip? get() = if (showFull) trip ?: mine else mine ?: trip
     val fullService: Boolean get() = trip?.fullService == true

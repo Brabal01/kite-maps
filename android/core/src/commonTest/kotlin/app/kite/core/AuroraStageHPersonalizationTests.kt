@@ -394,8 +394,8 @@ class AuroraStageHPersonalizationTests {
         // Stage H appended exactly these two in its own slice; V2 A1 later appended the AI
         // keys after them, so they are now the third/fourth from the end.
         assertEquals(
-            listOf("navMetrics", "locationMarkerStyle", "aiEnabled", "aiEngine", "aiWifiOnly", "transitStopModes"),
-            keys.takeLast(6),
+            listOf("navMetrics", "locationMarkerStyle", "aiEnabled", "aiEngine", "aiWifiOnly", "transitStopModes", "transitVehicleSource"),
+            keys.takeLast(7),
         )
         assertEquals("default", SettingsPreferenceContract.spec("navMetrics")?.defaultValue)
         assertEquals("classic", SettingsPreferenceContract.spec("locationMarkerStyle")?.defaultValue)

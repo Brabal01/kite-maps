@@ -343,6 +343,46 @@ fun BrowseOverlay(model: AppModel) {
             ) {
                 TransitLayerPanelBar(model)
             }
+            // C4: scoped single-line vehicle filter chip (Clear restores prior state).
+            model.vehicleLineFilter?.let { lineFilter ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                        .glass(RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.DirectionsBus, null, tint = primaryText, modifier = Modifier.size(18.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            listOfNotNull(lineFilter.line, lineFilter.headsign).joinToString(" · "),
+                            fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            when (model.vehicleLineFilterStatus()) {
+                                VehicleLineFilterStatus.SHOWING -> SettingsText.pick(
+                                    "Zobrazena vozidla na této lince",
+                                    "Showing vehicles on this line",
+                                )
+                                VehicleLineFilterStatus.NONE_IN_VISIBLE_AREA -> SettingsText.pick(
+                                    "Žádná vozidla této linky v viditelné oblasti",
+                                    "No vehicles on this line in the visible area",
+                                )
+                                VehicleLineFilterStatus.NONE_REPORTED -> SettingsText.pick(
+                                    "Žádná živá vozidla na této lince nejsou hlášena",
+                                    "No live vehicles reported on this line",
+                                )
+                            },
+                            fontSize = 12.sp, color = secondaryText, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    PillButton(
+                        SettingsText.pick("Zrušit", "Clear"),
+                        Icons.Filled.Close,
+                    ) { model.clearVehicleLineFilter() }
+                }
+            }
             // B2 transit eye: visible exactly when layers run and the panel is hidden.
             // One tap restores the panel with the prior edit target and filters.
             if (model.transitPanel.eyeVisible && !focused && !placeChromeHidden) {
@@ -441,11 +481,20 @@ private fun SelectedVehicleCard(model: AppModel, vehicle: TransitVehicle) {
                 Icon(Icons.Filled.Close, NavText.pick("Zavřít vozidlo", "Close vehicle"), tint = secondaryText)
             }
         }
-        PillButton(
-            if (model.followingVehicle) NavText.stopFollowingVehicle else NavText.followVehicle,
-            Icons.Filled.NearMe,
-            filled = model.followingVehicle,
-        ) { model.toggleFollowVehicle() }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton(
+                if (model.followingVehicle) NavText.stopFollowingVehicle else NavText.followVehicle,
+                Icons.Filled.NearMe,
+                filled = model.followingVehicle,
+                modifier = Modifier.weight(1f),
+            ) { model.toggleFollowVehicle() }
+            // C1: the vehicle's actual run (exact trip identity, never a line-number guess).
+            PillButton(
+                SettingsText.pick("Zobrazit trasu", "Show route"),
+                Icons.Filled.AltRoute,
+                modifier = Modifier.weight(1f),
+            ) { model.showVehicleRoute(vehicle) }
+        }
     }
 }
 

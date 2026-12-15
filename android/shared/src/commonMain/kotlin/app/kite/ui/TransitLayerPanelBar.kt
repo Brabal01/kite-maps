@@ -19,9 +19,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +51,7 @@ import app.kite.core.TransitControlStatus
 import app.kite.core.TransitFilterMode
 import app.kite.core.TransitLayerPanelState
 import app.kite.core.TransitLineColorMode
+import app.kite.core.LiveVehicleSourcePref
 import app.kite.core.TransitMapLayer
 import app.kite.core.TransitProvider
 import app.kite.glass
@@ -208,25 +215,67 @@ fun TransitLayerPanelBar(model: AppModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
-                    .background(Vela.chip(dark))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    when (target) {
-                        TransitMapLayer.LINES -> SettingsText.pick("Automaticky", "Auto", lang)
-                        TransitMapLayer.LIVE_VEHICLES -> when (s.transitSource) {
-                            TransitProvider.AUTO -> SettingsText.pick("Automaticky", "Auto", lang)
-                            TransitProvider.OBEHY -> "Oběhy"
-                            TransitProvider.TRANSITOUS -> "Transitous"
+            if (target == TransitMapLayer.LIVE_VEHICLES) {
+                // C3: the vehicle-only source selector (independent of routing/boards source).
+                var sourceMenuOpen by remember { mutableStateOf(false) }
+                Box {
+                    Box(
+                        Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
+                            .background(Vela.chip(dark))
+                            .tap { sourceMenuOpen = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            when (s.transitVehicleSource) {
+                                LiveVehicleSourcePref.AUTO -> SettingsText.pick("Automaticky", "Auto", lang)
+                                LiveVehicleSourcePref.OBEHY -> "Oběhy"
+                                LiveVehicleSourcePref.TRANSITOUS -> "Transitous"
+                            },
+                            color = primaryText, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    DropdownMenu(expanded = sourceMenuOpen, onDismissRequest = { sourceMenuOpen = false }) {
+                        for (pref in LiveVehicleSourcePref.entries) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when (pref) {
+                                            LiveVehicleSourcePref.AUTO -> SettingsText.pick("Automaticky", "Auto", lang)
+                                            LiveVehicleSourcePref.OBEHY -> "Oběhy"
+                                            LiveVehicleSourcePref.TRANSITOUS -> "Transitous"
+                                        },
+                                    )
+                                },
+                                onClick = {
+                                    sourceMenuOpen = false
+                                    if (s.transitVehicleSource != pref) {
+                                        s.transitVehicleSource = pref
+                                        model.onTransitVehicleSourceChanged()
+                                    }
+                                },
+                            )
                         }
-                        TransitMapLayer.STOPS -> SettingsText.pick("Režimy", "Modes", lang)
-                    },
-                    color = primaryText, fontWeight = FontWeight.Bold, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                    }
+                }
+            } else {
+                Box(
+                    Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
+                        .background(Vela.chip(dark))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        when (target) {
+                            TransitMapLayer.LINES -> SettingsText.pick("Automaticky", "Auto", lang)
+                            TransitMapLayer.LIVE_VEHICLES -> SettingsText.pick("Automaticky", "Auto", lang)
+                            TransitMapLayer.STOPS -> SettingsText.pick("Režimy", "Modes", lang)
+                        },
+                        color = primaryText, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Box(Modifier.weight(1f)) {
                 when (target) {

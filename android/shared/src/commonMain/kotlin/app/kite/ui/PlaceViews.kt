@@ -692,6 +692,28 @@ fun DepartureBoard(model: AppModel, place: Place) {
                 }
             }
         }
+        // C4: from this stop's selected line straight to that line's live vehicles.
+        // The departure-row tap above still opens the exact run; this scopes the layer instead.
+        activeFilter?.let { line ->
+            val dep = visible.firstOrNull { it.line == line.line }
+            if (dep != null) {
+                PillButton(
+                    NavText.pick("Zobrazit vozidla na této lince", "Show vehicles on this line"),
+                    Icons.Filled.DirectionsBus,
+                ) {
+                    model.showVehiclesOnLine(
+                        VehicleLineFilter(
+                            provider = dep.provider,
+                            routeId = dep.routeId,
+                            line = dep.line,
+                            directionId = dep.directionId,
+                            headsign = dep.headsign,
+                        ),
+                    )
+                    model.closePlace()
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(NavText.departures, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = primaryText, modifier = Modifier.weight(1f))

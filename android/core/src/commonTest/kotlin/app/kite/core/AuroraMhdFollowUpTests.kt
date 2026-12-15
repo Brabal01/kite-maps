@@ -85,7 +85,7 @@ class AuroraMhdFollowUpTests {
     }
 
     @Test
-    fun aStationaryVisibleCellMakesThreeRealRequestsAtThirtySecondIntervals() {
+    fun aStationaryVisibleCellMakesRealRequestsAtTwelveSecondCadence() {
         val store = ObehyVehicleStore()
         val cell = assertNotNull(Obehy.cellFor(base.lat, base.lng, 0.25))
         val start = 1_800_000_000_000L
@@ -96,8 +96,10 @@ class AuroraMhdFollowUpTests {
         requests += now
         store.put(cell.key, listOf(vehicle("v1", now)), now)
 
-        // The foreground tick checks every 15 s; the cell revalidates after 25 s.
-        for (offset in listOf(15_000L, 30_000L, 45_000L, 60_000L, 75_000L, 90_000L)) {
+        // C2: the foreground tick checks every 12 s; the cell revalidates after 12 s, and
+        // due uses a strict > comparison, so real requests land every second tick (~24 s)
+        // instead of the old ~30 s cadence (15 s tick + 25 s revalidation).
+        for (offset in listOf(12_000L, 24_000L, 36_000L, 48_000L, 60_000L, 72_000L, 84_000L, 96_000L)) {
             now = start + offset
             val due = TransitVehicleRefresh.dueCells(listOf(cell), store, now)
             if (due.isNotEmpty()) {
@@ -106,12 +108,15 @@ class AuroraMhdFollowUpTests {
             }
         }
 
-        assertEquals(listOf(start, start + 30_000L, start + 60_000L, start + 90_000L), requests)
-        assertEquals(15_000L, TransitVehicleRefresh.intervalMs)
-        assertEquals(25_000L, ObehyVehicleStore.revalidationMs)
-        assertTrue(requests[1] - requests[0] >= 30_000L)
-        assertTrue(requests[2] - requests[1] >= 30_000L)
-        assertTrue(requests[3] - requests[2] >= 30_000L)
+        assertEquals(
+            listOf(start, start + 24_000L, start + 48_000L, start + 72_000L, start + 96_000L),
+            requests,
+        )
+        assertEquals(12_000L, TransitVehicleRefresh.intervalMs)
+        assertEquals(12_000L, ObehyVehicleStore.revalidationMs)
+        assertTrue(requests[1] - requests[0] >= 24_000L)
+        assertTrue(requests[2] - requests[1] >= 24_000L)
+        assertTrue(requests[3] - requests[2] >= 24_000L)
     }
 
     @Test

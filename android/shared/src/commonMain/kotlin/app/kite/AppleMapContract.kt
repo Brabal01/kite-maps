@@ -989,7 +989,10 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
         val inspected = model.transitLine
         val shownVehicles = when {
             inspected != null -> listOfNotNull(
-                model.kiteMap?.matchingVehicleFor(inspected.tripId, inspected.serviceDate)?.takeIf { it.isLive },
+                model.kiteMap?.matchingVehicleFor(inspected.tripId, inspected.serviceDate)?.takeIf { it.isLive }
+                    ?: inspected.vehicleRun?.let { ctx ->
+                        model.kiteMap?.transitVehicles?.firstOrNull { it.id == ctx.vehicleId }?.takeIf { it.isLive }
+                    },
             )
             s.transitVehicles -> model.kiteMap?.transitVehicleItems().orEmpty()
             else -> listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })

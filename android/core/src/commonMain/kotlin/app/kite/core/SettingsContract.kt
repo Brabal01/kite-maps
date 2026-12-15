@@ -464,6 +464,8 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("aiWifiOnly", "true"),
         // V2 B2 optional addition (default all modes; historical keys unchanged).
         SettingsPreferenceSpec("transitStopModes", "all"),
+        // V2 C3 optional addition (vehicle source AUTO; independent of transitSource).
+        SettingsPreferenceSpec("transitVehicleSource", "AUTO"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

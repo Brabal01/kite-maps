@@ -38,6 +38,10 @@ data class TransitVehicle(
     val delayMinutes: Int?,
     val fresh: Boolean = false,
     val stale: Boolean = false,
+    /** Verified GTFS route identity from the feed (`line.route_id`, e.g. `jdf:route:199001`). */
+    val routeId: String? = null,
+    /** Upstream sub-feed that emitted this fix (`source`, e.g. `pid`) — preserved, never relabeled. */
+    val upstreamSource: String? = null,
 ) {
     val sourceLabel: String get() = provider.label
     val isLive: Boolean get() = fresh && !stale
@@ -564,6 +568,8 @@ object Obehy {
                 state = v["state"] as? String ?: "",
                 punctuality = v["punctuality"] as? String,
                 delayMinutes = v["delay_min"].int(),
+                routeId = line?.get("route_id") as? String,
+                upstreamSource = v["source"] as? String,
             )
         }
         return VehiclesAnswer(dedupe(vehicles), code)
@@ -573,8 +579,9 @@ object Obehy {
     fun dedupe(vehicles: List<TransitVehicle>): List<TransitVehicle> {
         val out = LinkedHashMap<String, TransitVehicle>()
         for (v in vehicles) {
-            val old = out[v.id]
-            if (old == null || (v.positionAt ?: 0) >= (old.positionAt ?: 0)) out[v.id] = v
+            val key = LiveVehicleSourcePolicy.identityKey(v)
+            val old = out[key]
+            if (old == null || (v.positionAt ?: 0) >= (old.positionAt ?: 0)) out[key] = v
         }
         return out.values.toList()
     }
@@ -625,7 +632,11 @@ class ObehyVehicleStore {
          * live marker early — coordinate freshness is read from the provider's own position
          * timestamp, presence from the fetch clock (see [snapshot]).
          */
-        const val revalidationMs = 25_000L
+        const val revalidationMs = 12_000L
+        /** C2: the selected vehicle's own cell revalidates faster than the background cells. */
+        const val priorityRevalidationMs = 10_000L
+        /** C2: with no vehicle selected/followed, visible cells idle at the slower cadence. */
+        const val idleRevalidationMs = 30_000L
         /**
          * Provider-position observation freshness: how old the vehicle's own upstream fix
          * may be while it still counts as live. The controlling observation is
@@ -668,8 +679,27 @@ class ObehyVehicleStore {
     }
 
     /** Cells that are missing or older than [revalidationMs]. Never compared with [freshMs]. */
-    fun due(keys: List<String>, now: Long = nowMillis()): List<String> = lock.locked {
-        keys.filter { k -> cells[k]?.let { now - it.at > revalidationMs } ?: true }
+    fun due(keys: List<String>, now: Long = nowMillis()): List<String> = due(keys, now, priorityKey = null, idle = false)
+
+    /**
+     * C2 cadence-aware due check: the selected vehicle's cell revalidates at
+     * [priorityRevalidationMs], other visible cells at [revalidationMs] while active, and
+     * everything idles at [idleRevalidationMs] when nothing is selected/followed.
+     */
+    fun due(
+        keys: List<String>,
+        now: Long = nowMillis(),
+        priorityKey: String? = null,
+        idle: Boolean = false,
+    ): List<String> = lock.locked {
+        keys.filter { k ->
+            val threshold = when {
+                k == priorityKey -> priorityRevalidationMs
+                idle -> idleRevalidationMs
+                else -> revalidationMs
+            }
+            cells[k]?.let { now - it.at > threshold } ?: true
+        }
     }
 
     fun put(key: String, vehicles: List<TransitVehicle>, now: Long = nowMillis()) = lock.locked {

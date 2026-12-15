@@ -1290,7 +1290,12 @@ class KiteMap(private val model: AppModel) {
         val inspected = model.transitLine
         val shown = when {
             inspected != null -> listOfNotNull(
-                matchingVehicleFor(inspected.tripId, inspected.serviceDate)?.takeIf { it.isLive },
+                matchingVehicleFor(inspected.tripId, inspected.serviceDate)?.takeIf { it.isLive }
+                    // C1: the vehicle that opened this run stays marked (and live) even when
+                    // its trip/service-date pair is incomplete for matchingVehicleFor.
+                    ?: inspected.vehicleRun?.let { ctx ->
+                        transitVehicles.firstOrNull { it.id == ctx.vehicleId }?.takeIf { it.isLive }
+                    },
             )
             s.transitVehicles -> transitVehicleItems()
             else -> listOfNotNull(model.transitLiveVehicle?.takeIf { it.isLive })
@@ -1964,10 +1969,42 @@ class KiteMap(private val model: AppModel) {
      * does nothing (and says why) under that source. Only aligned cells are requested; stale
      * positions are aged out locally without another download.
      */
+    /** C3: a vehicle-source switch invalidates any in-flight answer and reloads immediately. */
+    fun reloadTransitVehiclesForSource() {
+        transitVehicleGate.invalidate()
+        transitVehicleFetch?.cancel(); transitVehicleFetch = null
+        map?.let { loadTransitVehicles(it) }
+    }
+
     fun loadTransitVehicles(m: MapHandle) {
         val s = model.settings
         val zoom = m.cameraPosition.zoom
         val provider = s.transitProviderAt(m.cameraPosition.target, TransitCapability.LIVE_VEHICLES)
+        // C3: the vehicle-only source preference decides what may be drawn. Transitous (manual)
+        // and outside-coverage yield zero live markers with an honest note — never Oběhy rows
+        // silently substituted under a Transitous label, never timetable estimates as fixes.
+        val liveResolution = LiveVehicleSourcePolicy.resolve(
+            s.transitVehicleSource, Geo.inCzechia(m.cameraPosition.target),
+        )
+        if (!liveResolution.hasLiveSource) {
+            transitVehicleGate.invalidate()
+            transitVehicleFetch?.cancel(); transitVehicleFetch = null
+            transitVehicleTick?.cancel(); transitVehicleTick = null
+            transitVehicleBackoff.clear()
+            transitVehicleCells = 0
+            transitVehicleRetryAt = 0L
+            if (transitVehicles.isNotEmpty()) {
+                transitVehicles = emptyList(); transitVehicleVersion++
+                render()
+            }
+            transitVehicleNote = when {
+                liveResolution.timetableOnly ->
+                    "Transitous shows timetable trip shapes and delays only — it publishes no observed GPS vehicle positions."
+                s.transitVehicles -> "Outside Oběhy's Czech coverage; no live vehicle source is available here."
+                else -> null
+            }
+            return
+        }
         // An active transit ride asks for the provider fix around its own map even when the live
         // vehicles layer is off; only the matching fresh vehicle is drawn in that case.
         val active = TransitVehicleRefresh.shouldPoll(
@@ -2058,7 +2095,14 @@ class KiteMap(private val model: AppModel) {
         val cellKeys = cells.mapTo(mutableSetOf()) { it.key }
         transitVehicleBackoff.keys.retainAll(cellKeys)
         val nowMs = now()
-        val due = TransitVehicleRefresh.dueCells(cells, ObehyVehicleStore.shared, nowMs)
+        // C2: the selected/followed vehicle's cell revalidates at the priority cadence;
+        // with nothing selected the visible cells idle at the slower cadence.
+        val priorityKey = model.selectedVehicle
+            ?.let { Obehy.cellFor(it.location.lat, it.location.lng, size)?.key }
+        val idle = model.selectedVehicle == null && !model.followingVehicle
+        val due = TransitVehicleRefresh.dueCells(
+            cells, ObehyVehicleStore.shared, nowMs, priorityKey = priorityKey, idle = idle,
+        )
         if (due.isEmpty()) {
             refreshTransitVehicles()
             return
@@ -2174,12 +2218,15 @@ class KiteMap(private val model: AppModel) {
         val bounds = model.map?.visibleBounds?.let {
             SignalBounds(it.latitudeNorth, it.longitudeEast, it.latitudeSouth, it.longitudeWest)
         }
-        return TransitVehicleSelection.visible(
+        val visible = TransitVehicleSelection.visible(
             transitVehicles,
             bounds = bounds,
             selectedModes = model.settings.transitVehicleModes,
             freshOnly = true,
         )
+        // C4: a scoped single-line filter narrows displayed vehicles by verified identity.
+        val lineFilter = model.vehicleLineFilter
+        return if (lineFilter == null) visible else VehicleLineFilterPolicy.filter(visible, lineFilter)
     }
 
     /**

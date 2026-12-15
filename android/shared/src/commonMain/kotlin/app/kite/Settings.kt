@@ -156,6 +156,13 @@ object AppSettings {
     var transitSource: TransitProvider by Pref("transitSource",
         { p -> TransitProvider.entries.firstOrNull { it.key == p.getString("transitSource") } ?: TransitProvider.AUTO },
         { e, v -> e.putString("transitSource", v.key) })
+    /**
+     * C3: live-vehicle source preference, independent of [transitSource] (routing/boards/Lines).
+     * AUTO merges trustworthy observed-GPS sources; a manual pick never silently substitutes.
+     */
+    var transitVehicleSource: LiveVehicleSourcePref by Pref("transitVehicleSource",
+        { p -> LiveVehicleSourcePref.of(p.getString("transitVehicleSource")) ?: LiveVehicleSourcePref.AUTO },
+        { e, v -> e.putString("transitVehicleSource", v.key) })
     /** F3: overview-only Lines palette (by mode default / operator colours). Local repaint only. */
     var transitLineColorMode: TransitLineColorMode by Pref("transitLineColorMode",
         { p -> TransitLineColorMode.of(p.getString("transitLineColorMode")) },

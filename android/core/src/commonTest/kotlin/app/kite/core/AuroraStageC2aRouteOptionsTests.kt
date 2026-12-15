@@ -30,9 +30,9 @@ class AuroraStageC2aRouteOptionsTests {
                 "voiceFrequency", "voiceVolume", "favoriteTransitLines", "transitLineColorMode",
                 "offlineRegions", "privateMode", "tripHistory", "parkingTimer", "parkingNote",
                 "evProfile", "placeCollections", "travelMode", "navMetrics", "locationMarkerStyle",
-                "aiEnabled", "aiEngine", "aiWifiOnly", "transitStopModes",
+                "aiEnabled", "aiEngine", "aiWifiOnly", "transitStopModes", "transitVehicleSource",
             ),
-            SettingsPreferenceContract.specs.takeLast(22).map { it.key },
+            SettingsPreferenceContract.specs.takeLast(23).map { it.key },
         )
         assertEquals("false", SettingsPreferenceContract.spec("avoidFerries")?.defaultValue)
         assertEquals("false", SettingsPreferenceContract.spec("avoidUnpaved")?.defaultValue)
