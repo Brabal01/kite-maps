@@ -798,11 +798,11 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
 
         let staleIDs = renderedPolylines.keys.filter { !present.contains($0) }
-        if !staleIDs.isEmpty() {
+        if !staleIDs.isEmpty {
             overlayMembershipChanged = true
             // J Block C1: one batch removal instead of per-overlay MapKit round-trips.
             let stalePolys = staleIDs.compactMap { renderedPolylines[$0] }.filter { isAttached($0) }
-            if !stalePolys.isEmpty() { mapView.removeOverlays(stalePolys) }
+            if !stalePolys.isEmpty { mapView.removeOverlays(stalePolys) }
             for poly in stalePolys { attachedIDs.remove(ObjectIdentifier(poly as AnyObject)) }
             for id in staleIDs {
                 renderedPolylines.removeValue(forKey: id)
@@ -919,17 +919,21 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
      */
     private func enforceOverlayOrder(_ desired: [AuroraPolyline]) {
         guard !isDestroyed, desired.count > 1 else { return }
-        // J Block C1: ONE level snapshot + index map per pass (previously a full
-        // overlays(in:) copy per adjacent pair — the O(N^2) Bus-lines jank). Moving
-        // `upper` directly above `lower` changes only upper's own index (removal and
-        // insertion shifts cancel for every other overlay), so the map updates in O(1).
+        // J review (Block C1 correction): ONE level snapshot + order/index map per pass.
+        // Correct order means upperIndex > lowerIndex (later in the level array draws on
+        // top); upperIndex <= lowerIndex means `upper` sits UNDER `lower` (e.g. traffic
+        // under route-main) and must move. The local order array mirrors MapKit exactly:
+        // removing upper shifts the intervening range (including lower) by -1, inserting
+        // above the new lower position shifts it back — indices are recomputed over the
+        // affected range only, so the map stays exact for the next pair. In the common
+        // already-ordered case this is one O(N) snapshot with zero MapKit mutations.
         let levelOverlays = mapView.overlays(in: .aboveLabels)
+        var order = levelOverlays.map { ObjectIdentifier($0 as AnyObject) }
         var indexByID: [ObjectIdentifier: Int] = [:]
-        indexByID.reserveCapacity(levelOverlays.count)
-        for (idx, ov) in levelOverlays.enumerated() {
-            indexByID[ObjectIdentifier(ov as AnyObject)] = idx
+        indexByID.reserveCapacity(order.count)
+        for (idx, id) in order.enumerated() {
+            indexByID[id] = idx
         }
-        var levelCount = levelOverlays.count
         for index in 1..<desired.count {
             let lower = desired[index - 1]
             let upper = desired[index]
@@ -939,20 +943,18 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
                   renderedPolylines[upper.lineId] === upper,
                   let lowerIndex = indexByID[lowerID],
                   let upperIndex = indexByID[upperID],
-                  upperIndex > lowerIndex else { continue }
+                  upperIndex <= lowerIndex else { continue }
             // Detach only the owned object that is moving. The public insertion API rejects an
             // overlay that is still attached, so this ordering is deliberate.
             mapView.removeOverlay(upper)
-            levelCount -= 1
-            indexByID.removeValue(forKey: upperID)
-            if indexByID[lowerID] == nil {
-                mapView.addOverlay(upper, level: .aboveLabels)
-                indexByID[upperID] = levelCount
-                levelCount += 1
-                continue
-            }
+            order.remove(at: upperIndex)
+            let newLower = upperIndex < lowerIndex ? lowerIndex - 1 : lowerIndex
             mapView.insertOverlay(upper, above: lower)
-            indexByID[upperID] = lowerIndex + 1
+            let insertPos = newLower + 1
+            order.insert(upperID, at: insertPos)
+            for k in upperIndex...insertPos {
+                indexByID[order[k]] = k
+            }
         }
     }
 

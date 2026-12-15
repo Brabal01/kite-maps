@@ -84,6 +84,9 @@ private fun transitNetworkPolylines(
         }
         val width = if (focused) style.width * 1.4 else style.width
         val offset = band.offsetPt
+        // Single-mode lines carry band.mode == null; the dense-bus casing skip must still
+        // recognize them through the line's primary mode.
+        val effectiveMode = band.mode ?: TransitStyle.primaryMode(TransitLayers.modesOf(line), line.vehicle)
         val compositeCasing = !street && TransitLayers.modesOf(line).size > 1
         for ((partIndex, part) in TransitLayers.parts(line).withIndex()) {
             val coords = corridorOffsetPart(part, offset, zoom)
@@ -105,7 +108,7 @@ private fun transitNetworkPolylines(
                 // casing overlay (the Stage G legibility floor keeps the core readable);
                 // focused lines and every non-bus mode keep their casing.
                 casing = (style.casing || style.waterRoute || compositeCasing || focused) &&
-                    !(denseNetwork && band.mode == TransitFilterMode.BUS && !focused),
+                    !(denseNetwork && effectiveMode == TransitFilterMode.BUS && !focused),
                 casingColorHex = style.casingColor,
                 offsetPt = offset,
             )
