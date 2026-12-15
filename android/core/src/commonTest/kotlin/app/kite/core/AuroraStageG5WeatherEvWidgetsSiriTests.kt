@@ -218,8 +218,9 @@ class AuroraStageG5WeatherEvWidgetsSiriTests {
         assertTrue(en.contains("NEVER guaranteed"), en)
         assertTrue(cz.contains("nikdy zaručeny") || cz.contains("nejsou nikdy zaručeny"), cz)
         assertEquals("null", SettingsPreferenceContract.spec("evProfile")?.defaultValue)
-        assertEquals("travelMode", SettingsPreferenceContract.specs[SettingsPreferenceContract.specs.lastIndex - 7].key)
-        assertEquals("transitVehicleSource", SettingsPreferenceContract.specs.last().key)
+        assertEquals("travelMode", SettingsPreferenceContract.specs[SettingsPreferenceContract.specs.lastIndex - 8].key)
+        assertEquals("transitVehicleSource", SettingsPreferenceContract.specs[SettingsPreferenceContract.specs.lastIndex - 1].key)
+        assertEquals("fuelGrade", SettingsPreferenceContract.specs.last().key)
     }
 
     // ---- G14 widgets ----

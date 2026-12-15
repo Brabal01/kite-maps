@@ -173,6 +173,8 @@ class AuroraStageFSettingsTests {
             "transitStopModes",
             // V2 C3 optional addition (vehicle-only source; historical keys unchanged).
             "transitVehicleSource",
+            // Stage I optional addition (persisted fuel grade; historical keys unchanged).
+            "fuelGrade",
         )
         assertEquals(required, SettingsPreferenceContract.keys)
         assertEquals("SYSTEM", SettingsPreferenceContract.spec("theme")?.defaultValue)
@@ -206,6 +208,7 @@ class AuroraStageFSettingsTests {
         assertEquals("true", SettingsPreferenceContract.spec("aiWifiOnly")?.defaultValue)
         assertEquals("all", SettingsPreferenceContract.spec("transitStopModes")?.defaultValue)
         assertEquals("AUTO", SettingsPreferenceContract.spec("transitVehicleSource")?.defaultValue)
+        assertEquals("UNLEADED_95_E10", SettingsPreferenceContract.spec("fuelGrade")?.defaultValue)
         // The historical speeding toggle stays the one canonical key (default off).
         assertEquals("false", SettingsPreferenceContract.spec("speedingAlert")?.defaultValue)
         assertNull(SettingsPreferenceContract.spec("speedLimitAlert"))

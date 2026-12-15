@@ -466,6 +466,8 @@ object SettingsPreferenceContract {
         SettingsPreferenceSpec("transitStopModes", "all"),
         // V2 C3 optional addition (vehicle source AUTO; independent of transitSource).
         SettingsPreferenceSpec("transitVehicleSource", "AUTO"),
+        // Stage I optional addition (default RON95 E10; historical keys unchanged).
+        SettingsPreferenceSpec("fuelGrade", "UNLEADED_95_E10"),
     )
 
     val keys: Set<String> get() = specs.map { it.key }.toSet()

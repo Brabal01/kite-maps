@@ -85,6 +85,13 @@ object AppSettings {
         { e, v -> e.putString("mapPlaces", v.name) })
     var units: UnitsMode by Pref("units", { p -> UnitsMode.entries.firstOrNull { it.name == p.getString("units") } ?: UnitsMode.AUTO },
         { e, v -> e.putString("units", v.name) })
+    /**
+     * Stage I: persisted fuel grade preference shared by every fuel surface.
+     * Default UNLEADED_95_E10; US AKI grades stay distinct from EU RON grades.
+     */
+    var fuelGrade: FuelGrade by Pref("fuelGrade",
+        { p -> FuelGrade.of(p.getString("fuelGrade")) },
+        { e, v -> e.putString("fuelGrade", v.name) })
     var voice by bool("voice", true)
     /** The voice button's middle setting, "Alerts only": remembered with `voice`, so the next drive starts the same. */
     var voiceAlertsOnly by bool("voiceAlertsOnly")
