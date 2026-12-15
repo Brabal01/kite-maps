@@ -43,7 +43,30 @@ data class TrafficFlowPolicy(
     val minMatchedMeters: Double = 25.0,
     /** Reject a tiny source link projected across a route loop or a shared motorway stretch. */
     val maxRouteStretchFactor: Double = 2.5,
+    /**
+     * J1: when true, a segment whose first/last sample sits slightly off the route (a
+     * roundabout entry, an off-ramp lip, Apple-vs-Google geometry drift) may still match
+     * through its longest contiguous inner run, provided that run independently satisfies
+     * coverage / length / median-offset / heading thresholds. Opposite carriageways and
+     * parallel roads still fail those strict inner checks. Default off (regional feeds
+     * keep the strict whole-segment contract).
+     */
+    val allowEndpointRescue: Boolean = false,
 )
+
+/** J1: why a measured segment was refused — counted in opt-in paint diagnostics. */
+enum class TrafficRejectionReason {
+    STALE, LOW_CONFIDENCE, NO_CONGESTION, OFF_ROUTE_ENDPOINT,
+    LOW_COVERAGE, TOO_SHORT, ROUTE_STRETCH, MEDIAN_OFFSET, HEADING_MISMATCH,
+}
+
+data class TrafficFlowMatchResult(
+    val matches: List<TrafficFlowMatch>,
+    val rejections: Map<TrafficRejectionReason, Int> = emptyMap(),
+) {
+    val rejectedCount: Int get() = rejections.values.sum()
+    val inputCount: Int get() = matches.size + rejectedCount
+}
 
 data class TrafficFlowMatch(
     val segmentId: String,
@@ -99,25 +122,57 @@ object TrafficFlowMatcher {
         segments: List<TrafficFlowSegment>,
         nowMillis: Long,
         policy: TrafficFlowPolicy = TrafficFlowPolicy(),
-    ): List<TrafficFlowMatch> {
+    ): List<TrafficFlowMatch> = matchWithDiagnostics(routeLine, segments, nowMillis, policy).matches
+
+    /**
+     * J1: same acceptance contract as [match], plus a per-reason rejection tally for the
+     * opt-in diagnostics. With [TrafficFlowPolicy.allowEndpointRescue] (Google Directions
+     * segments laid over an Apple/Valhalla route), a segment whose END samples drift off
+     * the drawn line at a roundabout/ramp can still match through its longest contiguous
+     * inner run — but only when that run itself passes coverage, length, the STRICT
+     * median-offset and heading gates, so opposite carriageways, parallel streets and
+     * leaving ramps stay rejected.
+     */
+    fun matchWithDiagnostics(
+        routeLine: List<LatLng>,
+        segments: List<TrafficFlowSegment>,
+        nowMillis: Long,
+        policy: TrafficFlowPolicy = TrafficFlowPolicy(),
+    ): TrafficFlowMatchResult {
         val route = sanitize(routeLine)
-        if (route.size < 2 || segments.isEmpty()) return emptyList()
+        if (route.size < 2 || segments.isEmpty()) return TrafficFlowMatchResult(emptyList())
         val cum = Geo.cumulative(route)
         val total = cum.last()
-        if (total <= 1.0) return emptyList()
+        if (total <= 1.0) return TrafficFlowMatchResult(emptyList())
+
+        val rejections = mutableMapOf<TrafficRejectionReason, Int>()
+        fun reject(reason: TrafficRejectionReason) {
+            rejections[reason] = (rejections[reason] ?: 0) + 1
+        }
+
+        fun headingDelta(headingDeg: Double, start: Double, end: Double, interval: Double): Double {
+            val bearingFrom = Geo.point(route, start + min(10.0, interval / 4.0), cum)
+            val bearingTo = Geo.point(route, end, cum)
+            return Geo.diff(headingDeg, Geo.bearing(bearingFrom, bearingTo))
+        }
+
+        fun medianOf(values: List<Double>): Double = values.sorted()[values.size / 2]
 
         val out = ArrayList<TrafficFlowMatch>()
         for (segment in segments) {
             val line = sanitize(segment.line)
-            if (line.size < 2) continue
-            val level = segment.effectiveLevel() ?: continue
+            if (line.size < 2) { reject(TrafficRejectionReason.TOO_SHORT); continue }
+            val level = segment.effectiveLevel()
+            if (level == null) { reject(TrafficRejectionReason.NO_CONGESTION); continue }
             // Unknown quality is allowed only for an authorized feed with no documented score
             // (Brno); every geometric, freshness and direction threshold below still applies.
             val confidence = segment.confidence
-            if (confidence != null && (!confidence.isFinite() || confidence < policy.minConfidence)) continue
-            if (segment.observedAtMillis <= 0L) continue
+            if (confidence != null && (!confidence.isFinite() || confidence < policy.minConfidence)) {
+                reject(TrafficRejectionReason.LOW_CONFIDENCE); continue
+            }
+            if (segment.observedAtMillis <= 0L) { reject(TrafficRejectionReason.STALE); continue }
             val age = nowMillis - segment.observedAtMillis
-            if (age < 0L || age > policy.maxObservationAgeMs) continue
+            if (age < 0L || age > policy.maxObservationAgeMs) { reject(TrafficRejectionReason.STALE); continue }
 
             val heading = segment.bearingDegrees
                 ?.takeIf { it.isFinite() }
@@ -126,9 +181,6 @@ object TrafficFlowMatcher {
 
             val projections = line.map { Geo.project(it, route, cum) }
             val offsets = projections.map { it.offset }
-            // A ramp that leaves the selected carriageway has an endpoint off the route.
-            if (offsets.first() > policy.maxOffsetMeters || offsets.last() > policy.maxOffsetMeters) continue
-
             var matchedLength = 0.0
             var sourceLength = 0.0
             for (i in 0 until line.size - 1) {
@@ -138,41 +190,86 @@ object TrafficFlowMatcher {
                     matchedLength += length
                 }
             }
-            if (sourceLength <= 0.0) continue
+            if (sourceLength <= 0.0) { reject(TrafficRejectionReason.TOO_SHORT); continue }
             val coverage = matchedLength / sourceLength
-            if (coverage < policy.minCoveredFraction) continue
+            val matchedIndices = offsets.indices.filter { offsets[it] <= policy.maxOffsetMeters }
+            val endpointsOff = offsets.first() > policy.maxOffsetMeters || offsets.last() > policy.maxOffsetMeters
 
-            val matchedAlongs = projections.indices
-                .filter { offsets[it] <= policy.maxOffsetMeters }
-                .map { projections[it].along }
-            if (matchedAlongs.size < 2) continue
-            val start = matchedAlongs.min()
-            val end = matchedAlongs.max()
-            val intervalLength = end - start
-            if (intervalLength < policy.minMatchedMeters) continue
-            if (intervalLength > sourceLength * policy.maxRouteStretchFactor + 100.0) continue
-
-            val medianOffset = offsets.sorted()[offsets.size / 2]
-            if (medianOffset > policy.maxMedianOffsetMeters) continue
-
-            // Direction is measured over the matched route interval, not a whole curving link.
-            val bearingFrom = Geo.point(route, start + min(10.0, intervalLength / 4.0), cum)
-            val bearingTo = Geo.point(route, end, cum)
-            val headingDelta = Geo.diff(heading, Geo.bearing(bearingFrom, bearingTo))
-            if (headingDelta > policy.maxHeadingDeltaDegrees) continue
-
-            out.add(
-                TrafficFlowMatch(
+            // Strict inner gates shared by the whole-segment and rescue paths.
+            fun evaluate(
+                indices: List<Int>,
+                subSourceLength: Double,
+                matchedCoverage: Double,
+            ): Pair<TrafficFlowMatch?, TrafficRejectionReason?> {
+                if (indices.size < 2) return null to TrafficRejectionReason.TOO_SHORT
+                val alongs = indices.map { projections[it].along }
+                val start = alongs.min()
+                val end = alongs.max()
+                val intervalLength = end - start
+                if (intervalLength < policy.minMatchedMeters) return null to TrafficRejectionReason.TOO_SHORT
+                if (intervalLength > subSourceLength * policy.maxRouteStretchFactor + 100.0) {
+                    return null to TrafficRejectionReason.ROUTE_STRETCH
+                }
+                val medianOffset = medianOf(indices.map { offsets[it] })
+                if (medianOffset > policy.maxMedianOffsetMeters) return null to TrafficRejectionReason.MEDIAN_OFFSET
+                val delta = headingDelta(heading, start, end, intervalLength)
+                if (delta > policy.maxHeadingDeltaDegrees) return null to TrafficRejectionReason.HEADING_MISMATCH
+                return TrafficFlowMatch(
                     segmentId = segment.id,
                     span = TrafficSpan(level, start, intervalLength),
                     observedAtMillis = segment.observedAtMillis,
-                    coverageFraction = coverage,
+                    coverageFraction = matchedCoverage,
                     medianOffsetMeters = medianOffset,
-                    headingDeltaDegrees = headingDelta,
-                ),
-            )
+                    headingDeltaDegrees = delta,
+                ) to null
+            }
+
+            if (endpointsOff && policy.allowEndpointRescue) {
+                // Longest contiguous inner run of on-route samples.
+                val runs = mutableListOf<List<Int>>()
+                var run = mutableListOf<Int>()
+                for (idx in matchedIndices) {
+                    if (run.isNotEmpty() && idx != run.last() + 1) { runs += run; run = mutableListOf() }
+                    run += idx
+                }
+                if (run.isNotEmpty()) runs += run
+                var best: Pair<TrafficFlowMatch?, TrafficRejectionReason?>? = null
+                var bestInterval = -1.0
+                for (candidate in runs) {
+                    if (candidate.size < 2) continue
+                    var runLength = 0.0
+                    for (k in 0 until candidate.size - 1) {
+                        runLength += line[candidate[k]].distanceTo(line[candidate[k] + 1])
+                    }
+                    val runCoverage = runLength / sourceLength
+                    val alongs = candidate.map { projections[it].along }
+                    val interval = alongs.max() - alongs.min()
+                    val result = if (runCoverage < policy.minCoveredFraction) {
+                        null to TrafficRejectionReason.LOW_COVERAGE
+                    } else {
+                        evaluate(candidate, runLength, runCoverage)
+                    }
+                    if (result.first != null && interval > bestInterval) {
+                        best = result; bestInterval = interval
+                    } else if (best == null && (best?.second == null || interval > bestInterval)) {
+                        best = result; bestInterval = interval
+                    }
+                }
+                val chosen = best
+                if (chosen?.first != null) {
+                    out += chosen.first!!
+                } else {
+                    reject(chosen?.second ?: TrafficRejectionReason.OFF_ROUTE_ENDPOINT)
+                }
+                continue
+            }
+
+            if (endpointsOff) { reject(TrafficRejectionReason.OFF_ROUTE_ENDPOINT); continue }
+            if (coverage < policy.minCoveredFraction) { reject(TrafficRejectionReason.LOW_COVERAGE); continue }
+            val (match, reason) = evaluate(matchedIndices, sourceLength, coverage)
+            if (match != null) out += match else reject(reason ?: TrafficRejectionReason.TOO_SHORT)
         }
-        return out.sortedBy { it.span.startMeters }
+        return TrafficFlowMatchResult(out.sortedBy { it.span.startMeters }, rejections)
     }
 
     /** Matched measured flow, already overlap-resolved by [RouteTraffic]. */
@@ -198,7 +295,7 @@ object TrafficRefreshPolicy {
     const val INTERVAL_MS = 60_000L
 
     fun due(lastMillis: Long, nowMillis: Long, loading: Boolean, intervalMs: Long = INTERVAL_MS): Boolean =
-        !loading && nowMillis - lastMillis > intervalMs
+        !loading && nowMillis - lastMillis >= intervalMs
 }
 
 /**
@@ -236,7 +333,19 @@ object TrafficFlowRoute {
         val existingGlobal = current.measuredTrafficSpans.filter { it.fromDirections }
         val freshGlobal = if (directions == null) existingGlobal
         else TrafficFlowMatcher.match(route.polyline, directions, now,
-            TrafficFlowPolicy(minCoveredFraction = 1.0, maxRouteStretchFactor = 1.3, minMatchedMeters = 10.0))
+            // J1: Google Directions geometry sampled over an Apple/Valhalla line drifts at
+            // roundabouts/ramps. 0.75 coverage + endpoint rescue through a strict inner run
+            // (median <= 12 m, heading <= 55 deg, >= 15 m) keeps real congestion instead of
+            // discarding whole 250 m links for one stray sample; opposite/parallel roads
+            // still fail the strict inner gates.
+            TrafficFlowPolicy(
+                minCoveredFraction = 0.75,
+                maxRouteStretchFactor = 1.3,
+                minMatchedMeters = 15.0,
+                maxMedianOffsetMeters = 12.0,
+                maxHeadingDeltaDegrees = 55.0,
+                allowEndpointRescue = true,
+            ))
             .map { MeasuredTrafficSpan(it.span, it.observedAtMillis, fromDirections = true) }
         // E1 out-of-order guard: a directions answer stamped older than the fresher global
         // spans already on the route must never overwrite them.

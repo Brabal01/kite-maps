@@ -80,7 +80,8 @@ class AuroraStageCFollowUpTests {
         assertTrue(TrafficRefreshPolicy.due(0L, t0, loading = false), "first refresh is due")
         assertFalse(TrafficRefreshPolicy.due(t0, t0, loading = false))
         assertFalse(TrafficRefreshPolicy.due(t0, t0 + 59_999L, loading = false))
-        assertFalse(TrafficRefreshPolicy.due(t0, t0 + 60_000L, loading = false), "interval is strict, as before")
+        // J1: the boundary itself is due (>=) so a 60 s tick refreshes at 60 s, not 120 s.
+        assertTrue(TrafficRefreshPolicy.due(t0, t0 + 60_000L, loading = false), "interval boundary is due (>=)")
         assertTrue(TrafficRefreshPolicy.due(t0, t0 + 60_001L, loading = false))
         assertFalse(
             TrafficRefreshPolicy.due(t0, t0 + 3_600_000L, loading = true),

@@ -791,3 +791,66 @@ data class TransitLineFeedStatus(
     /** Parsed lines in the last answer, used only as an optional ready detail. */
     val lines: Int = 0,
 )
+
+/**
+ * J (Block C4): deterministic Apple MapKit overlay budget for dense transit networks.
+ *
+ * Hundreds of bus polylines (each with a casing partner) make MapKit's per-overlay
+ * renderers the pinch-zoom bottleneck the owner reported. The contract keeps at most
+ * [MAX_ITEMS] transit parts: the focused line always wins, then Metro > Tram > Train >
+ * Trolleybus > Bus by mode priority, nearest to the viewport centre first. MapLibre's
+ * GPU vector layers are unaffected — this budget applies only to the Apple snapshot.
+ */
+object TransitOverlayBudget {
+    const val MAX_ITEMS = 220
+    const val DENSE_THRESHOLD = 80
+
+    fun modePriority(mode: TransitFilterMode?): Int = when (mode) {
+        TransitFilterMode.METRO -> 0
+        TransitFilterMode.TRAM -> 1
+        TransitFilterMode.TRAIN -> 2
+        TransitFilterMode.TROLLEYBUS -> 3
+        TransitFilterMode.BUS -> 4
+        TransitFilterMode.COACH -> 5
+        TransitFilterMode.FERRY -> 6
+        null -> 7
+    }
+
+    fun linePriority(line: Transitous.Line): Int =
+        TransitLayers.modesOf(line).minOfOrNull { modePriority(it) } ?: 7
+
+    /**
+     * Selects lines fitting the part budget: focused first, then mode priority, then
+     * distance of the line's first point to [center]. Lines that would overflow the
+     * budget are skipped (smaller nearer lines may still fit); the result is capped at
+     * [maxItems] total parts. Deterministic for identical inputs.
+     */
+    fun selectLines(
+        lines: List<Transitous.Line>,
+        focusedKey: String?,
+        center: LatLng?,
+        maxItems: Int = MAX_ITEMS,
+    ): List<Transitous.Line> {
+        if (center == null) return lines
+        fun anchor(line: Transitous.Line): LatLng? =
+            TransitLayers.parts(line).firstOrNull()?.firstOrNull()
+        val ordered = lines.sortedWith(
+            compareBy<Transitous.Line> { line -> if (TransitLayers.lineKey(line) == focusedKey) 0 else 1 }
+                .thenBy { linePriority(it) }
+                .thenBy { line -> anchor(line)?.distanceTo(center) ?: Double.MAX_VALUE },
+        )
+        val selected = mutableListOf<Transitous.Line>()
+        var parts = 0
+        for (line in ordered) {
+            val count = TransitLayers.parts(line).size
+            if (selected.isEmpty() || parts + count <= maxItems) {
+                selected += line
+                parts += count
+            }
+        }
+        return selected
+    }
+
+    /** Total drawn parts for a line set (the budget unit Apple MapKit pays per overlay). */
+    fun totalParts(lines: List<Transitous.Line>): Int = lines.sumOf { TransitLayers.parts(it).size }
+}

@@ -168,10 +168,34 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         private set
     private var lastTrafficFetch: TrafficFlowFetch? = null
 
+    /**
+     * J1/J2: monotonic paint ticket bumped on EVERY traffic state change (fetch, expiry,
+     * clear, adoption) so both renderers repaint even at a stationary GPS fix with
+     * unchanged geometry. Observed by Apple snapshotFlow and MapLibre's route key.
+     */
+    var trafficPaintVersion by mutableStateOf(0L)
+        private set
+
+    /** J1: opt-in bounded redacted diagnostics (default off; no coordinates/keys ever). */
+    val trafficDiagnostics = TrafficPaintDiagnostics()
+
     private fun refreshTrafficCoverage() {
         trafficCoverage = RouteTraffic.coverage(
             route, lastTrafficFetch, now(), trafficOn = AppSettings.traffic,
         )
+        trafficPaintVersion++
+        if (trafficDiagnostics.enabled) {
+            val intervals = RouteTraffic.intervals(route, progress?.alongMeters ?: 0.0, AppSettings.traffic)
+            trafficDiagnostics.record(
+                TrafficPaintDiagnostics.entryFromPaint(
+                    route = route,
+                    routeGeneration = routeGeneration,
+                    nowMillis = now(),
+                    intervals = intervals,
+                    paintKey = RouteTraffic.paintKey(route, progress?.alongMeters ?: 0.0, AppSettings.traffic),
+                ),
+            )
+        }
     }
 
     /** D6: guidance pause gate — prompts and automatic rerouting stop; the trip keeps running. */
@@ -1792,8 +1816,16 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         val request = flowRequest
         scope.launch {
             try {
+                // J1: at a standstill (traffic light, garage, static GPS test) freshForRoute
+                // expires and the origin used to be null, so Directions traffic was never
+                // fetched at all. Fall back for the traffic QUERY only (never rerouting):
+                // snapped progress, then last known fixes, then the route head.
                 val origin = lastFix?.takeIf { it.freshForRoute }?.coord
                     ?: LocationService.last?.takeIf { it.freshForRoute }?.coord
+                    ?: progress?.snapped
+                    ?: lastFix?.coord
+                    ?: LocationService.last?.coord
+                    ?: route.polyline.firstOrNull()
                 val plan = origin?.let { RouteEndpoints(it, destination.location, stops.map { stop -> stop.location }) }
                 val (decoratedRoutes, fetches) = listOf(route).withLiveFlowResult(plan)
                 val decorated = decoratedRoutes.single()

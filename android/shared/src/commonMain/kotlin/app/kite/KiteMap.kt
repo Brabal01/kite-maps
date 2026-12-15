@@ -2516,6 +2516,9 @@ class KiteMap(private val model: AppModel) {
             (n?.nextManeuver?.alongMeters ?: "") + trafficKey +
             (n?.fasterOffer?.signature ?: "") + (n?.fasterGeometry?.let { Geo.revision(it) } ?: 0L) +
             (if (n?.alternativesOpen == true) n.alternativeCandidates.joinToString("|") { it.signature } else "") +
+            // J2: the Navigator paint ticket forces a rebuild on every traffic state
+            // change (fetch/expiry/clear) even when geometry and GPS never moved.
+            "tp${n?.trafficPaintVersion ?: 0L}" +
             "a${n?.alternativePreviewIndex ?: -1}c${main?.colorHex ?: 0L}b${backdrop.name}"
         if (key == lastRouteKey) { PerformanceProfiler.recordOverlaySkippedNoOp(); return }
         lastRouteKey = key

@@ -240,6 +240,8 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     private var lastSignalDebug = ""
     /** Last zoom at which native route widths were recomputed; small jitter never redraws. */
     private var lastRouteWidthZoom: Double = -1
+    /** J Block C2: transit network widths recompute only on coarse zoom steps (see updateRouteWidthsIfNeeded). */
+    private var lastTransitWidthZoom: Double = -1
     /** The one in-flight native map-item lookup; a newer POI tap cancels the older answer. */
     private var mapItemRequest: MKMapItemRequest?
     private var mapItemRequestToken = 0
@@ -324,8 +326,20 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         measure.delegate = self
         mapView.addGestureRecognizer(measure)
 
+        // J2: returning from the background must repaint the CURRENT traffic state
+        // immediately (MapKit may have dropped/rebased renderers while suspended).
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
+
         applyMapConfiguration(dark: true, satellite: false, traffic: true, applePoi: true,
                               hideAppleTransit: false, navigating: false)
+    }
+
+    @objc private func handleWillEnterForeground() {
+        guard !isDestroyed else { return }
+        forceReassertOverlays = true
+        scheduleOverlayReassert()
     }
 
     func destroy() {
@@ -339,6 +353,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         idleWork = nil
         overlayReassert?.cancel()
         overlayReassert = nil
+        NotificationCenter.default.removeObserver(self)
         cancelMapItemRequest()
         mapView.delegate = nil
         // Remove only the objects this host owns; never wipe a foreign overlay or annotation.
@@ -644,6 +659,14 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         // inserted directly above it; otherwise it has no valid anchor yet and goes on top.
         var previousDesired: AuroraPolyline?
         var overlayMembershipChanged = false
+        // J Block C1: ONE membership snapshot for the whole pass. The previous per-item
+        // isOverlayAttached() copied mapView.overlays(in:) for every polyline (O(N^2) on
+        // dense bus networks — the reported Bus-lines jank). Updated incrementally below
+        // as overlays attach/detach; MapKit is never re-queried inside the loop.
+        var attachedIDs = Set(mapView.overlays(in: .aboveLabels).map { ObjectIdentifier($0 as AnyObject) })
+        func isAttached(_ overlay: MKOverlay) -> Bool {
+            attachedIDs.contains(ObjectIdentifier(overlay as AnyObject))
+        }
 
         for item in normalized {
             present.insert(item.id)
@@ -651,39 +674,81 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let existing = renderedPolylines[item.id]
             let styleKey = polylineStyleKey(item)
             let sameStyle = renderedPolylineStyle[item.id] == styleKey
-            let stillOnMap = existing.map { isOverlayAttached($0) } ?? false
+            let stillOnMap = existing.map { isAttached($0) } ?? false
             if count >= 2, let existing, sameStyle, existing.pointCount == count, stillOnMap {
                 // Keep the Metal vector and both casings attached while progress moves.
                 existing.trim(to: item, renderer: mapView.renderer(for: existing) as? MKPolylineRenderer)
                 previousDesired = existing
                 continue
             }
-            // E1 paint-only change on identical geometry (e.g. traffic severity moved):
-            // repaint the attached overlay in place — never detach/recreate the MKPolyline,
-            // so there is no blank frame and unchanged neighbors are untouched.
+            // E1/J2 paint-only change on identical geometry (e.g. traffic severity moved).
+            // iOS 16+ VectorKit/Metal does NOT reliably invalidate a cached renderer's
+            // stroke color in place (and a nil renderer never sees the new color at all):
+            // traffic paint therefore exchanges the overlay atomically — fresh polyline
+            // inserted above the old one, old detached in the same main-thread
+            // transaction (zero blank frame, brand-new renderer, position preserved so
+            // traffic stays strictly above route-main). Other paint-only changes repaint
+            // in place with explicit path invalidation.
             if count >= 2, let existing, stillOnMap, existing.pointCount == count,
                item.geometryRevision != 0, existing.geometryRevision == item.geometryRevision,
                existing.offsetPt == item.offsetPt,
                existing.isDashed == item.dashed, existing.isDotted == item.dotted {
+                let renderer = mapView.renderer(for: existing) as? MKPolylineRenderer
+                let newAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
+                let paintChanged = existing.colorHex != item.colorHex || existing.lineAlpha != newAlpha
+                let isTrafficPaint = item.id.hasPrefix("traffic-") || item.id.hasPrefix("casing:traffic-")
                 existing.colorHex = item.colorHex
-                existing.lineAlpha = CGFloat(max(0.0, min(1.0, item.alpha)))
+                existing.lineAlpha = newAlpha
                 existing.revision = item.revision
                 existing.baseWidth = CGFloat(item.width)
-                let renderer = mapView.renderer(for: existing) as? MKPolylineRenderer
                 existing.trim(to: item, renderer: renderer)
                 applyRouteWidths(existing, zoom: routeZoom(), renderer: renderer)
-                renderer?.strokeColor = uiColor(existing.colorHex).withAlphaComponent(existing.lineAlpha)
-                renderer?.lineWidth = existing.lineWidth
-                renderer?.setNeedsDisplay()
-                renderedPolylineStyle[item.id] = styleKey
-                previousDesired = existing
+                if isTrafficPaint || renderer == nil || paintChanged {
+                    var coords = [CLLocationCoordinate2D]()
+                    coords.reserveCapacity(count)
+                    for pt in item.coords {
+                        coords.append(CLLocationCoordinate2D(latitude: pt.lat, longitude: pt.lng))
+                    }
+                    let poly = AuroraPolyline(coordinates: &coords, count: coords.count)
+                    poly.lineId = item.id
+                    poly.trim(to: item)
+                    poly.colorHex = item.colorHex
+                    poly.baseWidth = CGFloat(item.width)
+                    applyRouteWidths(poly, zoom: routeZoom())
+                    poly.lineAlpha = newAlpha
+                    poly.isDashed = item.dashed
+                    poly.isDotted = item.dotted
+                    poly.isAlternative = item.isAlternative
+                    poly.routeIndex = item.routeIndex
+                    poly.revision = item.revision
+                    poly.geometryRevision = item.geometryRevision
+                    poly.offsetPt = item.offsetPt
+                    renderedPolylines[item.id] = poly
+                    renderedPolylineStyle[item.id] = styleKey
+                    mapView.insertOverlay(poly, above: existing)
+                    attachedIDs.insert(ObjectIdentifier(poly as AnyObject))
+                    mapView.removeOverlay(existing)
+                    attachedIDs.remove(ObjectIdentifier(existing as AnyObject))
+                    overlayMembershipChanged = true
+                    previousDesired = poly
+                } else {
+                    renderer?.strokeColor = uiColor(existing.colorHex).withAlphaComponent(existing.lineAlpha)
+                    renderer?.lineWidth = existing.lineWidth
+                    renderer?.invalidatePath()
+                    renderer?.setNeedsDisplay()
+                    renderedPolylineStyle[item.id] = styleKey
+                    previousDesired = existing
+                }
                 continue
             }
 
             overlayMembershipChanged = true
             let old = renderedPolylines[item.id]
             guard count >= 2 else {
-                if let old, isOverlayAttached(old) { mapView.removeOverlay(old) }
+                if let old, isAttached(old) {
+                    mapView.removeOverlay(old)
+                    attachedIDs.remove(ObjectIdentifier(old as AnyObject))
+                }
                 renderedPolylines.removeValue(forKey: item.id)
                 renderedPolylineStyle.removeValue(forKey: item.id)
                 // The role is not drawable, so the next role no longer has an immediate anchor.
@@ -714,26 +779,35 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             // slice must never leave an unattached frame for MapKit to render; the old and new
             // strokes overlap inside this same main-thread transaction. The old object stays in
             // its position as the fallback anchor when no desired predecessor is available.
-            let oldAttached = old.map { isOverlayAttached($0) } ?? false
+            let oldAttached = old.map { isAttached($0) } ?? false
             renderedPolylines[item.id] = poly
             renderedPolylineStyle[item.id] = styleKey
-            if let anchor = previousDesired, isOverlayAttached(anchor) {
+            if let anchor = previousDesired, isAttached(anchor) {
                 mapView.insertOverlay(poly, above: anchor)
             } else if let old, oldAttached {
                 mapView.insertOverlay(poly, above: old)
             } else {
                 mapView.addOverlay(poly, level: .aboveLabels)
             }
-            if let old, oldAttached { mapView.removeOverlay(old) }
+            attachedIDs.insert(ObjectIdentifier(poly as AnyObject))
+            if let old, oldAttached {
+                mapView.removeOverlay(old)
+                attachedIDs.remove(ObjectIdentifier(old as AnyObject))
+            }
             previousDesired = poly
         }
 
-        let stale = renderedPolylines.keys.filter { !present.contains($0) }
-        for id in stale {
+        let staleIDs = renderedPolylines.keys.filter { !present.contains($0) }
+        if !staleIDs.isEmpty() {
             overlayMembershipChanged = true
-            if let poly = renderedPolylines[id], isOverlayAttached(poly) { mapView.removeOverlay(poly) }
-            renderedPolylines.removeValue(forKey: id)
-            renderedPolylineStyle.removeValue(forKey: id)
+            // J Block C1: one batch removal instead of per-overlay MapKit round-trips.
+            let stalePolys = staleIDs.compactMap { renderedPolylines[$0] }.filter { isAttached($0) }
+            if !stalePolys.isEmpty() { mapView.removeOverlays(stalePolys) }
+            for poly in stalePolys { attachedIDs.remove(ObjectIdentifier(poly as AnyObject)) }
+            for id in staleIDs {
+                renderedPolylines.removeValue(forKey: id)
+                renderedPolylineStyle.removeValue(forKey: id)
+            }
         }
         if overlayMembershipChanged { overlayOrderDirty = true }
         lastAppliedPolylineSignature = signature
@@ -742,7 +816,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         // when the id order is the last verified one the level order is already correct.
         // Skipping the detach/reinsert pass on progress-only ticks removes the one path
         // that could present a missing stroke between removeOverlay and insertOverlay.
-        if orderKey == lastVerifiedOverlayOrderKey {
+        if !forceReassert && orderKey == lastVerifiedOverlayOrderKey {
             overlayOrderDirty = false
             return
         }
@@ -771,14 +845,34 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
     }
 
-    /** Zoom changes update widths only beyond a meaningful step; geometry is never rebuilt for them. */
+    /** Route-scale overlays whose widths track small zoom steps (J Block C2). */
+    private func isRouteOverlay(_ poly: AuroraPolyline) -> Bool {
+        let id = poly.lineId
+        return id.hasPrefix("route-") || id.hasPrefix("alt-") || id.hasPrefix("traffic-")
+            || id.hasPrefix("casing:route-") || id.hasPrefix("casing:traffic-")
+            || id == "preview-highlight"
+    }
+
+    /**
+     * Zoom changes update widths only beyond meaningful steps; geometry is never rebuilt
+     * for them. J Block C2: route overlays track pinch zoom at >= 0.08, but the dense
+     * transit network (hundreds of bus renderers) only at >= 0.30 (or forced at gesture
+     * end), so a 60 fps pinch never invalidates every bus line on every frame.
+     */
     private func updateRouteWidthsIfNeeded(force: Bool = false) {
         guard !isDestroyed, !renderedPolylines.isEmpty else { return }
         let zoom = routeZoom()
-        if !force, lastRouteWidthZoom >= 0, abs(zoom - lastRouteWidthZoom) < 0.08 { return }
-        lastRouteWidthZoom = zoom
+        let routeDue = force || lastRouteWidthZoom < 0 || abs(zoom - lastRouteWidthZoom) >= 0.08
+        let transitDue = force || lastTransitWidthZoom < 0 || abs(zoom - lastTransitWidthZoom) >= 0.30
+        guard routeDue || transitDue else { return }
+        if routeDue { lastRouteWidthZoom = zoom }
+        if transitDue { lastTransitWidthZoom = zoom }
         for poly in renderedPolylines.values {
-            applyRouteWidths(poly, zoom: zoom, renderer: mapView.renderer(for: poly))
+            if isRouteOverlay(poly) {
+                if routeDue { applyRouteWidths(poly, zoom: zoom, renderer: mapView.renderer(for: poly)) }
+            } else if transitDue {
+                applyRouteWidths(poly, zoom: zoom, renderer: mapView.renderer(for: poly))
+            }
         }
     }
 
@@ -788,9 +882,10 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
 
     /** Remove only the overlays this controller added; a foreign overlay keeps its place. */
     private func removeOwnedOverlays() {
-        for poly in renderedPolylines.values where isOverlayAttached(poly) {
-            mapView.removeOverlay(poly)
-        }
+        // J Block C1: one level snapshot + one batch removal (was per-overlay queries).
+        let attachedIDs = Set(mapView.overlays(in: .aboveLabels).map { ObjectIdentifier($0 as AnyObject) })
+        let owned = renderedPolylines.values.filter { attachedIDs.contains(ObjectIdentifier($0 as AnyObject)) }
+        if !owned.isEmpty { mapView.removeOverlays(owned) }
         renderedPolylines.removeAll()
         renderedPolylineStyle.removeAll()
         lastAppliedPolylineSignature = nil
@@ -824,25 +919,40 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
      */
     private func enforceOverlayOrder(_ desired: [AuroraPolyline]) {
         guard !isDestroyed, desired.count > 1 else { return }
+        // J Block C1: ONE level snapshot + index map per pass (previously a full
+        // overlays(in:) copy per adjacent pair — the O(N^2) Bus-lines jank). Moving
+        // `upper` directly above `lower` changes only upper's own index (removal and
+        // insertion shifts cancel for every other overlay), so the map updates in O(1).
+        let levelOverlays = mapView.overlays(in: .aboveLabels)
+        var indexByID: [ObjectIdentifier: Int] = [:]
+        indexByID.reserveCapacity(levelOverlays.count)
+        for (idx, ov) in levelOverlays.enumerated() {
+            indexByID[ObjectIdentifier(ov as AnyObject)] = idx
+        }
+        var levelCount = levelOverlays.count
         for index in 1..<desired.count {
             let lower = desired[index - 1]
             let upper = desired[index]
+            let lowerID = ObjectIdentifier(lower as AnyObject)
+            let upperID = ObjectIdentifier(upper as AnyObject)
             guard renderedPolylines[lower.lineId] === lower,
                   renderedPolylines[upper.lineId] === upper,
-                  isOverlayAttached(lower),
-                  isOverlayAttached(upper) else { continue }
-            let levelOverlays = mapView.overlays(in: .aboveLabels)
-            guard let lowerIndex = levelOverlays.firstIndex(where: { ($0 as AnyObject) === lower }),
-                  let upperIndex = levelOverlays.firstIndex(where: { ($0 as AnyObject) === upper }),
-                  upperIndex <= lowerIndex else { continue }
+                  let lowerIndex = indexByID[lowerID],
+                  let upperIndex = indexByID[upperID],
+                  upperIndex > lowerIndex else { continue }
             // Detach only the owned object that is moving. The public insertion API rejects an
             // overlay that is still attached, so this ordering is deliberate.
             mapView.removeOverlay(upper)
-            guard isOverlayAttached(lower) else {
+            levelCount -= 1
+            indexByID.removeValue(forKey: upperID)
+            if indexByID[lowerID] == nil {
                 mapView.addOverlay(upper, level: .aboveLabels)
+                indexByID[upperID] = levelCount
+                levelCount += 1
                 continue
             }
             mapView.insertOverlay(upper, above: lower)
+            indexByID[upperID] = lowerIndex + 1
         }
     }
 

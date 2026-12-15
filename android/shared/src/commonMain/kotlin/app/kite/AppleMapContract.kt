@@ -15,6 +15,11 @@ import kotlin.math.pow
 private var transitOverlayCacheKey = ""
 private var transitOverlayCache: List<MapPolylineItem> = emptyList()
 
+/** J Block C3: memoized label plan + badge keys, keyed exactly like the overlay cache. */
+private var transitLabelPlanCacheKey = ""
+private var transitLabelPlanCache: List<TransitLineLabel> = emptyList()
+private var transitBadgeKeysCache: Set<String> = emptySet()
+
 /** F3: shift a part by a screen-space band offset, converted to metres at this zoom. */
 private fun corridorOffsetPart(part: List<LatLng>, offsetPt: Double, zoom: Double): List<LatLng> {
     if (offsetPt == 0.0 || part.size < 2) return part
@@ -52,14 +57,22 @@ private fun transitNetworkPolylines(
     zoom: Double,
     focusedLineKey: String?,
     enabledModes: Set<TransitFilterMode>,
+    center: LatLng? = null,
 ): List<MapPolylineItem> {
     if (cacheKey == transitOverlayCacheKey) return transitOverlayCache
     val out = ArrayList<MapPolylineItem>()
     val street = TransitLayers.bandFor(zoom) == TransitZoomBand.STREET
+    // J Block C4: Apple MapKit pays one renderer per overlay; cap the dense bus network
+    // with the deterministic pure-core budget (focused > Metro > Tram > Train >
+    // Trolleybus > Bus nearest the viewport centre). MapLibre is GPU-vector and keeps
+    // its own fuller set through the same snapshot lines list filtering below.
+    val budgetedLines = TransitOverlayBudget.selectLines(lines, focusedLineKey, center)
+    val totalParts = TransitOverlayBudget.totalParts(budgetedLines)
+    val denseNetwork = totalParts > TransitOverlayBudget.DENSE_THRESHOLD
     // F3: deterministic mode draw order (metro first … ferry last); merged multi-mode
     // lines expand into one band per active mode at street zoom so Bus never hides
     // under Tram, with cased emphasis below street zoom.
-    for (band in TransitCorridorPlanner.bandsFor(lines, zoom, enabledModes = enabledModes)) {
+    for (band in TransitCorridorPlanner.bandsFor(budgetedLines, zoom, enabledModes = enabledModes)) {
         val line = band.line
         val style = TransitStyle.overviewLineStyle(line, colorMode, dark, satellite, modeOverride = band.mode)
         val key = TransitLayers.lineKey(line)
@@ -88,7 +101,11 @@ private fun transitNetworkPolylines(
                 routeIndex = -1,
                 revision = TransitLayers.partRevision(line, partIndex, part),
                 alpha = alpha,
-                casing = style.casing || style.waterRoute || compositeCasing || focused,
+                // J Block C4: in a dense network, plain unfocused BUS parts skip the doubled
+                // casing overlay (the Stage G legibility floor keeps the core readable);
+                // focused lines and every non-bus mode keep their casing.
+                casing = (style.casing || style.waterRoute || compositeCasing || focused) &&
+                    !(denseNetwork && band.mode == TransitFilterMode.BUS && !focused),
                 casingColorHex = style.casingColor,
                 offsetPt = offset,
             )
@@ -419,7 +436,9 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 lines, s.transitLineColorMode, dark, s.satellite, cameraZoom,
                 focusedLineKey = model.transitFocusedLineKey,
                 suppressed = model.transitLine != null,
-            ) + ":" + if (TransitLayers.bandFor(cameraZoom) == TransitZoomBand.STREET) cameraZoom.toInt() else 0
+            // J Block C3: coarse STREET zoom bucket (2x steps) so pinch zoom z14-z18 does
+            // not invalidate/rebuild the whole bus network cache per integer zoom.
+            ) + ":" + if (TransitLayers.bandFor(cameraZoom) == TransitZoomBand.STREET) (cameraZoom / 2.0).toInt() else 0
         polylines += transitNetworkPolylines(
             lines, dark, cacheKey,
             colorMode = s.transitLineColorMode,
@@ -427,13 +446,21 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
             zoom = cameraZoom,
             focusedLineKey = model.transitFocusedLineKey,
             enabledModes = s.transitFilterModes,
+            center = center,
         )
         // Line names from the one policy: trunk labels at city overview, every capped label
         // from street zoom, one pin per real name on a shared corridor, anchored by arc length.
         // The plan is a pure function of the settled line list + zoom band, so pans reuse it.
         // F3 city scale additionally reduces repetitive corridor badges to one per mode.
-        val badgeKeys = TransitCorridorPlanner.visibleBadgeKeys(lines, cameraZoom)
-        for (label in TransitLayers.lineLabelPlan(lines, cameraZoom)) {
+        // J Block C3: memoized with the same settled-view key as the overlay cache —
+        // pans/GPS ticks at unchanged zoom reuse the identical plan (no per-snapshot work).
+        if (cacheKey != transitLabelPlanCacheKey) {
+            transitLabelPlanCacheKey = cacheKey
+            transitLabelPlanCache = TransitLayers.lineLabelPlan(lines, cameraZoom)
+            transitBadgeKeysCache = TransitCorridorPlanner.visibleBadgeKeys(lines, cameraZoom)
+        }
+        val badgeKeys = transitBadgeKeysCache
+        for (label in transitLabelPlanCache) {
             val line = label.line
             if (TransitLayers.lineKey(line) !in badgeKeys) continue
             pins += MapPinItem(

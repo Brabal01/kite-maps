@@ -518,6 +518,15 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.nav?.alternativesOpen
             model.nav?.alternativeCandidates
             model.nav?.alternativePreviewIndex
+            // J2: severity-only traffic changes at a stationary GPS must rebuild the
+            // snapshot — read the spans/revision/version explicitly, never by route id.
+            model.nav?.route?.measuredTrafficSpans
+            model.nav?.route?.trafficSpans
+            model.nav?.trafficCoverage
+            model.nav?.trafficPaintVersion
+            model.nav?.route?.let { RouteTraffic.trafficRevision(it) }
+            model.directions?.route?.measuredTrafficSpans
+            model.directions?.route?.trafficSpans
             model.nav?.itinerary
             model.nav?.itineraryApplying
             model.nav?.stops
