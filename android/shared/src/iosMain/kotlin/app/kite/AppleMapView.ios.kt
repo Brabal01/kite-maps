@@ -253,7 +253,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                         if (place != null) {
                             haptic()
                             model.selectFuelLabel(id)
-                            model.select(place)
+                            // During navigation the bubble tap only highlights here; the
+                            // AlongRouteSheet preview opens from selectedFuelLabelId. The
+                            // browse place sheet must never hijack active guidance.
+                            if (model.nav == null) model.select(place)
                         }
                     }
                     pinId.startsWith("result:") -> {
@@ -500,6 +503,9 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             model.openNowOnly
             model.rating4Only
             model.sort
+            // CP2 review: fuel bubbles must rebuild snapshots immediately on publish/select.
+            model.fuelMapLabels
+            model.selectedFuelLabelId
             model.selected?.id
             model.directions
             model.nav

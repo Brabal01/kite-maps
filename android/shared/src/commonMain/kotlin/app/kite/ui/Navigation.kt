@@ -3835,6 +3835,7 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
     val shownFound = if (fuelSortedIds.isEmpty()) displayedFound else displayedFound.sortedBy { view ->
         fuelSortedIds.indexOf(view.place.id).let { if (it < 0) Int.MAX_VALUE else it }
     }
+
     /** True once a candidate tap framed the map on the previewed place. */
     var framedCandidate by remember { mutableStateOf(false) }
     fun restoreFollowIfFramed() {
@@ -3843,11 +3844,37 @@ fun AlongRouteSheet(model: AppModel, nav: Navigator, close: () -> Unit) {
             model.recenterNav()
         }
     }
+    // CP2 review: a map-bubble tap during navigation previews exactly that candidate here
+    // (never the browse place sheet), framed on the route like a row tap.
+    LaunchedEffect(model.selectedFuelLabelId) {
+        val id = model.selectedFuelLabelId ?: return@LaunchedEffect
+        if (!fuelMode || preview.place?.id == id) return@LaunchedEffect
+        val view = shownFound.firstOrNull { it.place.id == id } ?: return@LaunchedEffect
+        val p = view.place
+        val routeLine = nav.route.polyline
+        val routeCum = Geo.cumulative(routeLine)
+        val hereNow = nav.progress?.alongMeters ?: 0.0
+        val est = detour[p.id] ?: AlongRouteDetour.straightLineHint(
+            Geo.project(p.location, routeLine, routeCum).offset,
+        )
+        if (preview.select(p, est, view.aheadMeters)) {
+            previewTick++
+            framedCandidate = true
+            model.publishFuelRows(fuelRows, p.id)
+            model.frame(listOf(p.location, Geo.point(routeLine, min(hereNow + view.aheadMeters, routeCum.last()), routeCum)))
+        }
+    }
     fun closeSheet() {
         // Closing without adding must not leave the map panned onto the old candidate.
         restoreFollowIfFramed()
         if (fuelMode) model.publishFuelRows(emptyList(), null)
         close()
+    }
+
+    // CP2 review: fuel bubbles belong to this sheet's lifetime — leaving by any path
+    // (close, Back, add-stop) clears them instead of stranding white bubbles on the map.
+    DisposableEffect(Unit) {
+        onDispose { model.clearFuelLabels() }
     }
     val y = Fmt.yards
     val kinds = AlongRouteCategory.entries.map { category ->

@@ -121,12 +121,20 @@ fun ResultsHeader(model: AppModel) {
                         }
                     }
                 }
+                // CP2 review: off-route there is no detour to sort by — cycle only
+                // Nearest <-> Lowest price here (SMALLEST_DETOUR belongs to the route sheet).
                 FilterChipLabel(
-                    model.fuelSortMode.let { if (SettingsText.language == AppLanguage.CS) it.csLabel else it.enLabel },
+                    when (model.fuelSortMode) {
+                        FuelSortMode.LOWEST_PRICE ->
+                            if (SettingsText.language == AppLanguage.CS) FuelSortMode.LOWEST_PRICE.csLabel else FuelSortMode.LOWEST_PRICE.enLabel
+                        else -> SettingsText.pick("Nejbližší", "Nearest", SettingsText.language)
+                    },
                     on = false, menu = true,
                 ) {
-                    val next = FuelSortMode.entries[(model.fuelSortMode.ordinal + 1) % FuelSortMode.entries.size]
-                    model.setFuelSortMode(next)
+                    model.setFuelSortMode(
+                        if (model.fuelSortMode == FuelSortMode.LOWEST_PRICE) FuelSortMode.NEAREST_AHEAD
+                        else FuelSortMode.LOWEST_PRICE,
+                    )
                 }
             }
         }
@@ -301,12 +309,18 @@ fun ResultRow(model: AppModel, place: Place) {
             if (distanceText != null) {
                 Text(distanceText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = secondaryText, maxLines = 1)
             }
-            // Stage I CP2: verified station price badge (never hides the row when unavailable).
-            model.fuelQuoteFor(place)?.let { quote ->
+            // Stage I CP2 review: every gas station shows its price state — an honest
+            // grey "Price unavailable" when no quote covered it (CZ w/o key, Sydney, Tokyo).
+            if (FuelStationClassifier.isFuelStation(place, model.resultsCategoryKey)) {
+                val quote = model.fuelQuoteFor(place)
                 val czech = SettingsText.language == AppLanguage.CS
-                val current = FuelTruthRules.currentPrice(quote, AppSettings.fuelGrade, nowMillis(), model.fuelTtl(quote.providerId)) != null
+                val current = quote?.let {
+                    FuelTruthRules.currentPrice(it, AppSettings.fuelGrade, nowMillis(), model.fuelTtl(it.providerId)) != null
+                } == true
                 Text(
-                    FuelText.displayText(quote, AppSettings.fuelGrade, nowMillis(), model.fuelTtl(quote.providerId), czech),
+                    quote?.let {
+                        FuelText.displayText(it, AppSettings.fuelGrade, nowMillis(), model.fuelTtl(it.providerId), czech)
+                    } ?: FuelText.unavailable(czech),
                     fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                     color = if (current) Color(0xFF16A34A) else secondaryText,
                 )

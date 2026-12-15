@@ -206,6 +206,9 @@ class AppModel {
     /** On-map fuel bubbles from the shared planner (Apple + MapLibre read the same list). */
     var fuelMapLabels by mutableStateOf<List<FuelMapLabel>>(emptyList())
         private set
+    /** CP2 review: bubble tapped on the map (drives AlongRouteSheet preview during navigation). */
+    var selectedFuelLabelId by mutableStateOf<String?>(null)
+        private set
     /** Places behind current fuel labels (along-route candidates are not search results). */
     var fuelLabelPlaces by mutableStateOf<Map<String, Place>>(emptyMap())
         private set
@@ -240,12 +243,15 @@ class AppModel {
     suspend fun verifyMapaPumpUsage(): MapaPumpUsageResult =
         CzechMapaPumpAdapter.fetchUsage(fuelCredentials)
 
+    private fun isFuelSearch(places: List<Place>, queryText: String): Boolean =
+        resultsCategoryKey == PoiCategory.GAS ||
+            (places.isNotEmpty() &&
+                FuelStationClassifier.isFuelStation(Place("", queryText, places.first().location, "test"), resultsCategoryKey)) ||
+            places.any { FuelStationClassifier.isFuelStation(it, resultsCategoryKey) }
+
     private fun maybeEnrichFuelResults(places: List<Place>, queryText: String, force: Boolean = false) {
         if (places.isEmpty()) return
-        val fuelQuery = force || resultsCategoryKey == PoiCategory.GAS ||
-            FuelStationClassifier.isFuelStation(Place("", queryText, places.first().location, "test"), resultsCategoryKey) ||
-            places.any { FuelStationClassifier.isFuelStation(it, resultsCategoryKey) }
-        if (!fuelQuery) return
+        if (!force && !isFuelSearch(places, queryText)) return
         val generation = ++fuelGeneration
         val grade = settings.fuelGrade
         scope.launch {
@@ -302,9 +308,19 @@ class AppModel {
 
     /** Highlights the tapped bubble (same identity as its row) without rebuilding the plan. */
     fun selectFuelLabel(placeId: String) {
+        selectedFuelLabelId = placeId
         fuelMapLabels = fuelMapLabels.map { label ->
             label.copy(selected = label.placeId == placeId)
         }
+        mapTick++
+    }
+
+    /** CP2 review: stale white price bubbles must never survive their surface. */
+    fun clearFuelLabels() {
+        fuelMapLabels = emptyList()
+        fuelLabelPlaces = emptyMap()
+        selectedFuelLabelId = null
+        mapTick++
     }
 
     /** Publishes presentation rows into shared fuel state + planned map labels (both engines). */
@@ -322,6 +338,7 @@ class AppModel {
             selectedPlaceId = selectedPlaceId ?: selected?.id,
             zoom = map?.cameraPosition?.zoom ?: 14.0,
         )
+        mapTick++
     }
     var selected by mutableStateOf<Place?>(null)
     var searching by mutableStateOf(false)
@@ -1156,7 +1173,9 @@ class AppModel {
             resultsTitle = title ?: q
             results = places
             resultsCategoryKey = resultCategory
-            // Stage I CP2: targeted fuel enrichment only (fuel query / gas-station results).
+            // Stage I CP2: targeted fuel enrichment only (fuel query / gas-station results);
+            // empty or non-fuel searches clear stale bubbles from the previous surface.
+            if (places.isEmpty() || !isFuelSearch(places, q)) clearFuelLabels()
             maybeEnrichFuelResults(places, q)
             if (places.isEmpty()) {
                 notice = Connectivity.explain(uiText(
@@ -1380,6 +1399,7 @@ class AppModel {
         searchRequests.cancel()
         clearSuggestionState()
         cancelSearchHere()
+        clearFuelLabels()
         query = ""
         results = emptyList()
         resultsTitle = ""

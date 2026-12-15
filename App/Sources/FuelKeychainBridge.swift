@@ -44,11 +44,11 @@ final class FuelKeychainBridge: NSObject, FuelNativeCredentialStore {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(addQuery as CFDictionary, nil)
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
         }
     }
 
     func delete(account: String) {
-        SecItemDelete(baseQuery(account: account) as CFDictionary)
+        _ = SecItemDelete(baseQuery(account: account) as CFDictionary)
     }
 }

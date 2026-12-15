@@ -265,7 +265,7 @@ class KiteMap(private val model: AppModel) {
         m.style = st
         styleReady = true
         styledDriving = null
-        trafficDimmed = null; lastResultsKey = ""; lastRouteKey = ""; lastRouteLabelKey = ""; lastMineKey = ""; lastPuckKey = ""; lastHeadKey = ""; lastNextRoadKey = ""; lastCameraKey = ""; lastSignalsKey = ""; lastWazeKey = ""; lastLiveKey = ""; lastMeKey = ""; lastMarkerStyleKey = ""
+        trafficDimmed = null; lastResultsKey = ""; lastRouteKey = ""; lastRouteLabelKey = ""; lastFuelLabelKey = ""; lastMineKey = ""; lastPuckKey = ""; lastHeadKey = ""; lastNextRoadKey = ""; lastCameraKey = ""; lastSignalsKey = ""; lastWazeKey = ""; lastLiveKey = ""; lastMeKey = ""; lastMarkerStyleKey = ""
         LocationService.last?.let { pushFix(it) }
         render()
         loadCameras(m); loadWazeCameras(m); loadWaze(m); loadLiveCams(m)
@@ -3047,10 +3047,22 @@ class KiteMap(private val model: AppModel) {
         // can still be under the finger), so a tap never opens a different shop of the same name.
         m.at(box, "vela-results").mapNotNull { f -> model.results.firstOrNull { it.id == str(f, "id") } }
             .minByOrNull { it.location.distanceTo(at) }?.let { model.select(it); return true }
-        // Stage I CP2: fuel bubble tap selects the same station identity as its row.
-        m.at(box, "vela-fuel-bubbles").mapNotNull { f ->
-            str(f, "id")?.let { id -> model.results.firstOrNull { it.id == id } ?: model.fuelLabelPlaces[id] }
-        }.minByOrNull { it.location.distanceTo(at) }?.let { model.select(it); return true }
+        // Stage I CP2 review: during navigation a bubble tap only highlights (the sheet
+        // previews from selectedFuelLabelId); browsing keeps select-place behaviour.
+        m.at(box, "vela-fuel-bubbles").firstOrNull()?.let { f ->
+            str(f, "id")?.let { id ->
+                if (model.nav != null) {
+                    model.selectFuelLabel(id)
+                    return true
+                }
+                val place = model.results.firstOrNull { it.id == id } ?: model.fuelLabelPlaces[id]
+                if (place != null) {
+                    model.selectFuelLabel(id)
+                    model.select(place)
+                    return true
+                }
+            }
+        }
         val tapPt = m.toScreenLocation(at)
         if (tapPt != null && model.results.isNotEmpty() && model.directions == null) {
             model.visibleResults.mapNotNull { r -> m.toScreenLocation(r.location)?.let { r to hypot(it.x - tapPt.x, it.y - tapPt.y) } }
