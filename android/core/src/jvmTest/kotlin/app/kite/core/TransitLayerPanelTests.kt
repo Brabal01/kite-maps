@@ -177,6 +177,67 @@ class PlaceSheetChromePolicyTests {
         assertFalse(PlaceSheetChromePolicy.shouldHide(0.0f, previouslyHidden = true))
     }
 
+    @Test fun measuredBoundsHideBeforeIntersectionWithBand() {
+        // Chrome bottom at 175dp (status ~50 + search/chips ~125 on an 844pt screen):
+        // the sheet top must already be hidden chrome when it reaches 175+24 margin.
+        val chromeBottom = 175f
+        assertFalse(
+            PlaceSheetChromePolicy.shouldHideMeasured(
+                sheetTopDp = 260f, topChromeBottomDp = chromeBottom,
+                sheetFraction = 0.69f, previouslyHidden = false,
+            ),
+        )
+        assertTrue(
+            PlaceSheetChromePolicy.shouldHideMeasured(
+                sheetTopDp = chromeBottom + PlaceSheetChromePolicy.HIDE_MARGIN_DP,
+                topChromeBottomDp = chromeBottom, sheetFraction = 0.76f, previouslyHidden = false,
+            ),
+        )
+        // Dead band: keeps the previous decision both ways (no flicker mid-drag).
+        val hideLine = chromeBottom + PlaceSheetChromePolicy.HIDE_MARGIN_DP
+        assertTrue(
+            PlaceSheetChromePolicy.shouldHideMeasured(
+                sheetTopDp = hideLine + 20f, topChromeBottomDp = chromeBottom,
+                sheetFraction = 0.74f, previouslyHidden = true,
+            ),
+        )
+        assertFalse(
+            PlaceSheetChromePolicy.shouldHideMeasured(
+                sheetTopDp = hideLine + 20f, topChromeBottomDp = chromeBottom,
+                sheetFraction = 0.74f, previouslyHidden = false,
+            ),
+        )
+        // Restore only after the full band below the hide line.
+        assertFalse(
+            PlaceSheetChromePolicy.shouldHideMeasured(
+                sheetTopDp = hideLine + PlaceSheetChromePolicy.SHOW_BAND_DP,
+                topChromeBottomDp = chromeBottom, sheetFraction = 0.65f, previouslyHidden = true,
+            ),
+        )
+    }
+
+    @Test fun measuredBoundsFallBackToFractionWhenUnmeasured() {
+        assertTrue(
+            PlaceSheetChromePolicy.shouldHideMeasured(
+                sheetTopDp = 0f, topChromeBottomDp = 0f,
+                sheetFraction = 0.9f, previouslyHidden = false,
+            ),
+        )
+        assertFalse(
+            PlaceSheetChromePolicy.shouldHideMeasured(
+                sheetTopDp = 0f, topChromeBottomDp = 0f,
+                sheetFraction = 0.5f, previouslyHidden = true,
+            ),
+        )
+        // No sheet at all never hides, whatever the bounds say.
+        assertFalse(
+            PlaceSheetChromePolicy.shouldHideMeasured(
+                sheetTopDp = 10f, topChromeBottomDp = 500f,
+                sheetFraction = 0f, previouslyHidden = true,
+            ),
+        )
+    }
+
     @Test fun sheetPresenceBoundary() {
         assertFalse(PlaceSheetChromePolicy.sheetPresent(0f))
         assertFalse(PlaceSheetChromePolicy.sheetPresent(0.02f))

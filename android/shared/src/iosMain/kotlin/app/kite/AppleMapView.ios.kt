@@ -350,6 +350,8 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
                         return
                     }
                 }
+                // Truly bare-map tap (nothing consumed it above): restore pan-hidden chrome.
+                model.noteBrowseTap()
                 if (model.selected != null) model.closePlace()
                 else if (model.results.isNotEmpty()) model.detent = SheetDetent.PEEK
             }

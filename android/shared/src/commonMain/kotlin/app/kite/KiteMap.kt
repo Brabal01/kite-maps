@@ -2831,6 +2831,8 @@ class KiteMap(private val model: AppModel) {
             return
         }
         if (model.completeMeasureWith(at)) return
+        // Browse-mode map tap: restores pan-hidden chrome (separate from the transit eye).
+        if (model.nav == null && model.directions == null) model.noteBrowseTap()
         scope.launch { tapped(m, at) }
     }
 

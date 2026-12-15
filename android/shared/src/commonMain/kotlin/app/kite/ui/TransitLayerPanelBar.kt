@@ -3,6 +3,7 @@ package app.kite.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -88,12 +90,9 @@ fun TransitLayerPanelBar(model: AppModel) {
             .glass(RoundedCornerShape(16.dp)).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            // Off: disables ONLY the current edit target (core policy decides what remains).
+        // Local chip builders shared by the wide and narrow header layouts.
+        @Composable
+        fun OffChip() {
             Box(
                 Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
                     .background(Vela.chip(dark))
@@ -117,36 +116,10 @@ fun TransitLayerPanelBar(model: AppModel) {
                     )
                 }
             }
+        }
 
-            for (layer in TransitMapLayer.ORDER) {
-                val enabled = layer in panel.enabledLayers
-                val isTarget = target == layer
-                val selectedColor = if (layer == TransitMapLayer.LIVE_VEHICLES) Color(0xFF007369) else Color(0xFF2456CE)
-                Row(
-                    Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
-                        .background(if (isTarget) selectedColor else Vela.chip(dark))
-                        .tap { model.tapTransitTab(layer) }
-                        .semantics {
-                            contentDescription = tabActionLabel(layer)
-                            selected = isTarget
-                        }
-                        .padding(horizontal = 4.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                ) {
-                    Icon(layerIcon(layer), null, tint = if (isTarget) Color.White else primaryText, modifier = Modifier.size(17.dp))
-                    Text(
-                        layerLabel(layer), color = if (isTarget) Color.White else primaryText,
-                        fontWeight = FontWeight.Bold, fontSize = 13.sp, lineHeight = 16.sp,
-                        textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (enabled) {
-                        Icon(Icons.Filled.Check, null, tint = if (isTarget) Color.White else primaryText, modifier = Modifier.size(13.dp))
-                    }
-                }
-            }
-
+        @Composable
+        fun CloseChip() {
             // X hides ONLY the panel — never a layer, feed, vehicle, or filter.
             Box(
                 Modifier.size(44.dp).clip(CircleShape).background(Vela.chip(dark))
@@ -157,6 +130,75 @@ fun TransitLayerPanelBar(model: AppModel) {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Filled.Close, null, tint = primaryText, modifier = Modifier.size(19.dp))
+            }
+        }
+
+        @Composable
+        fun TabChip(layer: TransitMapLayer, modifier: Modifier = Modifier) {
+            val enabled = layer in panel.enabledLayers
+            val isTarget = target == layer
+            val selectedColor = if (layer == TransitMapLayer.LIVE_VEHICLES) Color(0xFF007369) else Color(0xFF2456CE)
+            Row(
+                modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(16.dp))
+                    .background(if (isTarget) selectedColor else Vela.chip(dark))
+                    .tap { model.tapTransitTab(layer) }
+                    .semantics {
+                        contentDescription = tabActionLabel(layer)
+                        selected = isTarget
+                    }
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            ) {
+                Icon(layerIcon(layer), null, tint = if (isTarget) Color.White else primaryText, modifier = Modifier.size(17.dp))
+                Text(
+                    layerLabel(layer), color = if (isTarget) Color.White else primaryText,
+                    fontWeight = FontWeight.Bold, fontSize = 13.sp, lineHeight = 16.sp,
+                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (enabled) {
+                    Icon(Icons.Filled.Check, null, tint = if (isTarget) Color.White else primaryText, modifier = Modifier.size(13.dp))
+                }
+            }
+        }
+
+        // B2 review: narrow widths (320-375pt) and large text wrap to two rows instead of
+        // clipping — Off stays immediately left of Live vehicles, X stays upper right.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val narrow = maxWidth < 370.dp || LocalDensity.current.fontScale > 1.15f
+            if (!narrow) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    OffChip()
+                    for (layer in TransitMapLayer.ORDER) {
+                        TabChip(layer, Modifier.weight(1f))
+                    }
+                    CloseChip()
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        OffChip()
+                        TabChip(TransitMapLayer.LIVE_VEHICLES, Modifier.weight(1f))
+                        CloseChip()
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        TabChip(TransitMapLayer.LINES, Modifier.weight(1f))
+                        TabChip(TransitMapLayer.STOPS, Modifier.weight(1f))
+                    }
+                }
             }
         }
 

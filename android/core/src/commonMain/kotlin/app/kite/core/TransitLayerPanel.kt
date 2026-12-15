@@ -140,10 +140,39 @@ object PlaceSheetChromePolicy {
     const val HIDE_FRACTION = 0.85f
     const val SHOW_FRACTION = 0.65f
 
+    /** Safety margin (dp) above the measured chrome bottom where hiding must already happen. */
+    const val HIDE_MARGIN_DP = 24f
+
+    /** Extra retreat (dp) past the hide line before chrome may come back (anti-flicker band). */
+    const val SHOW_BAND_DP = 48f
+
     fun shouldHide(sheetFraction: Float, previouslyHidden: Boolean): Boolean = when {
         sheetFraction >= HIDE_FRACTION -> true
         sheetFraction <= SHOW_FRACTION -> false
         else -> previouslyHidden
+    }
+
+    /**
+     * Measured-bounds variant: hide BEFORE the rising sheet's top edge can intersect the
+     * bottom of the top chrome (search bar + chips + notices), restore only after the sheet
+     * has retreated a full hysteresis band below that line. Falls back to the fraction rule
+     * when no bounds have been measured yet (both values zero), and never hides without a
+     * sheet present.
+     */
+    fun shouldHideMeasured(
+        sheetTopDp: Float,
+        topChromeBottomDp: Float,
+        sheetFraction: Float,
+        previouslyHidden: Boolean,
+    ): Boolean {
+        if (!sheetPresent(sheetFraction)) return false
+        if (topChromeBottomDp <= 0f) return shouldHide(sheetFraction, previouslyHidden)
+        val hideLine = topChromeBottomDp + HIDE_MARGIN_DP
+        return when {
+            sheetTopDp <= hideLine -> true
+            sheetTopDp >= hideLine + SHOW_BAND_DP -> false
+            else -> previouslyHidden
+        }
     }
 
     /** True when the sheet is present at all (any non-minimum content showing). */

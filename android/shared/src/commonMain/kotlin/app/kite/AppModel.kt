@@ -253,6 +253,13 @@ class AppModel {
     /** Bump on every manual browse-map pan: Browse chrome auto-hide listens to this. */
     var browsePanTick by mutableStateOf(0); private set
 
+    /** B2 review: bump on a bare-map tap in browse mode — Browse restores pan-hidden chrome from it. */
+    var browseTapTick by mutableStateOf(0); private set
+
+    fun noteBrowseTap() {
+        browseTapTick++
+    }
+
     /** F6: Home refresh pauses offscreen/background; Kite foreground/background drives this. */
     var appVisible by mutableStateOf(true); private set
 

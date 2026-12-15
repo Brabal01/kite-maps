@@ -95,21 +95,21 @@ fun BrowseOverlay(model: AppModel) {
         // F3: turning the Vehicles layer off clears the inspected/followed vehicle.
         if (!s.transitVehicles) model.clearSelectedVehicle()
     }
-    // B1: place-sheet expansion owns the top chrome (measured live fraction, hysteresis in core).
+    // B1: place-sheet expansion owns the top chrome (measured bounds + hysteresis in core;
+    // the decision itself runs inside BoxWithConstraints where the measured heights live).
     var placeChromeHidden by remember { mutableStateOf(false) }
     var searchChromeHeightDp by remember { mutableStateOf(54.dp) }
-    SideEffect {
-        placeChromeHidden = PlaceSheetChromePolicy.shouldHide(
-            if (model.selected != null) model.placeSheetFraction else 0f,
-            placeChromeHidden,
-        )
-    }
-    // B4: panning the exploration map hides secondary chips;
-    // SearchBar, attribution and the restore pill stay. Sheets/search always bring it back.
-    // (The transit panel is NOT part of generic chrome anymore — see TransitLayerPanel.)
+    var chromeBottomPeakDp by remember { mutableStateOf(0f) }
+    // B4: panning the exploration map hides secondary chips; SearchBar and attribution stay.
+    // Sheets/search bring it back, and so does a bare-map tap (browseTapTick) — there is NO
+    // restore eye for generic chrome anymore (the only eye is the B2 transit eye below).
+    // (The transit panel is NOT part of generic chrome — see TransitLayerPanel.)
     var chromeHidden by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(model.browsePanTick) {
         if (model.browsePanTick > 0 && ChromePolicy.shouldAutoHide(hasSheet, focused, model.nav != null)) chromeHidden = true
+    }
+    LaunchedEffect(model.browseTapTick) {
+        if (model.browseTapTick > 0) chromeHidden = false
     }
     LaunchedEffect(hasSheet, focused) { if (hasSheet || focused) chromeHidden = false }
 
@@ -128,6 +128,26 @@ fun BrowseOverlay(model: AppModel) {
         var sheetMeasuredDp by remember { mutableStateOf(0.dp) }
         var homeStackDp by remember { mutableStateOf(0.dp) }
         var topChromeDp by remember { mutableStateOf(0.dp) }
+        // B1 measured-bounds ownership: the rising sheet hides the top chrome BEFORE its
+        // top edge intersects the measured chrome bottom (sticky peak, so hiding the chrome
+        // cannot shrink the reference and flicker), and restores after a hysteresis band.
+        SideEffect {
+            val fraction = if (hasSheet) model.placeSheetFraction else 0f
+            if (fraction <= 0.02f) {
+                chromeBottomPeakDp = 0f
+                placeChromeHidden = false
+            } else {
+                if (!placeChromeHidden && topChromeDp.value > 0f) {
+                    chromeBottomPeakDp = maxOf(chromeBottomPeakDp, topChromeDp.value)
+                }
+                placeChromeHidden = PlaceSheetChromePolicy.shouldHideMeasured(
+                    sheetTopDp = full.value * (1f - fraction),
+                    topChromeBottomDp = chromeBottomPeakDp,
+                    sheetFraction = fraction,
+                    previouslyHidden = placeChromeHidden,
+                )
+            }
+        }
         val tallSheet = hasSheet && sheetMeasuredDp >= full * 0.65f
         val bottomObstruction = when {
             hasSheet -> sheetMeasuredDp + 14.dp
@@ -314,22 +334,13 @@ fun BrowseOverlay(model: AppModel) {
             // while the field below stays ready for typing.
             if (!focused) model.voiceIssue?.let { issue -> VoiceIssueNotice(issue) { model.voiceIssue = null } }
             // V2 A2: editable natural-language proposal (and honest degradation notices).
-            if (!focused) KiteAiProposalCard(model)
-            // B4 restore BELOW the SearchBar (never overlapping it): one tap, 44dp target.
-            if (chromeHidden && idle && !focused) {
-                Row(Modifier.fillMaxWidth().padding(end = KSpace.sm), horizontalArrangement = Arrangement.End) {
-                    Box(
-                        Modifier.size(44.dp).glass(CircleShape).tap { chromeHidden = false }
-                            .semantics { contentDescription = "Show map controls" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Filled.Visibility, "Show map controls", tint = primaryText, modifier = Modifier.size(22.dp))
-                    }
-                }
-            }
+            if (!focused && !placeChromeHidden) KiteAiProposalCard(model)
             // B2: the transit panel answers only to its own state (never chromeHidden/pan).
-            // A focused keyboard reclaims the space temporarily; the intent is preserved.
-            if (model.transitPanel.panelOpen && model.transitPanel.enabledLayers.isNotEmpty() && !focused) {
+            // A focused keyboard or an expanded place sheet temporarily reclaims the space;
+            // the visibility intent is preserved underneath.
+            if (model.transitPanel.panelOpen && model.transitPanel.enabledLayers.isNotEmpty() &&
+                !focused && !placeChromeHidden
+            ) {
                 TransitLayerPanelBar(model)
             }
             // B2 transit eye: visible exactly when layers run and the panel is hidden.
@@ -345,7 +356,7 @@ fun BrowseOverlay(model: AppModel) {
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Filled.DirectionsTransit, "Show transit filters", tint = primaryText, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Filled.Visibility, "Show transit filters", tint = primaryText, modifier = Modifier.size(22.dp))
                     }
                 }
             }
