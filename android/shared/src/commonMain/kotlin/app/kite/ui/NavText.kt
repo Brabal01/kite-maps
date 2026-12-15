@@ -121,6 +121,13 @@ object NavText {
     val navWaiting: String get() = pick("Čekám na nový fix GPS…", "Waiting for a fresh GPS fix…")
 
     /** C4: a delta against the selected route, neutral inside the same-time band. */
+    /** D1: delta from the same minute-rounded durations the cards display (never raw seconds). */
+    fun comparisonDeltaMinutes(minutes: Int): String = when {
+        minutes < 0 -> "$minutes min"
+        minutes > 0 -> "+$minutes min"
+        else -> pick("Stejný čas", "Same time")
+    }
+
     fun comparisonDelta(seconds: Double): String {
         if (!seconds.isFinite()) return pick("Čas nedostupný", "Time unavailable")
         if (abs(seconds) <= RouteComparison.SAME_TIME_SECONDS) return pick("Stejný čas", "Same time")

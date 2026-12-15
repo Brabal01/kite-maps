@@ -4083,6 +4083,22 @@ class AppModel {
         nav?.confirmAlternative()
     }
 
+    /** D2: one-tap adoption by stable candidate identity + request generation (never index). */
+    fun adoptAlternativeRouteAt(index: Int) {
+        val n = nav ?: return
+        val candidate = n.alternativeCandidates.getOrNull(index) ?: return
+        n.adoptAlternative(candidate.candidateId, n.currentAlternativeRequestId)
+    }
+
+    /** D2: map stroke/bubble tap resolution (adopt / disambiguate / keep current). */
+    fun resolveAlternativeTap(candidateIds: List<String>) {
+        nav?.resolveAlternativeTap(candidateIds)
+    }
+
+    fun clearAlternativeChoices() {
+        nav?.clearAlternativeChoices()
+    }
+
     /** A main route label/line tap while previewing an alternative returns to the live route. */
     fun clearAlternativePreview() {
         nav?.clearAlternativePreview()

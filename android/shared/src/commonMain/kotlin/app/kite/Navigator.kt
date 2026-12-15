@@ -2128,6 +2128,98 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         AdoptionFix(it.coord, heading(it), it.accuracy, it.ageMs)
     }
 
+    /** D2: candidates the last ambiguous map tap hit (UI asks; never guessed). */
+    var alternativeChoices by mutableStateOf<List<AlternativeRoute>>(emptyList())
+        private set
+
+    val currentAlternativeRequestId: Int get() = alternativeRequest
+
+    fun clearAlternativeChoices() {
+        if (alternativeChoices.isEmpty()) return
+        alternativeChoices = emptyList()
+        onAlternativesChanged?.invoke()
+    }
+
+    private fun expectedAlongFor(request: AlternativeRequest, candidate: AlternativeRoute): Double =
+        NavAdoption.expectedAlongMeters(
+            start = request.origin.location,
+            startRemainingMeters = request.referenceMeters,
+            currentRemainingMeters = progress?.remainingMeters,
+            fix = lastFix?.coord,
+            candidateMeters = Geo.length(candidate.route.polyline),
+        )
+
+    private fun applyTapDecision(decision: AlternativeTapDecision) {
+        when (decision) {
+            is AlternativeTapDecision.Adopt -> {
+                adopt(decision.route)
+                if (!quiet) sayNewRoute()
+            }
+            is AlternativeTapDecision.Disambiguate -> {
+                alternativeChoices = decision.candidates
+                onAlternativesChanged?.invoke()
+            }
+            AlternativeTapDecision.KeepCurrent -> {
+                alternativePreviewIndex = null
+                onAlternativesChanged?.invoke()
+            }
+            is AlternativeTapDecision.Stale -> {
+                alternativeLoading = false
+                alternativeError = if (decision.reason == "moved") {
+                    "You've moved past this option. Refresh alternatives from your current position."
+                } else {
+                    "Alternatives changed. Refresh from your current position."
+                }
+                onAlternativesChanged?.invoke()
+            }
+        }
+    }
+
+    /**
+     * D2: one-tap atomic adoption by stable candidate identity + request generation.
+     * Never reads the mutable preview index; guards are re-checked in core policy.
+     */
+    fun adoptAlternative(candidateId: String, generation: Int) {
+        val request = activeAlternative ?: return
+        val candidate = alternativeCandidates.firstOrNull { it.candidateId == candidateId }
+        val decision = NavAlternativeAdoption.resolveTap(
+            request = request,
+            currentId = generation,
+            currentGeneration = routeGeneration,
+            currentStops = stops,
+            stopped = stopped,
+            arrived = arrived,
+            candidates = alternativeCandidates,
+            tappedCandidateIds = listOf(candidateId),
+            fix = currentAdoptionFix(),
+            expectedAlongMeters = candidate?.let { expectedAlongFor(request, it) } ?: 0.0,
+            routeBearing = progress?.routeBearing,
+        )
+        applyTapDecision(decision)
+    }
+
+    /** D2: map/bubble tap resolution (single hit adopts, multiple hits ask, current keeps). */
+    fun resolveAlternativeTap(tappedCandidateIds: List<String>) {
+        val request = activeAlternative ?: return
+        val first = tappedCandidateIds
+            .mapNotNull { id -> alternativeCandidates.firstOrNull { it.candidateId == id } }
+            .firstOrNull()
+        val decision = NavAlternativeAdoption.resolveTap(
+            request = request,
+            currentId = alternativeRequest,
+            currentGeneration = routeGeneration,
+            currentStops = stops,
+            stopped = stopped,
+            arrived = arrived,
+            candidates = alternativeCandidates,
+            tappedCandidateIds = tappedCandidateIds,
+            fix = currentAdoptionFix(),
+            expectedAlongMeters = first?.let { expectedAlongFor(request, it) } ?: 0.0,
+            routeBearing = progress?.routeBearing,
+        )
+        applyTapDecision(decision)
+    }
+
     private fun clearAlternatives() {
         val wasOpen = alternativesOpen
         alternativeRequest++
@@ -2135,6 +2227,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         alternativesOpen = false
         alternativeLoading = false
         alternativeCandidates = emptyList()
+        alternativeChoices = emptyList()
         alternativePreviewIndex = null
         alternativeError = null
         alternativeReferenceSeconds = null

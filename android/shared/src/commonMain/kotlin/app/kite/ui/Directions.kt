@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,6 +86,14 @@ import kotlin.math.max
 fun DirectionsOverlay(model: AppModel) {
     val density = LocalDensity.current
     var cardHeight by remember { mutableStateOf(160.dp) }
+    // D1: ONE stable body scroll state shared with the header. A new plan (destination,
+    // origin, or mode change) mints a fresh ScrollState at 0 — full cards on first open.
+    val planScrollKey = PlannerHeaderCollapsePolicy.planKey(
+        model.directions?.destination?.id,
+        model.directions?.origin?.id,
+        model.directions?.mode?.name,
+    )
+    val bodyScroll = remember(planScrollKey) { androidx.compose.foundation.ScrollState(0) }
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val d = model.directions
@@ -117,7 +126,7 @@ fun DirectionsOverlay(model: AppModel) {
                         }
                     }
                 },
-                header = { TripHeader(model) }, content = { TripBody(model) })
+                header = { TripHeader(model, bodyScroll) }, content = { TripBody(model, bodyScroll) })
         }
         if (d != null) {
             Column(
@@ -672,12 +681,21 @@ fun modeName(m: TravelMode): String = when (m) {
 
 /** Aurora TripHeader matching Reference R02 (mode pills, route variant cards, and Start CTA). */
 @Composable
-fun TripHeader(model: AppModel) {
+fun TripHeader(model: AppModel, bodyScroll: androidx.compose.foundation.ScrollState) {
     val d = model.directions ?: return
     val dark = LocalDark.current
     val picked = d.route
     if (!d.transit && picked != null) {
         var showAiAsk by remember { mutableStateOf(false) }
+        // D1: collapse decision bound directly to the body's real scroll offset (dp).
+        val headerDensity = LocalDensity.current
+        var headerCollapsed by remember { mutableStateOf(false) }
+        SideEffect {
+            val offsetDp = with(headerDensity) { bodyScroll.value.toDp().value }
+            headerCollapsed = PlannerHeaderCollapsePolicy.isCollapsed(
+                offsetDp, headerCollapsed, reduceMotionEnabled(),
+            )
+        }
         val bestSec = d.current.minOfOrNull { it.durationSeconds } ?: picked.durationSeconds
         val saved = AppSettings.isSaved(d.destination)
         // C4: one comparison model for planning cards and live alternatives. Deltas are always
@@ -711,6 +729,7 @@ fun TripHeader(model: AppModel) {
                 }
                 KiteAiProposalCard(model)
             }
+            if (!headerCollapsed) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Filled.AltRoute, null, tint = Aurora.accent(dark), modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
@@ -790,7 +809,7 @@ fun TripHeader(model: AppModel) {
                                 Text(
                                     when {
                                         isSelected -> NavText.pick("Vybraná trasa", "Current route")
-                                        row != null -> NavText.comparisonDelta(row.deltaSeconds)
+                                        row != null -> NavText.comparisonDeltaMinutes(row.displayDeltaMinutes)
                                         route.durationSeconds - bestSec < 60 -> NavText.pick("Do minuty", "Under 1 min")
                                         else -> "+${Fmt.shortDuration(route.durationSeconds - bestSec)}"
                                     },
@@ -848,6 +867,43 @@ fun TripHeader(model: AppModel) {
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
                     Icon(Icons.Filled.KeyboardArrowDown, null, tint = accent, modifier = Modifier.size(20.dp))
+                }
+            }
+            } else {
+                // D1 compact selectable time strip: ALL proposals (incl. 3rd+), selection
+                // preserved, delta from the same rounded minutes the durations display.
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    d.current.forEachIndexed { i, route ->
+                        val isSelected = route.id == picked.id
+                        val row = comparisons[route.id]
+                        val delta = row?.let { NavText.comparisonDeltaMinutes(it.displayDeltaMinutes) }
+                        Box(
+                            Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                                .background(if (isSelected) Aurora.accent(dark) else Vela.chip(dark))
+                                .tap { model.selectRoute(i) }
+                                .semantics {
+                                    selected = isSelected
+                                    contentDescription = (if (isSelected) "Current route, " else "Route, ") +
+                                        Fmt.duration(route.durationSeconds) +
+                                        (delta?.let { ", $it" } ?: "") +
+                                        ", ${Fmt.distance(route.distanceMeters)}"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                listOf(Fmt.shortDuration(route.durationSeconds), if (isSelected) null else delta)
+                                    .filterNotNull().joinToString(" · "),
+                                fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                color = if (isSelected) Color.White else primaryText,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
             ClosingLine(d)
@@ -1080,11 +1136,11 @@ private fun RowScope.ModeTile(
 }
 
 @Composable
-fun TripBody(model: AppModel) {
+fun TripBody(model: AppModel, bodyScroll: androidx.compose.foundation.ScrollState) {
     val d = model.directions ?: return
     val dark = LocalDark.current
     val ctx = Phone
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 80.dp),
+    Column(Modifier.fillMaxSize().verticalScroll(bodyScroll).padding(horizontal = 16.dp).padding(bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // C6 planning lives here, not in the compact endpoints card: the first-open sheet keeps its
         // checkpoint-1 bounds, while reorder/dwell/optimize get the room they need.

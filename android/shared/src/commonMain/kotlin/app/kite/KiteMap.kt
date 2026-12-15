@@ -2821,7 +2821,8 @@ class KiteMap(private val model: AppModel) {
             val idx = bubble.number("idx")?.toInt() ?: return false
             if (bubble.number("nav") == 1.0) {
                 if (idx >= 0) {
-                    haptic(); model.previewAlternativeRoute(idx)
+                    // D2: a deliberate time-bubble tap adopts that candidate immediately.
+                    haptic(); model.adoptAlternativeRouteAt(idx)
                 } else {
                     // Tapping the current route's own time bubble returns to it.
                     model.clearAlternativePreview()
@@ -2854,7 +2855,13 @@ class KiteMap(private val model: AppModel) {
         }.minByOrNull { it.second }
         if (nearestAlt != null && !RouteHitTesting.prefersSelected(selectedMeters, nearestAlt.second)) {
             if (nav != null) {
-                haptic(); model.previewAlternativeRoute(nearestAlt.first)
+                // D2: every distinct hit candidate goes to the atomic tap policy — one hit
+                // adopts, several close hits open disambiguation instead of guessing.
+                haptic()
+                val tappedIds = altHits.mapNotNull { f -> f.number("idx")?.toInt() }
+                    .distinct()
+                    .mapNotNull { i -> nav.alternativeCandidates.getOrNull(i)?.candidateId }
+                model.resolveAlternativeTap(tappedIds)
             } else if (d != null && nearestAlt.first in d.current.indices) {
                 haptic(); model.selectRoute(nearestAlt.first)
             }

@@ -45,6 +45,12 @@ data class RouteComparisonRow(
     val tollEvidence: TollEvidence,
     val tollNames: List<String>,
     val benefits: List<RouteBenefit>,
+    /**
+     * D1: signed delta between the *displayed* (minute-rounded) durations of candidate and
+     * selected, so "13 min" cards can never claim "+1 min" against each other — the delta
+     * is derived from the same rounded values the cards show.
+     */
+    val displayDeltaMinutes: Int = 0,
 ) {
     val sameTime: Boolean get() = abs(deltaSeconds) <= RouteComparison.SAME_TIME_SECONDS
     val sameDistance: Boolean get() = abs(deltaMeters) <= RouteComparison.SAME_DISTANCE_METERS
@@ -63,6 +69,10 @@ object RouteComparison {
     const val SAME_TIME_SECONDS = 30.0
     const val SAME_DISTANCE_METERS = 100.0
     const val LESS_DELAY_SECONDS = 120.0
+
+    /** The one minute-rounding every displayed duration/delta/arrival derives from. */
+    fun roundedMinutes(seconds: Double): Long =
+        if (seconds.isFinite() && seconds > 0.0) kotlin.math.round(seconds / 60.0).toLong() else 0L
 
     data class Candidate(
         val route: Route,
@@ -120,14 +130,18 @@ object RouteComparison {
                 // C7: displayed arrival follows the chosen schedule (depart-at adds travel +
                 // dwell; arrive-by lands every candidate on the requested arrival, its
                 // required departure differing per route). Leave-now keeps now + duration.
+                // D1: leave-now arrival uses the same minute-rounded duration the card shows,
+                // so duration + delta + arrival clock are mutually consistent to the minute.
                 arrivalMillis = if (schedule != null) {
                     ScheduleSupport.arrivalMillis(schedule, nowMillis, c.durationSeconds, dwellSeconds)
                 } else {
-                    nowMillis + (c.durationSeconds * 1000.0).toLong()
+                    nowMillis + roundedMinutes(c.durationSeconds) * 60_000L
                 },
                 tollEvidence = c.tollEvidence,
                 tollNames = c.tollNames,
                 benefits = benefits,
+                displayDeltaMinutes = (roundedMinutes(c.durationSeconds) -
+                    roundedMinutes(selected.durationSeconds)).toInt(),
             )
         }
     }

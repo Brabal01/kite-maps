@@ -698,7 +698,7 @@ class ObehyVehicleStore {
                 idle -> idleRevalidationMs
                 else -> revalidationMs
             }
-            cells[k]?.let { now - it.at > threshold } ?: true
+            cells[k]?.let { now - it.at >= threshold } ?: true
         }
     }
 

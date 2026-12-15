@@ -305,8 +305,9 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
 
             override fun onRouteTapped(routeIndex: Int, isAlternative: Boolean, lat: Double, lng: Double) {
                 if (model.nav?.alternativesOpen == true && isAlternative && routeIndex >= 0) {
+                    // D2: a deliberate stroke/bubble tap adopts that candidate immediately.
                     haptic()
-                    model.previewAlternativeRoute(routeIndex)
+                    model.adoptAlternativeRouteAt(routeIndex)
                     return
                 }
                 if (model.nav?.alternativesOpen == true && !isAlternative) {
@@ -531,7 +532,10 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
             s.transitVehicles
             s.transitFilterModes
             s.transitVehicleModes
+            s.transitStopModes
             s.transitSource
+            s.transitVehicleSource
+            model.vehicleLineFilter
             s.home
             s.work
             s.parking
@@ -569,7 +573,8 @@ actual fun AppleMapView(model: AppModel, modifier: Modifier) {
     LaunchedEffect(
         controller, layers.speedCameras, layers.plateCameras, layers.wazeOn, layers.wazeOnMap,
         layers.transitLines, layers.transitStops, layers.transitVehicles, layers.transitSource,
-        layers.transitFilterModes, layers.transitVehicleModes,
+        layers.transitFilterModes, layers.transitVehicleModes, layers.transitStopModes,
+        layers.transitVehicleSource, model.vehicleLineFilter,
     ) {
         val h = handleBox[0] ?: return@LaunchedEffect
         model.kiteMap?.let { km ->

@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AltRoute
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBus
@@ -226,15 +227,18 @@ fun TransitLayerPanelBar(model: AppModel) {
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            when (s.transitVehicleSource) {
-                                LiveVehicleSourcePref.AUTO -> SettingsText.pick("Automaticky", "Auto", lang)
-                                LiveVehicleSourcePref.OBEHY -> "Oběhy"
-                                LiveVehicleSourcePref.TRANSITOUS -> "Transitous"
-                            },
-                            color = primaryText, fontWeight = FontWeight.Bold, fontSize = 12.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                when (s.transitVehicleSource) {
+                                    LiveVehicleSourcePref.AUTO -> SettingsText.pick("Automaticky", "Auto", lang)
+                                    LiveVehicleSourcePref.OBEHY -> "Oběhy"
+                                    LiveVehicleSourcePref.TRANSITOUS -> "Transitous"
+                                },
+                                color = primaryText, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(Icons.Filled.ArrowDropDown, null, tint = primaryText, modifier = Modifier.size(16.dp))
+                        }
                     }
                     DropdownMenu(expanded = sourceMenuOpen, onDismissRequest = { sourceMenuOpen = false }) {
                         for (pref in LiveVehicleSourcePref.entries) {

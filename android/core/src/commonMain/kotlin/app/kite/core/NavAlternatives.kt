@@ -78,6 +78,61 @@ data class AlternativeRoute(
                 hasLiveTraffic = route.trafficSeconds != null,
             ),
         )
+
+    /** D2: stable identity for atomic adoption — never a mutable list index. */
+    val candidateId: String get() = signature
+}
+
+/** D2: what a deliberate tap on a map stroke / time bubble / strip card decided. */
+sealed interface AlternativeTapDecision {
+    /** Adopt exactly this candidate now (single unambiguous tap, guards passed). */
+    data class Adopt(val route: Route, val candidateId: String) : AlternativeTapDecision
+
+    /** The tap hit several close alternatives: ask, never guess. */
+    data class Disambiguate(val candidates: List<AlternativeRoute>) : AlternativeTapDecision
+
+    /** Tapped the current route (or nothing valid): keep the accepted route. */
+    data object KeepCurrent : AlternativeTapDecision
+
+    /** Stale request or the driver has moved past the option: keep route, offer refresh. */
+    data class Stale(val reason: String) : AlternativeTapDecision
+}
+
+/**
+ * D2 atomic tap resolution: request generation + route generation + waypoint sequence must
+ * still match, the GPS/early-approach guard must pass for the tapped candidate, and only an
+ * unambiguous tap adopts. This is the single decision point behind map taps, time bubbles,
+ * strip cards, and VoiceOver — all keyed by stable candidate identity, never list index.
+ */
+object NavAlternativeAdoption {
+
+    fun resolveTap(
+        request: AlternativeRequest,
+        currentId: Int,
+        currentGeneration: Long,
+        currentStops: List<Place>,
+        stopped: Boolean,
+        arrived: Boolean,
+        candidates: List<AlternativeRoute>,
+        tappedCandidateIds: List<String>,
+        fix: AdoptionFix?,
+        expectedAlongMeters: Double,
+        routeBearing: Double?,
+    ): AlternativeTapDecision {
+        if (!request.isCurrent(currentId, currentGeneration, currentStops, stopped, arrived)) {
+            return AlternativeTapDecision.Stale("request-changed")
+        }
+        val tapped = tappedCandidateIds
+            .mapNotNull { id -> candidates.firstOrNull { it.candidateId == id } }
+            .distinctBy { it.candidateId }
+        if (tapped.isEmpty()) return AlternativeTapDecision.KeepCurrent
+        if (tapped.size > 1) return AlternativeTapDecision.Disambiguate(tapped)
+        val candidate = tapped.single()
+        if (!NavAdoption.stillOnEarlyApproach(candidate.route, fix, expectedAlongMeters, routeBearing)) {
+            return AlternativeTapDecision.Stale("moved")
+        }
+        return AlternativeTapDecision.Adopt(candidate.route, candidate.candidateId)
+    }
 }
 
 sealed interface AlternativeOutcome {

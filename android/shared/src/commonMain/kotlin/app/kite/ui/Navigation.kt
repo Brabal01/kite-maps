@@ -26,6 +26,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -123,6 +124,9 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
     var liveMinutes by remember { mutableStateOf<Int?>(30) }
     var liveUntilArrival by remember { mutableStateOf(false) }
     var confirmEnd by remember { mutableStateOf(false) }
+    // D2: alternatives start as the compact strip — never expanded, never inheriting a
+    // previous sheet's height. Expansion is only by handle/tap during this panel opening.
+    var alternativesStripExpanded by remember { mutableStateOf(false) }
     // Screenshot run: the end trip question.
     if (DemoScript.step == "endtrip") LaunchedEffect(Unit) { kotlinx.coroutines.delay(4000); confirmEnd = true }
 
@@ -252,7 +256,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
         val itineraryOpen = nav.itinerary != null && !nav.arrived
         val expandedTarget = when {
             confirmEnd -> minOf(h * 0.50f, 310.dp)
-            alternativesOpen -> minOf(h * 0.72f, 560.dp)
+            alternativesOpen -> if (alternativesStripExpanded) minOf(h * 0.72f, 560.dp) else collapsed + 96.dp
             itineraryOpen -> minOf(h * 0.70f, 540.dp)
             offer != null -> minOf(h * 0.64f, 480.dp)
             nav.arrived -> minOf(h * 0.62f, 380.dp)
@@ -321,6 +325,7 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
             if (!dragging && (confirmEnd || offer != null)) expanded = true
         }
         LaunchedEffect(alternativesOpen, itineraryOpen) {
+            if (alternativesOpen) alternativesStripExpanded = false
             if (alternativesOpen || itineraryOpen) {
                 expanded = true
                 // The tap's first fit used the collapsed panel. Once the expanded sheet has a
@@ -829,9 +834,19 @@ private fun NavigationOverlayContent(model: AppModel, nav: Navigator) {
                                 onCancelOrder = { model.cancelItineraryOptimization() },
                                 onApply = { model.applyItinerary() },
                                 onCancel = { model.cancelItinerary(); expanded = false })
-                            alternativesOpen -> AlternativeRoutesCard(nav,
+                            alternativesOpen -> if (!alternativesStripExpanded) {
+                                AlternativeStripCard(
+                                    nav = nav,
+                                    onRetry = { model.requestAlternativeRoutes() },
+                                    onAdopt = { candidateId ->
+                                        model.resolveAlternativeTap(listOf(candidateId))
+                                    },
+                                    onExpand = { alternativesStripExpanded = true },
+                                    onClose = { model.dismissAlternativeRoutes(); expanded = false },
+                                )
+                            } else AlternativeRoutesCard(nav,
                                 onRetry = { model.requestAlternativeRoutes() },
-                                onPreview = { index -> model.previewAlternativeRoute(index) },
+                                onPreview = { index -> model.adoptAlternativeRouteAt(index) },
                                 onConfirm = { model.confirmAlternativeRoute() },
                                 onClose = { model.dismissAlternativeRoutes(); expanded = false },
                                 explanation = model.kiteAi.explanation?.takeIf {
@@ -2428,12 +2443,12 @@ fun AlternativeRoutesCard(
                 }
             }
             else -> {
-                Text("Tap a route to preview it. Guidance and voice continue until you confirm.",
+                Text("Tap a route to use it. Guidance continues until you tap.",
                     fontSize = 12.sp, color = secondaryText)
                 nav.alternativeCandidates.forEachIndexed { index, alt ->
                     val selected = nav.alternativePreviewIndex == index
                     val row = comparisons[alt.route.id]
-                    val deltaLabel = row?.let { NavText.comparisonDelta(it.deltaSeconds) } ?: alt.deltaLabel
+                    val deltaLabel = row?.let { NavText.comparisonDeltaMinutes(it.displayDeltaMinutes) } ?: alt.deltaLabel
                     val distanceDelta = row?.let { NavText.comparisonDistanceDelta(it.deltaMeters) }
                     val facts = row?.benefits
                         ?.let { NavText.displayBenefits(it) }
@@ -2446,7 +2461,7 @@ fun AlternativeRoutesCard(
                             .background(if (selected) Vela.tonal(dark) else Color.Transparent)
                             .tap { onPreview(index) }
                             .semantics {
-                                contentDescription = "Preview alternative ${index + 1}, " +
+                                contentDescription = "Use alternative ${index + 1}, " +
                                     "${Fmt.duration(alt.route.durationSeconds)}, $deltaLabel, $detail" +
                                     (distanceDelta?.let { ", $it" } ?: "") +
                                     (facts?.let { ", $it" } ?: "")
@@ -2482,6 +2497,142 @@ fun AlternativeRoutesCard(
                     PillButton("Back to guidance", Icons.Filled.Close, onClick = onClose)
                     if (nav.alternativePreviewIndex != null) {
                         PillButton("Use this route", Icons.Filled.Check, filled = true, onClick = onConfirm)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * D2 compact alternatives strip: the panel's resting state. One tap on a candidate adopts it
+ * immediately (atomic, by candidate identity); expansion happens only via the handle button
+ * here (the sheet's own drag still works above this). Loading/error/empty share the strip.
+ */
+@Composable
+private fun AlternativeStripCard(
+    nav: Navigator,
+    onRetry: () -> Unit,
+    onAdopt: (String) -> Unit,
+    onExpand: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val dark = LocalDark.current
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            .glass(RoundedCornerShape(24.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                Text(
+                    NavText.pick("Další trasy", "Other routes"),
+                    fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).tap(onExpand)
+                    .semantics { contentDescription = NavText.pick("Rozbalit alternativy", "Expand alternatives") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.KeyboardArrowUp, null, tint = secondaryText, modifier = Modifier.size(22.dp))
+            }
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).tap(onClose)
+                    .semantics { contentDescription = NavText.pick("Zavřít alternativy", "Close alternatives") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Close, null, tint = secondaryText, modifier = Modifier.size(20.dp))
+            }
+        }
+        when {
+            nav.alternativeLoading -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp, color = Aurora.accent(dark))
+                Text(
+                    NavText.pick("Hledám jiné trasy…", "Finding other routes…"),
+                    fontSize = 14.sp, color = primaryText, maxLines = 1,
+                )
+            }
+            nav.alternativeError != null -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    nav.alternativeError!!, fontSize = 13.sp, color = primaryText,
+                    maxLines = 2, modifier = Modifier.weight(1f),
+                )
+                PillButton(NavText.pick("Zkusit znovu", "Retry"), Icons.Filled.Refresh, filled = true, onClick = onRetry)
+            }
+            nav.alternativeCandidates.isEmpty() -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    NavText.pick(
+                        "Teď není jiná dost odlišná trasa.",
+                        "No sufficiently different route right now.",
+                    ),
+                    fontSize = 13.sp, color = secondaryText, maxLines = 2, modifier = Modifier.weight(1f),
+                )
+                PillButton(NavText.pick("Zkusit znovu", "Retry"), Icons.Filled.Refresh, filled = true, onClick = onRetry)
+            }
+            else -> {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    nav.alternativeCandidates.forEach { alt ->
+                        Box(
+                            Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
+                                .background(Vela.chip(dark))
+                                .tap { onAdopt(alt.candidateId) }
+                                .semantics {
+                                    contentDescription = NavText.pick("Použít trasu", "Use route") + ", " +
+                                        "${Fmt.duration(alt.route.durationSeconds)}, ${alt.deltaLabel}, " +
+                                        "${Fmt.distance(alt.route.distanceMeters)}"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    Fmt.shortDuration(alt.route.durationSeconds),
+                                    fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = primaryText,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    alt.deltaLabel, fontSize = 11.sp,
+                                    color = if (alt.faster) Aurora.mint(dark) else secondaryText,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (nav.alternativeChoices.isNotEmpty()) {
+                    Text(
+                        NavText.pick("Kterou trasu použít?", "Which route?"),
+                        fontSize = 13.sp, fontWeight = FontWeight.Bold, color = primaryText,
+                    )
+                    nav.alternativeChoices.forEach { choice ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+                                .background(Vela.tonal(dark))
+                                .tap { onAdopt(choice.candidateId) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "${Fmt.duration(choice.route.durationSeconds)} · ${choice.deltaLabel} · ${Fmt.distance(choice.route.distanceMeters)}",
+                                fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = primaryText,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -3280,9 +3431,12 @@ fun RouteWazeSummary(route: Route, onShow: ((WazeAlert) -> Unit)? = null, onFoun
         WazeAlert.Kind.entries.mapNotNull { k -> grouped[k]?.let { k to it.size } }
     } ?: return
     if (c.isEmpty()) {
+        // D1 review: Vela.open on dark navy failed contrast; brighten the same green family
+        // on dark sheets to comfortably exceed 4.5:1 while keeping the hue.
+        val clearGreen = if (dark) Color(0xFF4ADE80) else Vela.open
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.VerifiedUser, null, tint = Vela.open, modifier = Modifier.size(18.dp))
-            Text("No crashes, roadworks or closures reported on this route", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Vela.open)
+            Icon(Icons.Filled.VerifiedUser, null, tint = clearGreen, modifier = Modifier.size(18.dp))
+            Text("No crashes, roadworks or closures reported on this route", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = clearGreen)
         }
     } else {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

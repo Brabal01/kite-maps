@@ -96,9 +96,8 @@ class AuroraMhdFollowUpTests {
         requests += now
         store.put(cell.key, listOf(vehicle("v1", now)), now)
 
-        // C2: the foreground tick checks every 12 s; the cell revalidates after 12 s, and
-        // due uses a strict > comparison, so real requests land every second tick (~24 s)
-        // instead of the old ~30 s cadence (15 s tick + 25 s revalidation).
+        // C2 review fix: due uses >=, so the 12 s foreground tick + 12 s revalidation land
+        // a real request on every tick (~12 s effective) instead of every second tick.
         for (offset in listOf(12_000L, 24_000L, 36_000L, 48_000L, 60_000L, 72_000L, 84_000L, 96_000L)) {
             now = start + offset
             val due = TransitVehicleRefresh.dueCells(listOf(cell), store, now)
@@ -109,14 +108,17 @@ class AuroraMhdFollowUpTests {
         }
 
         assertEquals(
-            listOf(start, start + 24_000L, start + 48_000L, start + 72_000L, start + 96_000L),
+            listOf(
+                start, start + 12_000L, start + 24_000L, start + 36_000L, start + 48_000L,
+                start + 60_000L, start + 72_000L, start + 84_000L, start + 96_000L,
+            ),
             requests,
         )
         assertEquals(12_000L, TransitVehicleRefresh.intervalMs)
         assertEquals(12_000L, ObehyVehicleStore.revalidationMs)
-        assertTrue(requests[1] - requests[0] >= 24_000L)
-        assertTrue(requests[2] - requests[1] >= 24_000L)
-        assertTrue(requests[3] - requests[2] >= 24_000L)
+        assertTrue(requests[1] - requests[0] >= 12_000L)
+        assertTrue(requests[2] - requests[1] >= 12_000L)
+        assertTrue(requests[3] - requests[2] >= 12_000L)
     }
 
     @Test
@@ -127,10 +129,12 @@ class AuroraMhdFollowUpTests {
         // A stationary provider position stays at `start`; only the cache revalidation clock moves.
         store.put(cell.key, listOf(vehicle("parked", start)), start)
 
-        assertTrue(store.due(listOf(cell.key), start + ObehyVehicleStore.revalidationMs).isEmpty())
+        // C2 review: due is >=, so the cell is due exactly at the revalidation boundary
+        // (12 s tick + 12 s revalidation lands a request on the tick, not one tick later).
+        assertTrue(store.due(listOf(cell.key), start + ObehyVehicleStore.revalidationMs - 1).isEmpty())
         assertEquals(
             listOf(cell.key),
-            store.due(listOf(cell.key), start + ObehyVehicleStore.revalidationMs + 1),
+            store.due(listOf(cell.key), start + ObehyVehicleStore.revalidationMs),
         )
 
         // Re-check the cell at 30 s without inventing a newer provider position.
