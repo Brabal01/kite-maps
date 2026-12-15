@@ -106,9 +106,13 @@ class AuroraStageC3RouteStyleTests {
 
     @Test
     fun transitProviderColoursAreNotRecolouredByTheRoutePalette() {
-        // C3 changes only road-route roles; a real transit provider colour must survive untouched.
+        // C3 changes only road-route roles; G floors dark provider colours for legibility
+        // (hue kept) while baseColor/light rendering keep the provider paint exact.
         assertEquals(0x123456L, TransitStyle.mapColor(0x123456L, TransitLeg.Vehicle.BUS, dark = false))
-        assertEquals(0x123456L, TransitStyle.mapColor(0x123456L, TransitLeg.Vehicle.BUS, dark = true))
+        assertEquals(0x94A4B3L, TransitStyle.mapColor(0x123456L, TransitLeg.Vehicle.BUS, dark = true))
+        assertTrue(
+            TransitStyle.contrast(0x94A4B3L, TransitStyle.DARK_GROUND) >= TransitStyle.MIN_LINE_CONTRAST,
+        )
         assertEquals(0x123456L, TransitStyle.baseColor(0x123456L, TransitLeg.Vehicle.TRAM))
     }
 

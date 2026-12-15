@@ -843,7 +843,7 @@ fun TripHeader(model: AppModel, bodyScroll: androidx.compose.foundation.ScrollSt
                         Icon(
                             if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
                             null,
-                            tint = if (isSelected) Aurora.accent(dark) else secondaryText.copy(alpha = 0.55f),
+                            tint = if (isSelected) Aurora.accent(dark) else secondaryText.copy(alpha = 0.75f),
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -1344,14 +1344,14 @@ private fun PlannerStops(model: AppModel, d: DirectionsState) {
                         if (i > 0) model.moveStop(i, i - 1)
                     }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowUp, NavText.moveStopUp,
-                            tint = if (i > 0) primaryText else secondaryText.copy(alpha = 0.35f),
+                            tint = if (i > 0) primaryText else secondaryText.copy(alpha = 0.75f),
                             modifier = Modifier.size(20.dp))
                     }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
                         if (i < d.stops.lastIndex) model.moveStop(i, i + 1)
                     }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowDown, NavText.moveStopDown,
-                            tint = if (i < d.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
+                            tint = if (i < d.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.75f),
                             modifier = Modifier.size(20.dp))
                     }
                 }
@@ -2063,7 +2063,7 @@ private fun PlannerJunctionPreviewCard(model: AppModel, d: DirectionsState) {
             ) {
                 Icon(
                     Icons.Filled.KeyboardArrowLeft, NavText.previousStep,
-                    tint = if (atStart) secondaryText.copy(alpha = 0.35f) else primaryText,
+                    tint = if (atStart) secondaryText.copy(alpha = 0.75f) else primaryText,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -2075,7 +2075,7 @@ private fun PlannerJunctionPreviewCard(model: AppModel, d: DirectionsState) {
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowRight, NavText.nextStep,
-                    tint = if (atEnd) secondaryText.copy(alpha = 0.35f) else primaryText,
+                    tint = if (atEnd) secondaryText.copy(alpha = 0.75f) else primaryText,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -2677,7 +2677,7 @@ fun TransitLineSheet(model: AppModel, state: TransitLineState) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (selected) Aurora.accent(dark) else if (beforeBoard) secondaryText.copy(alpha = 0.35f) else Aurora.mint(dark)))
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (selected) Aurora.accent(dark) else if (beforeBoard) secondaryText.copy(alpha = 0.75f) else Aurora.mint(dark)))
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(stop.name, fontSize = KType.subheadline, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (beforeBoard) secondaryText else primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)

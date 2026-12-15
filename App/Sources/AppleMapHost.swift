@@ -1021,7 +1021,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
         }
         if isTransitVehicleKind(ann.kind) {
             view.image = makeTransitVehicleImage(
-                kind: ann.kind, colorHex: ann.colorHex, stale: ann.stale,
+                kind: ann.kind, colorHex: ann.colorHex, stale: ann.stale, selected: ann.isSelectedPin,
             )
             view.accessibilityLabel = accessibilityTransitLabel(ann)
             view.displayPriority = .defaultHigh
@@ -1766,7 +1766,7 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
             let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ann, reuseIdentifier: id)
             v.annotation = ann
             v.canShowCallout = false
-            v.image = makeTransitVehicleImage(kind: ann.kind, colorHex: ann.colorHex, stale: ann.stale)
+            v.image = makeTransitVehicleImage(kind: ann.kind, colorHex: ann.colorHex, stale: ann.stale, selected: ann.isSelectedPin)
             v.accessibilityLabel = accessibilityTransitLabel(ann)
             v.centerOffset = CGPoint(x: 0, y: -8)
             v.displayPriority = .defaultHigh
@@ -2269,23 +2269,39 @@ private final class AppleMapHostController: NSObject, AppleMapController, MKMapV
     }
 
     /** Native live-vehicle badge: provider colour disc, white verified mode glyph, grey when stale. */
-    private func makeTransitVehicleImage(kind: String, colorHex: Int64, stale: Bool) -> UIImage {
-        cachedTransitImage("vehicle|\(kind)|\(colorHex)|\(stale ? 1 : 0)") {
-            let size = CGSize(width: 28, height: 28)
+    private func makeTransitVehicleImage(kind: String, colorHex: Int64, stale: Bool, selected: Bool = false) -> UIImage {
+        cachedTransitImage("vehicle|\(kind)|\(colorHex)|\(stale ? 1 : 0)|\(selected ? 1 : 0)") {
+            // G: fresh/stale/selected differ by SHAPE too — stale is a hollow ring (no solid
+            // fill, no glyph), selected adds a thick outer ring; fresh keeps the solid glyph.
+            let size = CGSize(width: 32, height: 32)
             return UIGraphicsImageRenderer(size: size).image { ctx in
                 let cg = ctx.cgContext
-                UIColor.white.setFill()
-                cg.fillEllipse(in: CGRect(x: 1, y: 1, width: 26, height: 26))
                 let color = stale ? UIColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 1.0) : uiColor(colorHex)
-                color.setFill()
-                cg.fillEllipse(in: CGRect(x: 3, y: 3, width: 22, height: 22))
-                let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
-                let symbolName = transitVehicleGlyphSymbol(for: kind)
-                let glyph = UIImage(systemName: symbolName, withConfiguration: config)
-                    ?? UIImage(systemName: "bus.fill", withConfiguration: config)
-                if let glyph {
-                    glyph.withTintColor(.white, renderingMode: .alwaysOriginal)
-                        .draw(in: CGRect(x: 8, y: 8, width: 12, height: 12))
+                if selected {
+                    UIColor.white.setStroke()
+                    let ring = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: 30, height: 30))
+                    ring.lineWidth = 3.5
+                    ring.stroke()
+                } else {
+                    UIColor.white.setFill()
+                    cg.fillEllipse(in: CGRect(x: 2, y: 2, width: 28, height: 28))
+                }
+                if stale {
+                    color.setStroke()
+                    let hollow = UIBezierPath(ovalIn: CGRect(x: 6, y: 6, width: 20, height: 20))
+                    hollow.lineWidth = 3
+                    hollow.stroke()
+                } else {
+                    color.setFill()
+                    cg.fillEllipse(in: CGRect(x: 4, y: 4, width: 24, height: 24))
+                    let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+                    let symbolName = transitVehicleGlyphSymbol(for: kind)
+                    let glyph = UIImage(systemName: symbolName, withConfiguration: config)
+                        ?? UIImage(systemName: "bus.fill", withConfiguration: config)
+                    if let glyph {
+                        glyph.withTintColor(.white, renderingMode: .alwaysOriginal)
+                            .draw(in: CGRect(x: 10, y: 10, width: 12, height: 12))
+                    }
                 }
             }
         }

@@ -53,7 +53,7 @@ object TransitStyle {
     const val CONTEXT_RIDE_WIDTH = 2.8
     const val WALK_WIDTH = 3.2
     const val APPROX_ALPHA = 0.55
-    const val WALK_ALPHA = 0.65
+    const val WALK_ALPHA = 0.85
     const val MIN_CONTRAST = 4.5
 
     private const val BLACK = 0x000000L
@@ -118,19 +118,25 @@ object TransitStyle {
     const val LIGHT_GROUND = 0xF1F5F9L
     const val DARK_GROUND = 0x0F172AL
     /** A background stroke under this contrast can vanish into its basemap in either theme. */
-    const val MIN_LINE_CONTRAST = 2.2
+    const val MIN_LINE_CONTRAST = 3.0
+
+    /** Lighter building tones a stroke must also survive (dark basemap buildings/water). */
+    private val DARK_BUILDING_GROUND = 0x39434FL
+    private val LIGHT_BUILDING_GROUND = 0xE9E7E0L
 
     /**
-     * The provider colour, hue preserved, lifted/darkened only until it is legible on the theme
-     * ground. A colour that already reads (the common case) is returned exactly, never recoloured.
+     * The provider colour, hue preserved, lifted/darkened only until it is legible on every
+     * plausible theme ground (asphalt AND lighter buildings). A colour that already reads
+     * against all of them is returned exactly, never recoloured.
      */
     fun legibleColor(color: Long, dark: Boolean): Long {
-        val ground = if (dark) DARK_GROUND else LIGHT_GROUND
-        if (contrast(color, ground) >= MIN_LINE_CONTRAST) return color
+        val grounds = if (dark) listOf(DARK_GROUND, DARK_BUILDING_GROUND)
+            else listOf(LIGHT_GROUND, LIGHT_BUILDING_GROUND)
+        if (grounds.all { contrast(color, it) >= MIN_LINE_CONTRAST }) return color
         val target = if (dark) WHITE else BLACK
         for (t in listOf(0.2, 0.4, 0.55, 0.7, 0.85)) {
             val mixed = blend(color, target, t)
-            if (contrast(mixed, ground) >= MIN_LINE_CONTRAST) return mixed
+            if (grounds.all { contrast(mixed, it) >= MIN_LINE_CONTRAST }) return mixed
         }
         return blend(color, target, 0.85)
     }
@@ -242,9 +248,13 @@ object TransitStyle {
 
     fun baseColor(color: Long?, vehicle: TransitLeg.Vehicle): Long = color ?: fallbackColor(vehicle)
 
-    /** A map stroke: preserve a real provider colour; lighten only the missing-colour fallback. */
+    /**
+     * A map stroke: preserve a real provider colour's hue, but floor its luminance until it
+     * reads against the theme ground (Stage G: dark operator reds like #7A0603 were ~1.6:1
+     * on dark asphalt — invisible). Colours already legible pass through exactly.
+     */
     fun mapColor(color: Long?, vehicle: TransitLeg.Vehicle, dark: Boolean): Long =
-        color ?: if (dark) darkFallbackColor(vehicle) else fallbackColor(vehicle)
+        legibleColor(color ?: if (dark) darkFallbackColor(vehicle) else fallbackColor(vehicle), dark)
 
     fun mapColor(leg: TransitLeg, dark: Boolean): Long = mapColor(leg.color, leg.vehicle, dark)
 

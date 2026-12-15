@@ -2976,14 +2976,14 @@ private fun ItineraryCard(
                                 if (stopIndex > 0) onMove(stopIndex, stopIndex - 1)
                             }, contentAlignment = Alignment.Center) {
                                 Icon(Icons.Filled.KeyboardArrowUp, NavText.moveStopUp,
-                                    tint = if (stopIndex > 0) primaryText else secondaryText.copy(alpha = 0.35f),
+                                    tint = if (stopIndex > 0) primaryText else secondaryText.copy(alpha = 0.75f),
                                     modifier = Modifier.size(20.dp))
                             }
                             Box(Modifier.size(44.dp).clip(CircleShape).tap {
                                 if (stopIndex < draft.stops.lastIndex) onMove(stopIndex, stopIndex + 1)
                             }, contentAlignment = Alignment.Center) {
                                 Icon(Icons.Filled.KeyboardArrowDown, NavText.moveStopDown,
-                                    tint = if (stopIndex < draft.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
+                                    tint = if (stopIndex < draft.stops.lastIndex) primaryText else secondaryText.copy(alpha = 0.75f),
                                     modifier = Modifier.size(20.dp))
                             }
                             Box(Modifier.size(44.dp).clip(CircleShape).tap { onRemove(stopIndex) },

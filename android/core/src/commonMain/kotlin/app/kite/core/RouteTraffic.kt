@@ -55,7 +55,8 @@ object RouteTraffic {
         1 -> 0xFACC15L
         2 -> 0xF97316L
         3 -> 0xEF4444L
-        else -> 0x991B1BL
+        // G: tier 4 lifted from #991B1B keeping the deep-red family (measured >=3:1 styled).
+        else -> 0xE11D48L
     }
 
     fun intervals(

@@ -749,6 +749,11 @@ fun KiteSwitch(checked: Boolean, enabled: Boolean = true) {
             checkedTrackColor = Aurora.mint(dark), checkedThumbColor = Color.White,
             uncheckedTrackColor = if (dark) Color(0xFF465A77) else Color(0xFF889AB0),
             uncheckedThumbColor = Color.White, uncheckedBorderColor = Color.Transparent,
+            // G: disabled tracks stay legible graphics (>=3:1 vs panel) instead of fading out.
+            disabledCheckedTrackColor = Aurora.mint(dark).copy(alpha = 0.6f),
+            disabledUncheckedTrackColor = if (dark) Color(0xFF627A9E) else Color(0xFF7488A3),
+            disabledCheckedThumbColor = Color.White,
+            disabledUncheckedThumbColor = Color.White,
         ))
 }
 

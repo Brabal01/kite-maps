@@ -27,10 +27,10 @@ object RouteAlternativeStyle {
     const val SELECTED_DARK = 0x4DE3FFL
     const val SELECTED_SATELLITE = 0x00E5FFL
 
-    const val VIOLET_LIGHT = 0x6D28D9L
+    const val VIOLET_LIGHT = 0x7C3AEDL
     const val VIOLET_DARK = 0xB794F6L
-    const val VIOLET_SATELLITE = 0xC084FCL
-    const val BLUE_LIGHT = 0x1D4ED8L
+    const val VIOLET_SATELLITE = 0xD8B4FEL
+    const val BLUE_LIGHT = 0x2563EBL
     const val BLUE_DARK = 0x60A5FAL
     const val BLUE_SATELLITE = 0x38BDF8L
 

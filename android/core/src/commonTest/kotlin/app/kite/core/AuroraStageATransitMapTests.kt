@@ -184,7 +184,10 @@ class AuroraStageATransitMapTests {
     fun coloursKeepRealProviderPaintWithLegibilityFloorAndSemanticFallbacks() {
         // Readable provider colours are returned exactly in both themes.
         assertEquals(0xC2410CL, TransitStyle.legibleColor(0xC2410CL, dark = false))
-        assertEquals(0x1F6FEBL, TransitStyle.legibleColor(0x1F6FEBL, dark = true))
+        // G: #1F6FEB clears asphalt but not lighter dark buildings, so it floors to #4C8CEF.
+        assertEquals(0x4C8CEFL, TransitStyle.legibleColor(0x1F6FEBL, dark = true))
+        assertTrue(TransitStyle.contrast(0x4C8CEFL, TransitStyle.DARK_GROUND) >= TransitStyle.MIN_LINE_CONTRAST)
+        assertTrue(TransitStyle.contrast(0x4C8CEFL, 0x39434FL) >= TransitStyle.MIN_LINE_CONTRAST)
         // Dark-red provider paint on a dark ground is lifted until it reads; hue family kept.
         val lifted = TransitStyle.legibleColor(0x7A0200L, dark = true)
         assertNotEquals(0x7A0200L, lifted)

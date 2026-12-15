@@ -672,13 +672,23 @@ class KiteMap(private val model: AppModel) {
             setFilter(eq(get("stale"), literal(0)))
         })
         style.addLayer(CircleLayer("vela-transit-vehicles-stale", "vela-transit-vehicles").withProperties(
-            circleRadius(interpolate(linear(), zoom(), stop(10, 3.5f), stop(14, 5f), stop(17, 7f))),
+            // G: stale vehicles differ by SHAPE too — smaller, ring-dominant, no glyph icon.
+            circleRadius(interpolate(linear(), zoom(), stop(10, 2.8f), stop(14, 4f), stop(17, 5.5f))),
             circleColor(c(0x94A3B8)),
-            circleOpacity(0.55f),
-            circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(1.2f),
+            circleOpacity(0.35f),
+            circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(2.4f),
         ).apply {
             minZoom = 10f
             setFilter(eq(get("stale"), literal(1)))
+        })
+        // G: the selected vehicle gets an outer ring (shape, not color alone) in both states.
+        style.addLayer(CircleLayer("vela-transit-vehicles-selected", "vela-transit-vehicles").withProperties(
+            circleRadius(interpolate(linear(), zoom(), stop(10, 6.5f), stop(14, 9f), stop(17, 12f))),
+            circleColor(c(0x000000, 0f)),
+            circleStrokeColor(c(0xFFFFFF)), circleStrokeWidth(3f),
+        ).apply {
+            minZoom = 10f
+            setFilter(eq(get("selected"), literal(1)))
         })
         style.addLayer(SymbolLayer("vela-transit-vehicles-icons", "vela-transit-vehicles").withProperties(
             iconImage(get("icon")), iconAllowOverlap(true), iconIgnorePlacement(true),
@@ -936,6 +946,7 @@ class KiteMap(private val model: AppModel) {
         val vehiclesOn = (s.transitVehicles || model.transitJourney != null) && transitContext
         visible(style, "vela-transit-vehicles", vehiclesOn)
         visible(style, "vela-transit-vehicles-stale", vehiclesOn)
+        visible(style, "vela-transit-vehicles-selected", vehiclesOn)
         visible(style, "vela-transit-vehicles-icons", vehiclesOn)
         if (styledDriving != driving) {
             MapStyler.drive(style, driving)
@@ -1310,6 +1321,7 @@ class KiteMap(private val model: AppModel) {
             point(v.location, mapOf(
                 "id" to "transit-vehicle:${v.provider.key}:${v.id}",
                 "stale" to if (v.stale) 1 else 0,
+                "selected" to if (v.id == model.selectedVehicle?.id) 1 else 0,
                 "bearing" to v.bearing,
                 "icon" to "vehicle-${TransitLayers.vehicleKind(v.mode)}",
                 "color" to hex(TransitStyle.mapColor(v.color, TransitLeg.Vehicle.of(v.mode.uppercase()), dark)),

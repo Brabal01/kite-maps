@@ -969,7 +969,7 @@ private fun QuickShortcutSettings() {
                     }.semantics {
                         contentDescription = SettingsText.pick("Posunout ${label(id)} výš", "Move ${label(id)} up", lang)
                     }, contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.KeyboardArrowUp, null, tint = if (index > 0) primaryText else secondaryText.copy(alpha = 0.35f),
+                        Icon(Icons.Filled.KeyboardArrowUp, null, tint = if (index > 0) primaryText else secondaryText.copy(alpha = 0.75f),
                             modifier = Modifier.size(20.dp))
                     }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {
@@ -978,7 +978,7 @@ private fun QuickShortcutSettings() {
                         contentDescription = SettingsText.pick("Posunout ${label(id)} níž", "Move ${label(id)} down", lang)
                     }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.KeyboardArrowDown, null,
-                            tint = if (index < visible.lastIndex) primaryText else secondaryText.copy(alpha = 0.35f),
+                            tint = if (index < visible.lastIndex) primaryText else secondaryText.copy(alpha = 0.75f),
                             modifier = Modifier.size(20.dp))
                     }
                     Box(Modifier.size(44.dp).clip(CircleShape).tap {

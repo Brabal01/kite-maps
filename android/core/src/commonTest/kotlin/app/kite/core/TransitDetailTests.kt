@@ -262,9 +262,12 @@ class TransitDetailTests {
     fun realProviderColoursAreExactAndOnlyMissingOnesBecomeLighterOnADarkMap() {
         val exact = TransitLeg(false, "TRAM", line = "4", color = 0x1C1745, textColor = 0xFFFFFF)
         assertEquals(0x1C1745L, TransitStyle.mapColor(exact, dark = false))
-        assertEquals(0x1C1745L, TransitStyle.mapColor(exact, dark = true),
-            "a real provider colour is never replaced by a theme approximation")
-        assertEquals(TransitStyle.baseColor(exact), TransitStyle.mapColor(exact, dark = true))
+        // G: on dark, a near-black provider colour is luminance-floored (hue family kept,
+        // blue still dominant) instead of vanishing into the basemap; baseColor stays raw.
+        val floored = TransitStyle.mapColor(exact, dark = true)
+        assertEquals(0x9997ABL, floored, "dark provider colour floors to a legible blue-grey")
+        assertTrue(TransitStyle.contrast(floored, TransitStyle.DARK_GROUND) >= TransitStyle.MIN_LINE_CONTRAST)
+        assertEquals(0x1C1745L, TransitStyle.baseColor(exact))
 
         val missingBus = TransitStyle.mapColor(null, TransitLeg.Vehicle.BUS, dark = false)
         val darkBus = TransitStyle.mapColor(null, TransitLeg.Vehicle.BUS, dark = true)

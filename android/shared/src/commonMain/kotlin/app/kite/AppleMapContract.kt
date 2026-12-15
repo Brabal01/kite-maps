@@ -1015,7 +1015,7 @@ fun buildMapRenderSnapshot(model: AppModel, dark: Boolean, fix: Fix?): MapRender
                 kind = "transit-vehicle-${TransitLayers.vehicleKind(v.mode)}",
                 colorHex = if (v.stale) 0x94A3B8L
                 else TransitStyle.mapColor(v.color, TransitLeg.Vehicle.of(v.mode.uppercase()), dark),
-                selected = false,
+                selected = v.id == model.selectedVehicle?.id,
                 stale = v.stale,
             )
         }

@@ -283,6 +283,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
     private var itineraryRequest = 0
     /** Dwell minutes by stop id, kept across itinerary openings and successful applies. */
     private var stopDwells by mutableStateOf(stopDwells0)
+    /** Stage F polish: stable per-visit ids parallel to [stops] (dwells key by visit, not place). */
+    private var stopVisitIds by mutableStateOf(
+        stops0.mapIndexed { i, p -> "visit-$i-${p.id}" },
+    )
     var cameraAhead by mutableStateOf<CameraAlert?>(null); private set
     /** How far along the route the card's camera is. */
     private var cameraAheadAt = 0.0
@@ -961,6 +965,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
                 return@launch
             }
             stops = proposed
+            stopVisitIds = listOf("visit-add-$req-${p.id}") + stopVisitIds
             stopError = null
             adopt(fresh)
             onStopAdded?.invoke()
@@ -973,6 +978,11 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
                 baseStops = stops,
                 routeGeneration = routeGeneration,
                 requestId = itineraryRequest,
+                dwells = stops.mapIndexedNotNull { i, s ->
+                    stopDwells[stopVisitIds.getOrNull(i)]?.let { (stopVisitIds[i]) to it }
+                }.toMap(),
+                baseDestination = destination,
+                visitIds = stopVisitIds,
             )
             onItineraryChanged?.invoke()
             speak("Added a stop at ${p.name}. Continuing to ${stops.drop(1).firstOrNull()?.name ?: destination.name}.")
@@ -1109,6 +1119,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         val at = Geo.project(next.location, route.polyline)
         if (at.offset >= 150 || p.alongMeters < at.along - 40) return
         stops = stops.drop(1)
+        stopVisitIds.firstOrNull()?.let { passedId ->
+            stopVisitIds = stopVisitIds.drop(1)
+            stopDwells = stopDwells - passedId
+        }
         // A stop passed while its itinerary was open invalidates that draft instead of silently
         // dropping the edit or applying it to a trip that has moved on.
         if (itinerary != null && !itineraryApplying) {
@@ -2243,9 +2257,10 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         if (stopped || arrived || stopAdding || itinerary != null) return
         clearAlternatives()
         itineraryRequest++
-        val visitIds = stops.mapIndexed { i, stop -> "visit-$i-${stop.id}" }
+        val visitIds = if (stopVisitIds.size == stops.size) stopVisitIds
+            else stops.mapIndexed { i, stop -> "visit-$i-${stop.id}" }
         val dwells = stops.mapIndexedNotNull { i, stop ->
-            stopDwells[stop.id]?.let { visitIds[i] to it }
+            (stopDwells[stopVisitIds.getOrNull(i)] ?: stopDwells[stop.id])?.let { visitIds[i] to it }
         }.toMap()
         itinerary = ItineraryDraft(
             stops = stops,
@@ -2437,7 +2452,7 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
         // request (and without any risk to the accepted route, progress or voice state). The
         // changed times are visible in the card, so no spoken chatter is needed for this edit.
         if (draft.stops == draft.baseStops && draft.destination == draft.baseDestination) {
-            stopDwells = draft.visits.associate { it.place.id to it.dwellMinutes }
+            stopDwells = draft.visits.associate { it.visitId to it.dwellMinutes }
             itinerary = null
             itineraryApplying = false
             itineraryError = null
@@ -2523,8 +2538,9 @@ class Navigator(route0: Route, destination0: Place, stops0: List<Place>, private
                 return@launch
             }
             stops = proposed
+            stopVisitIds = requestDraft.visitIds
             destination = requestDraft.destination
-            stopDwells = requestDraft.visits.associate { it.place.id to it.dwellMinutes }
+            stopDwells = requestDraft.visits.associate { it.visitId to it.dwellMinutes }
             itinerary = null
             itineraryApplying = false
             itineraryError = null
